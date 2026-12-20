@@ -28,6 +28,26 @@ const csrfHeaders = {
 };
 
 describe("auth", () => {
+  it("allows credentialed refresh preflights from the local Vite origin", async () => {
+    const built = buildApp(ctx, {
+      env: { NODE_ENV: "development", CORS_ORIGINS: "" },
+    });
+    const response = await built.request
+      .options("/api/auth/refresh")
+      .set("Origin", "http://127.0.0.1:3001")
+      .set("Access-Control-Request-Method", "POST")
+      .set("Access-Control-Request-Headers", "content-type,x-requested-with");
+
+    expect(response.status).toBe(204);
+    expect(response.headers["access-control-allow-origin"]).toBe(
+      "http://127.0.0.1:3001",
+    );
+    expect(response.headers["access-control-allow-credentials"]).toBe("true");
+    expect(response.headers["access-control-allow-headers"]).toContain(
+      "X-Requested-With",
+    );
+  });
+
   it("registers a user with a hashed password and default role user", async () => {
     const { response, body, email, password } = await registerUser(
       ctx.request,

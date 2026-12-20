@@ -11,7 +11,6 @@ import { ApiError } from "@/api/errors";
 import { maskFields } from "@/utils/mask";
 
 export const DEMO_TOKEN = "demo-access-token-not-a-real-credential";
-export const DEMO_REFRESH_TOKEN = "demo-refresh-token-not-a-real-credential";
 
 export const DEMO_USER = Object.freeze({
   id: "demo-user-001",
@@ -107,7 +106,6 @@ export async function mockRequest(endpoint, options = {}) {
       user: { ...DEMO_USER },
       tokenType: "Bearer",
       accessToken: DEMO_TOKEN,
-      refreshToken: DEMO_REFRESH_TOKEN,
       expiresIn: "15m",
     };
   }
@@ -118,7 +116,6 @@ export async function mockRequest(endpoint, options = {}) {
       user: { ...DEMO_USER },
       tokenType: "Bearer",
       accessToken: DEMO_TOKEN,
-      refreshToken: DEMO_REFRESH_TOKEN,
       expiresIn: "15m",
     };
   }

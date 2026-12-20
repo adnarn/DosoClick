@@ -1,12 +1,17 @@
-import { createContext, useCallback, useContext, useEffect, useState } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import PropTypes from "prop-types";
 import { toast } from "react-toastify";
 
 import { useApi } from "./ApiContext";
 import {
   clearTokens,
-  getAccessToken,
-  getRefreshToken,
   setTokens,
   subscribeSessionExpired,
 } from "@/api/tokenStore";
@@ -25,52 +30,48 @@ export const AuthProvider = ({ children }) => {
   const [currentUser, setCurrentUser] = useState(null);
   const [loading, setLoading] = useState(false);
   const [initializing, setInitializing] = useState(true);
+  const [initializationError, setInitializationError] = useState(null);
+  const [restoreAttempt, setRestoreAttempt] = useState(0);
   const [error, setError] = useState(null);
+  const authGeneration = useRef(0);
   const { get, post, refreshTokens, mockMode } = useApi();
 
-  // Restore a session on page load using the persisted refresh token. The
-  // access token itself is only ever kept in memory by tokenStore.
-  // Calling apiClient.refreshTokens() deduplicates concurrent refreshes (e.g.
-  // under React StrictMode) so a rotating refresh token is only used once.
   useEffect(() => {
     let cancelled = false;
+    const generation = authGeneration.current;
+    const isCurrentAttempt = () =>
+      !cancelled && generation === authGeneration.current;
 
     const restoreSession = async () => {
-      const refreshToken = getRefreshToken();
-      if (!refreshToken && !getAccessToken()) {
-        if (!cancelled) setInitializing(false);
-        return;
-      }
-
       try {
-        let user = null;
-        if (getAccessToken()) {
+        setInitializationError(null);
+        const response = await refreshTokens();
+        if (!isCurrentAttempt()) return;
+
+        if (response?.accessToken) {
+          setTokens({ accessToken: response.accessToken });
+        }
+
+        let user = response?.user || null;
+        if (!user && response?.accessToken) {
           const me = await get("/auth/me");
           user = me?.user || null;
-        } else {
-          const response = await refreshTokens();
-          if (cancelled) return;
-          if (response?.accessToken) {
-            setTokens({
-              accessToken: response.accessToken,
-              refreshToken: response.refreshToken || refreshToken,
-            });
-          }
-          user = response?.user || null;
-          if (!user) {
-            const me = await get("/auth/me");
-            user = me?.user || null;
-          }
         }
-        if (!cancelled) setCurrentUser(user);
-      } catch {
+        if (!user) throw new Error("Session restoration returned no user.");
+        if (isCurrentAttempt()) setCurrentUser(user);
+      } catch (restoreError) {
+        if (!isCurrentAttempt()) return;
         clearTokens();
-        if (!cancelled) setCurrentUser(null);
+        setCurrentUser(null);
+        if (restoreError?.status !== 401) {
+          setInitializationError(restoreError);
+        }
       } finally {
-        if (!cancelled) setInitializing(false);
+        if (isCurrentAttempt()) setInitializing(false);
       }
     };
 
+    setInitializing(true);
     restoreSession();
 
     const unsubscribe = subscribeSessionExpired(() => {
@@ -82,10 +83,13 @@ export const AuthProvider = ({ children }) => {
       cancelled = true;
       unsubscribe();
     };
-  }, [get, refreshTokens]);
+  }, [get, refreshTokens, restoreAttempt]);
 
   const login = useCallback(
     async (credentials) => {
+      authGeneration.current += 1;
+      setInitializing(false);
+      setInitializationError(null);
       setLoading(true);
       setError(null);
       try {
@@ -95,8 +99,8 @@ export const AuthProvider = ({ children }) => {
         if (response?.accessToken && response?.user) {
           setTokens({
             accessToken: response.accessToken,
-            refreshToken: response.refreshToken,
           });
+          setInitializationError(null);
           setCurrentUser(response.user);
           toast.success(
             mockMode
@@ -120,6 +124,9 @@ export const AuthProvider = ({ children }) => {
 
   const register = useCallback(
     async (credentials) => {
+      authGeneration.current += 1;
+      setInitializing(false);
+      setInitializationError(null);
       setLoading(true);
       setError(null);
       try {
@@ -129,8 +136,8 @@ export const AuthProvider = ({ children }) => {
         if (response?.accessToken && response?.user) {
           setTokens({
             accessToken: response.accessToken,
-            refreshToken: response.refreshToken,
           });
+          setInitializationError(null);
           setCurrentUser(response.user);
           toast.success(
             mockMode
@@ -153,19 +160,24 @@ export const AuthProvider = ({ children }) => {
   );
 
   const logout = useCallback(async () => {
-    const refreshToken = getRefreshToken();
+    authGeneration.current += 1;
     try {
-      if (refreshToken) {
-        await post("/auth/logout", { refreshToken });
-      }
+      await post("/auth/logout", {});
     } catch {
       // Clear the local session even if the server could not revoke the token.
     } finally {
       clearTokens();
       setCurrentUser(null);
+      setInitializationError(null);
       toast.info("Signed out.");
     }
   }, [post]);
+
+  const retrySessionRestore = useCallback(() => {
+    setInitializationError(null);
+    setInitializing(true);
+    setRestoreAttempt((attempt) => attempt + 1);
+  }, []);
 
   const updateUser = useCallback((updatedUserData) => {
     setCurrentUser(updatedUserData);
@@ -175,11 +187,13 @@ export const AuthProvider = ({ children }) => {
     currentUser,
     loading,
     initializing,
+    initializationError,
     error,
     mockMode,
     login,
     register,
     logout,
+    retrySessionRestore,
     updateUser,
   };
 

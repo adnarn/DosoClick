@@ -4,7 +4,12 @@ import { Navigate, useLocation } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
 
 export const ProtectedRoute = ({ children, allowedRoles, staffRoles }) => {
-  const { currentUser, initializing } = useAuth();
+  const {
+    currentUser,
+    initializing,
+    initializationError,
+    retrySessionRestore,
+  } = useAuth();
   const location = useLocation();
 
   if (initializing) {
@@ -14,6 +19,20 @@ export const ProtectedRoute = ({ children, allowedRoles, staffRoles }) => {
         className="flex min-h-[40vh] items-center justify-center text-sm text-muted"
       >
         Checking session...
+      </div>
+    );
+  }
+
+  if (initializationError && !currentUser) {
+    return (
+      <div
+        role="alert"
+        className="flex min-h-[40vh] flex-col items-center justify-center gap-3 text-sm text-muted"
+      >
+        <p>Unable to restore your session.</p>
+        <button type="button" onClick={retrySessionRestore}>
+          Retry
+        </button>
       </div>
     );
   }

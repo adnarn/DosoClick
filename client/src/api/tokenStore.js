@@ -1,19 +1,19 @@
-export const REFRESH_TOKEN_KEY = "dosaclick_refresh_token";
+const LEGACY_REFRESH_TOKEN_KEY = "dosaclick_refresh_token";
 
-// Access tokens live in memory only. Refresh tokens are persisted so a page
-// reload can call POST /auth/refresh to obtain a new access token.
 let accessToken = null;
-let memoryRefreshToken = null;
 const sessionExpiredListeners = new Set();
 
-const getStorage = () => {
+const clearLegacyRefreshToken = () => {
   try {
-    if (typeof localStorage !== "undefined") return localStorage;
+    if (typeof localStorage !== "undefined") {
+      localStorage.removeItem(LEGACY_REFRESH_TOKEN_KEY);
+    }
   } catch {
     // Storage can be unavailable in private mode or tests.
   }
-  return null;
 };
+
+clearLegacyRefreshToken();
 
 export const getAccessToken = () => accessToken;
 
@@ -21,39 +21,14 @@ export const setAccessToken = (token) => {
   accessToken = token || null;
 };
 
-export const getRefreshToken = () => {
-  const storage = getStorage();
-  if (!storage) return memoryRefreshToken;
-  try {
-    return storage.getItem(REFRESH_TOKEN_KEY) || null;
-  } catch {
-    return memoryRefreshToken;
-  }
-};
-
-export const setRefreshToken = (token) => {
-  memoryRefreshToken = token || null;
-  const storage = getStorage();
-  if (!storage) return;
-  try {
-    if (token) {
-      storage.setItem(REFRESH_TOKEN_KEY, token);
-    } else {
-      storage.removeItem(REFRESH_TOKEN_KEY);
-    }
-  } catch {
-    // Fall back to the in-memory copy when storage writes fail.
-  }
-};
-
-export const setTokens = ({ accessToken: access, refreshToken: refresh } = {}) => {
+export const setTokens = ({ accessToken: access } = {}) => {
+  clearLegacyRefreshToken();
   if (access !== undefined) setAccessToken(access);
-  if (refresh !== undefined) setRefreshToken(refresh);
 };
 
 export const clearTokens = () => {
   accessToken = null;
-  setRefreshToken(null);
+  clearLegacyRefreshToken();
 };
 
 export const subscribeSessionExpired = (listener) => {

@@ -21,6 +21,12 @@ export default defineConfig(({ command, mode }) => {
     server: {
       host: "127.0.0.1",
       port: 3001,
+      proxy: {
+        "/api": {
+          target: "http://127.0.0.1:4000",
+          changeOrigin: true,
+        },
+      },
     },
     resolve: {
       alias: {

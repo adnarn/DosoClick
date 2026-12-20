@@ -68,6 +68,17 @@ export const loadConfig = (env = process.env) => {
     );
   }
 
+  const corsOrigins = (data.CORS_ORIGINS || "")
+    .split(",")
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+  if (
+    data.NODE_ENV === "development" &&
+    !corsOrigins.includes("http://127.0.0.1:3001")
+  ) {
+    corsOrigins.push("http://127.0.0.1:3001");
+  }
+
   return {
     nodeEnv: data.NODE_ENV,
     host: data.HOST,
@@ -91,10 +102,7 @@ export const loadConfig = (env = process.env) => {
       max: data.RATE_LIMIT_MAX,
       authMax: data.AUTH_RATE_LIMIT_MAX,
     },
-    corsOrigins: (data.CORS_ORIGINS || "")
-      .split(",")
-      .map((origin) => origin.trim())
-      .filter(Boolean),
+    corsOrigins,
     logLevel: data.LOG_LEVEL,
   };
 };

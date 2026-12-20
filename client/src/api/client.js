@@ -64,24 +64,15 @@ export const createApiClient = ({
   const refreshTokens = async () => {
     if (!refreshPromise) {
       refreshPromise = (async () => {
-        const refreshToken = tokenStore.getRefreshToken?.();
-        if (!refreshToken) {
-          throw new ApiError({
-            status: 401,
-            code: "SESSION_EXPIRED",
-            message: "Your session has expired. Please log in again.",
-          });
-        }
-
         let response;
         try {
           response = await fetchImpl(`${normalizedBase}/auth/refresh`, {
             method: "POST",
+            credentials: "include",
             headers: {
               Accept: "application/json",
-              "Content-Type": "application/json",
+              "X-Requested-With": "XMLHttpRequest",
             },
-            body: JSON.stringify({ refreshToken }),
           });
         } catch {
           throw new ApiError({
@@ -104,10 +95,7 @@ export const createApiClient = ({
           });
         }
 
-        tokenStore.setTokens?.({
-          accessToken: data.accessToken,
-          refreshToken: data.refreshToken || refreshToken,
-        });
+        tokenStore.setTokens?.({ accessToken: data.accessToken });
         return data;
       })().finally(() => {
         refreshPromise = null;
@@ -124,6 +112,7 @@ export const createApiClient = ({
       auth = true,
       idempotencyKey,
       retried = false,
+      credentials = "include",
       ...rest
     } = options;
 
@@ -135,6 +124,9 @@ export const createApiClient = ({
 
     if (!hasHeader(headers, "Accept")) {
       headers.Accept = "application/json";
+    }
+    if (!hasHeader(headers, "X-Requested-With")) {
+      headers["X-Requested-With"] = "XMLHttpRequest";
     }
     if (idempotencyKey && !hasHeader(headers, "Idempotency-Key")) {
       headers["Idempotency-Key"] = idempotencyKey;
@@ -166,6 +158,7 @@ export const createApiClient = ({
         method,
         headers,
         body: requestBody,
+        credentials,
         ...rest,
       });
     } catch (error) {
@@ -181,24 +174,17 @@ export const createApiClient = ({
 
     if (response.status === 401 && auth && !retried) {
       const pathName = endpoint.split("?")[0];
-      const canRefresh =
-        !NO_REFRESH_PATHS.has(pathName) &&
-        Boolean(tokenStore.getRefreshToken?.());
+      const canRefresh = !NO_REFRESH_PATHS.has(pathName);
 
       if (canRefresh) {
         try {
           await refreshTokens();
         } catch (refreshError) {
-          tokenStore.clearTokens?.();
-          tokenStore.emitSessionExpired?.();
-          throw new ApiError({
-            status: 401,
-            code: "SESSION_EXPIRED",
-            message:
-              refreshError?.message ||
-              "Your session has expired. Please log in again.",
-            data,
-          });
+          if (refreshError?.status === 401) {
+            tokenStore.clearTokens?.();
+            tokenStore.emitSessionExpired?.();
+          }
+          throw refreshError;
         }
         return request(endpoint, { ...options, retried: true });
       }

@@ -11,6 +11,7 @@ afterEach(() => {
 
 describe("api client and token store", () => {
   it("keeps the access token in memory only and never writes it to localStorage", () => {
+    localStorage.setItem("dosaclick_refresh_token", "legacy-refresh-token");
     tokenStore.setTokens({
       accessToken: "mem-only-access-token",
       refreshToken: "persisted-refresh-token",
@@ -18,16 +19,11 @@ describe("api client and token store", () => {
 
     expect(tokenStore.getAccessToken()).toBe("mem-only-access-token");
     expect(JSON.stringify(localStorage)).not.toContain("mem-only-access-token");
-    expect(localStorage.getItem(tokenStore.REFRESH_TOKEN_KEY)).toBe(
-      "persisted-refresh-token",
-    );
+    expect(localStorage.getItem("dosaclick_refresh_token")).toBeNull();
   });
 
   it("refreshes once on 401 and retries the original request with the new token", async () => {
-    tokenStore.setTokens({
-      accessToken: "expired-access",
-      refreshToken: "valid-refresh",
-    });
+    tokenStore.setTokens({ accessToken: "expired-access" });
 
     const fetchImpl = vi.fn(async (url, init) => {
       if (url.endsWith("/auth/refresh")) {
@@ -35,7 +31,6 @@ describe("api client and token store", () => {
           JSON.stringify({
             success: true,
             accessToken: "fresh-access",
-            refreshToken: "rotated-refresh",
           }),
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
@@ -66,7 +61,13 @@ describe("api client and token store", () => {
     const res = await client.get("/wallet");
     expect(res.balance).toBe(2500);
     expect(tokenStore.getAccessToken()).toBe("fresh-access");
-    expect(tokenStore.getRefreshToken()).toBe("rotated-refresh");
+    const refreshRequest = fetchImpl.mock.calls.find(([url]) =>
+      url.endsWith("/auth/refresh"),
+    )[1];
+    expect(refreshRequest.credentials).toBe("include");
+    expect(refreshRequest.headers["X-Requested-With"]).toBe("XMLHttpRequest");
+    expect(refreshRequest.body).toBeUndefined();
+    expect(localStorage.getItem("dosaclick_refresh_token")).toBeNull();
     expect(fetchImpl).toHaveBeenCalledTimes(3);
   });
 });

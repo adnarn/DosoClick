@@ -7,6 +7,7 @@ import { cn } from "@/utils/cn";
 import { formatNaira } from "@/utils/formatNaira";
 
 const PAGE_SIZE = 10;
+const REFRESH_INTERVAL_MS = 30_000;
 
 const FILTERS = [
   { label: "All", value: "all" },
@@ -67,6 +68,61 @@ const ServiceHistoryTable = ({ serviceId, refreshKey = 0 }) => {
   const [reloadVersion, setReloadVersion] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    let intervalId;
+    let resumeRefreshTimeout;
+
+    const isVisible = () => document.visibilityState !== "hidden";
+    const startInterval = () => {
+      if (intervalId || !isVisible()) return;
+      intervalId = window.setInterval(
+        () => setReloadVersion((version) => version + 1),
+        REFRESH_INTERVAL_MS,
+      );
+    };
+    const stopInterval = () => {
+      if (!intervalId) return;
+      window.clearInterval(intervalId);
+      intervalId = undefined;
+    };
+    const scheduleResumeRefresh = () => {
+      if (resumeRefreshTimeout) return;
+      resumeRefreshTimeout = window.setTimeout(() => {
+        resumeRefreshTimeout = undefined;
+        setReloadVersion((version) => version + 1);
+      }, 0);
+    };
+    const handleVisibilityChange = () => {
+      if (isVisible()) {
+        startInterval();
+        scheduleResumeRefresh();
+        return;
+      }
+
+      stopInterval();
+      if (resumeRefreshTimeout) {
+        window.clearTimeout(resumeRefreshTimeout);
+        resumeRefreshTimeout = undefined;
+      }
+    };
+    const handleFocus = () => {
+      if (!isVisible()) return;
+      startInterval();
+      scheduleResumeRefresh();
+    };
+
+    startInterval();
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    window.addEventListener("focus", handleFocus);
+
+    return () => {
+      stopInterval();
+      if (resumeRefreshTimeout) window.clearTimeout(resumeRefreshTimeout);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      window.removeEventListener("focus", handleFocus);
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;

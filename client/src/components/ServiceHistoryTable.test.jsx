@@ -1,11 +1,19 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 
 import ApiContext from "@/contexts/ApiContext";
 import ServiceHistoryTable from "@/components/ServiceHistoryTable";
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -163,5 +171,76 @@ describe("ServiceHistoryTable", () => {
         "/services/nin-verification/requests?page=2&limit=10&status=failed&search=REF-200",
       );
     });
+  });
+
+  it("refreshes on an interval and focus, pausing the interval while hidden", async () => {
+    vi.useFakeTimers();
+    const api = makeApi(
+      vi.fn().mockResolvedValue({
+        requests: [],
+        pagination: { page: 1, limit: 10, total: 0, totalPages: 0 },
+      }),
+    );
+    const visibilityDescriptor = Object.getOwnPropertyDescriptor(
+      document,
+      "visibilityState",
+    );
+
+    renderTable(api);
+    expect(api.get).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    expect(api.get).toHaveBeenCalledTimes(2);
+
+    act(() => {
+      fireEvent(window, new Event("focus"));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(api.get).toHaveBeenCalledTimes(3);
+
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "hidden",
+    });
+    act(() => {
+      fireEvent(document, new Event("visibilitychange"));
+      fireEvent(window, new Event("focus"));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(api.get).toHaveBeenCalledTimes(3);
+
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "visible",
+    });
+    act(() => {
+      fireEvent(document, new Event("visibilitychange"));
+      fireEvent(window, new Event("focus"));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(api.get).toHaveBeenCalledTimes(4);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(29_999);
+    });
+    expect(api.get).toHaveBeenCalledTimes(4);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(api.get).toHaveBeenCalledTimes(5);
+
+    if (visibilityDescriptor) {
+      Object.defineProperty(document, "visibilityState", visibilityDescriptor);
+    } else {
+      delete document.visibilityState;
+    }
   });
 });

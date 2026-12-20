@@ -22,6 +22,7 @@ const rawEnvSchema = z.object({
   ACCESS_TOKEN_TTL: z.string().min(2).default("15m"),
   REFRESH_TOKEN_TTL: z.string().min(2).default("7d"),
   IDENTIFIER_HASH_SECRET: secret("IDENTIFIER_HASH_SECRET"),
+  FIELD_ENCRYPTION_KEY: z.string().optional(),
   WALLET_FUNDING_WEBHOOK_SECRET: secret("WALLET_FUNDING_WEBHOOK_SECRET"),
   ENABLE_NIMC_SERVICES: z.enum(["true", "false"]).default("false"),
   PROVIDER_MODE: z.enum(["mock", "unconfigured"]).default("mock"),
@@ -53,6 +54,19 @@ export const loadConfig = (env = process.env) => {
   }
 
   const data = parsed.data;
+  if (data.NODE_ENV === "production" && !data.FIELD_ENCRYPTION_KEY) {
+    throw new Error(
+      "Invalid environment configuration: FIELD_ENCRYPTION_KEY is required in production.",
+    );
+  }
+  if (
+    data.FIELD_ENCRYPTION_KEY !== undefined &&
+    Buffer.byteLength(data.FIELD_ENCRYPTION_KEY, "utf8") !== 32
+  ) {
+    throw new Error(
+      "Invalid environment configuration: FIELD_ENCRYPTION_KEY must be exactly 32 bytes.",
+    );
+  }
 
   return {
     nodeEnv: data.NODE_ENV,
@@ -67,6 +81,7 @@ export const loadConfig = (env = process.env) => {
       refreshTtl: data.REFRESH_TOKEN_TTL,
     },
     identifierHashSecret: data.IDENTIFIER_HASH_SECRET,
+    fieldEncryptionKey: data.FIELD_ENCRYPTION_KEY,
     webhookSecret: data.WALLET_FUNDING_WEBHOOK_SECRET,
     enableNimcServices: data.ENABLE_NIMC_SERVICES === "true",
     providerMode: data.PROVIDER_MODE,

@@ -105,6 +105,7 @@ const service = (definition) => ({
   requestable: true,
   requiredRoles: ALL_ROLES,
   inputs: [],
+  fulfilment: "auto",
   ...definition,
 });
 
@@ -121,6 +122,7 @@ export const services = [
     price: 1000,
     providerKey: "identity.nin",
     inputs: [NIN_FIELD],
+    fulfilment: "auto",
   }),
   service({
     id: "bvn-verification",
@@ -130,6 +132,7 @@ export const services = [
     price: 1500,
     providerKey: "identity.bvn",
     inputs: [BVN_FIELD],
+    fulfilment: "auto",
   }),
   service({
     id: "phone-verification",
@@ -139,6 +142,7 @@ export const services = [
     price: 500,
     providerKey: "identity.phone",
     inputs: [PHONE_FIELD],
+    fulfilment: "manual",
   }),
 
   service({
@@ -244,6 +248,7 @@ export const services = [
     providerKey: "nysc.placeholder",
     requestable: false,
     placeholder: true,
+    manual: true,
   }),
 
   service({
@@ -264,6 +269,7 @@ export const services = [
     price: 5000,
     providerKey: "nimc.personalization",
     nimc: true,
+    fulfilment: "manual",
     inputs: [
       NIN_FIELD,
       FIRST_NAME_FIELD,

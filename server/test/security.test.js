@@ -210,6 +210,17 @@ describe("catalogue and environment", () => {
       expect(error.message).not.toContain("tiny-secret");
     }
 
+    expect(() =>
+      loadConfig({
+        ...baseTestEnv,
+        NODE_ENV: "production",
+        FIELD_ENCRYPTION_KEY: undefined,
+      }),
+    ).toThrow(/FIELD_ENCRYPTION_KEY/);
+    expect(() =>
+      loadConfig({ ...baseTestEnv, FIELD_ENCRYPTION_KEY: "too-short" }),
+    ).toThrow(/FIELD_ENCRYPTION_KEY/);
+
     const config = loadConfig({ ...baseTestEnv, ENABLE_NIMC_SERVICES: "true" });
     expect(config.enableNimcServices).toBe(true);
     expect(loadConfig(baseTestEnv).enableNimcServices).toBe(false);

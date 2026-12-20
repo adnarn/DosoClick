@@ -5,6 +5,7 @@ import { ensureIndexes } from "./indexes.js";
 export const connectMongo = async ({ uri, dbName }) => {
   const client = new MongoClient(uri);
   await client.connect();
+  console.log("Connected to MongoDB");
   const db = dbName ? client.db(dbName) : client.db();
   await db.command({ ping: 1 });
   await ensureIndexes(db);

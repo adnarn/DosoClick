@@ -118,6 +118,40 @@ export const AuthProvider = ({ children }) => {
     [mockMode, post],
   );
 
+  const register = useCallback(
+    async (credentials) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const response = await post("/auth/register", credentials, {
+          auth: false,
+        });
+        if (response?.accessToken && response?.user) {
+          setTokens({
+            accessToken: response.accessToken,
+            refreshToken: response.refreshToken,
+          });
+          setCurrentUser(response.user);
+          toast.success(
+            mockMode
+              ? "Account created with mock demo data. No backend was contacted."
+              : "Account created successfully!",
+          );
+          return { success: true };
+        }
+        throw new Error(response?.message || "Registration failed.");
+      } catch (err) {
+        const message = err?.message || "Registration failed.";
+        setError(message);
+        toast.error(message);
+        return { success: false, message };
+      } finally {
+        setLoading(false);
+      }
+    },
+    [mockMode, post],
+  );
+
   const logout = useCallback(async () => {
     const refreshToken = getRefreshToken();
     try {
@@ -144,6 +178,7 @@ export const AuthProvider = ({ children }) => {
     error,
     mockMode,
     login,
+    register,
     logout,
     updateUser,
   };

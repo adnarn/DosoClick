@@ -1,3 +1,4 @@
+import cookieParser from "cookie-parser";
 import express from "express";
 import helmet from "helmet";
 
@@ -10,6 +11,8 @@ import { createAuthRouter } from "./routes/auth.js";
 import { createServicesRouter } from "./routes/services.js";
 import { createWalletRouter } from "./routes/wallet.js";
 import { createWebhooksRouter } from "./routes/webhooks.js";
+import { createAdminRouter } from "./routes/admin.js";
+import { createStaffRouter } from "./routes/staff.js";
 import { createLogger } from "./utils/logger.js";
 import { notFound } from "./utils/errors.js";
 
@@ -60,6 +63,7 @@ export const createApp = ({
   };
 
   app.use(helmet());
+  app.use(cookieParser());
   app.use(createCorsMiddleware(config.corsOrigins || []));
   app.use(
     express.json({
@@ -81,6 +85,8 @@ export const createApp = ({
   app.use("/api/services", createServicesRouter(deps));
   app.use("/api/audit-logs", createAuditRouter(deps));
   app.use("/api/webhooks", createWebhooksRouter(deps));
+  app.use("/api/admin", createAdminRouter(deps));
+  app.use("/api/staff", createStaffRouter(deps));
 
   app.use((req, res, next) => {
     next(notFound("NOT_FOUND", "Route not found."));

@@ -60,5 +60,21 @@ export const ensureIndexes = async (db) => {
       { action: 1, createdAt: -1 },
       { name: "audit_action_created" },
     ),
+    db.collection("email_verification_tokens").createIndex(
+      { tokenHash: 1 },
+      { unique: true, name: "unique_email_verification_token_hash" },
+    ),
+    db.collection("email_verification_tokens").createIndex(
+      { expiresAt: 1 },
+      { expireAfterSeconds: 0, name: "email_verification_tokens_ttl" },
+    ),
+    db.collection("password_reset_tokens").createIndex(
+      { tokenHash: 1 },
+      { unique: true, name: "unique_password_reset_token_hash" },
+    ),
+    db.collection("password_reset_tokens").createIndex(
+      { expiresAt: 1 },
+      { expireAfterSeconds: 0, name: "password_reset_tokens_ttl" },
+    ),
   ]);
 };

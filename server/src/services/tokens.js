@@ -13,6 +13,18 @@ const REFRESH_TYPE = "refresh";
 const hashToken = (token) =>
   crypto.createHash("sha256").update(String(token)).digest("hex");
 
+export const logSecurityEvent = async (db, entry) => {
+  await db.collection("security_events").insertOne({
+    actorId: entry.actorId ? toObjectId(entry.actorId) : null,
+    action: String(entry.action || "unknown"),
+    reason: entry.reason || null,
+    familyId: entry.familyId || null,
+    ip: entry.ip || null,
+    userAgent: entry.userAgent || null,
+    createdAt: new Date(),
+  });
+};
+
 const signAccessToken = (user, config) =>
   jwt.sign(
     {
@@ -42,7 +54,13 @@ const signRefreshToken = (user, jti, config) =>
     },
   );
 
-export const issueTokenPair = async ({ db, config, user }) => {
+export const issueTokenPair = async ({
+  db,
+  config,
+  user,
+  familyId,
+  parentJti,
+}) => {
   const jti = crypto.randomUUID();
   const accessToken = signAccessToken(user, config);
   const refreshToken = signRefreshToken(user, jti, config);
@@ -53,6 +71,8 @@ export const issueTokenPair = async ({ db, config, user }) => {
     _id: new ObjectId(),
     jti,
     userId: user._id,
+    familyId: familyId || crypto.randomUUID(),
+    parentJti: parentJti || null,
     tokenHash: hashToken(refreshToken),
     expiresAt: new Date(decoded.exp * 1000),
     revokedAt: null,
@@ -64,7 +84,17 @@ export const issueTokenPair = async ({ db, config, user }) => {
     accessToken,
     refreshToken,
     expiresIn: config.jwt.accessTtl,
+    familyId,
   };
+};
+
+export const revokeFamily = async (db, userId, familyId) => {
+  await db
+    .collection("refresh_tokens")
+    .updateMany(
+      { userId, familyId, revokedAt: null },
+      { $set: { revokedAt: new Date() } },
+    );
 };
 
 export const verifyAccessToken = (token, config) => {
@@ -106,9 +136,25 @@ export const rotateRefreshToken = async ({ db, config, refreshToken }) => {
     jti: payload.jti,
   });
 
+  // Reuse detection: if the token was already revoked, revoke the whole family.
+  if (record && record.revokedAt) {
+    const familyId = record.familyId;
+    const userId = record.userId;
+    await revokeFamily(db, userId, familyId);
+    await logSecurityEvent(db, {
+      userId: userId.toString(),
+      action: "refresh_token_reuse_detected",
+      familyId,
+      reason: "Revoked refresh token presented again — entire family revoked.",
+    });
+    throw unauthorized(
+      "INVALID_REFRESH_TOKEN",
+      "Invalid or expired refresh token.",
+    );
+  }
+
   if (
     !record ||
-    record.revokedAt ||
     record.userId.toString() !== String(payload.sub) ||
     record.tokenHash !== hashToken(refreshToken) ||
     record.expiresAt.getTime() <= now.getTime()
@@ -142,7 +188,13 @@ export const rotateRefreshToken = async ({ db, config, refreshToken }) => {
     );
   }
 
-  const pair = await issueTokenPair({ db, config, user });
+  const pair = await issueTokenPair({
+    db,
+    config,
+    user,
+    familyId: revoked.familyId || crypto.randomUUID(),
+    parentJti: payload.jti,
+  });
   return { ...pair, user };
 };
 

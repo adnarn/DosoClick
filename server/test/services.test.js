@@ -44,7 +44,7 @@ const dumpDatabase = async (db) => {
 };
 
 describe("services endpoint", () => {
-  it("debits server-side price, stores only masked NIN + salted hash, and audits the request", async () => {
+  it("debits server-side price, encrypts NIN with a salted hash, and audits the request", async () => {
     ctx.logs.length = 0;
     const user = await createAndLogin(ctx, ctx.request);
     await fundWalletDirect(ctx, user.user._id, 5000);
@@ -99,7 +99,13 @@ describe("services endpoint", () => {
     expect(stored.status).toBe("completed");
     expect(stored.amount).toBe(1000);
     expect(stored.providerReference).toBe(response.body.reference);
-    expect(stored.maskedInputs.nin).toBe("12*******01");
+    expect(stored.maskedInputs.nin).toMatchObject({
+      encrypted: true,
+      masked: "12*******01",
+      iv: expect.any(String),
+      data: expect.any(String),
+      authTag: expect.any(String),
+    });
     expect(stored.sensitiveHashes.nin).toMatch(/^[a-f0-9]{64}$/);
     expect(stored.sensitiveHashes.nin).not.toContain(rawNin);
     expect(stored.sensitiveHashes.nin).not.toBe(rawNin);
@@ -157,7 +163,13 @@ describe("services endpoint", () => {
       .toArray();
     expect(docs).toHaveLength(2);
     expect(docs[0].sensitiveHashes.nin).toBe(docs[1].sensitiveHashes.nin);
-    expect(docs[0].maskedInputs.nin).toBe("98*******09");
+    expect(docs[0].maskedInputs.nin).toMatchObject({
+      encrypted: true,
+      masked: "98*******09",
+      iv: expect.any(String),
+      data: expect.any(String),
+      authTag: expect.any(String),
+    });
 
     await fundWalletDirect(ctx, user.user._id, 5000);
     const different = await ctx.request
@@ -379,7 +391,13 @@ describe("services endpoint", () => {
     expect(request.status).toBe("refunded");
     expect(request.error.code).toBe("PROVIDER_FAILED");
     expect(request.refundTransactionId).toBeTruthy();
-    expect(request.maskedInputs.bvn).toBe("22*******01");
+    expect(request.maskedInputs.bvn).toMatchObject({
+      encrypted: true,
+      masked: "22*******01",
+      iv: expect.any(String),
+      data: expect.any(String),
+      authTag: expect.any(String),
+    });
     expect(JSON.stringify(request)).not.toContain(rawBvn);
 
     const audits = await ctx.db

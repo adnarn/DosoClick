@@ -14,7 +14,11 @@ import {
 } from "../utils/errors.js";
 import { hashServiceInputs } from "../utils/hash.js";
 import { toObjectId, toObjectIdString } from "../utils/ids.js";
-import { maskIdentifier, maskServiceInputs } from "../utils/mask.js";
+import {
+  displayServiceInputs,
+  maskIdentifier,
+  maskServiceInputs,
+} from "../utils/encryption.js";
 import { redactString } from "../utils/redact.js";
 import { logAudit } from "./audit.js";
 import { creditWallet, debitWallet } from "./ledger.js";
@@ -38,7 +42,7 @@ export const listServiceHistory = async (db, userId, { limit = 50 } = {}) => {
     status: doc.status,
     reference: doc.providerReference || null,
     refundReference: doc.refundReference || null,
-    maskedInputs: doc.maskedInputs || {},
+    maskedInputs: displayServiceInputs(doc.maskedInputs || {}),
     mock: Boolean(doc.result?.mock),
     createdAt: doc.createdAt,
     completedAt: doc.completedAt || null,
@@ -51,12 +55,12 @@ export const buildCompletedResponse = (request, replay = false) => ({
   requestId: toObjectIdString(request._id),
   serviceId: request.serviceId,
   serviceName: request.serviceName,
-  status: "completed",
+  status: request.status,
   amount: request.amount,
   currency: request.currency,
   balance: request.balanceAfterDebit,
   reference: request.providerReference,
-  maskedInputs: request.maskedInputs || {},
+  maskedInputs: displayServiceInputs(request.maskedInputs || {}),
   result: request.result || null,
   ...(replay ? { idempotentReplay: true } : {}),
 });
@@ -163,7 +167,7 @@ const handleExistingRequest = async ({
   );
 };
 
-const refundFailedRequest = async ({
+export const refundFailedRequest = async ({
   db,
   client,
   logger,
@@ -184,13 +188,17 @@ const refundFailedRequest = async ({
         throw new Error("Service request not found during refund.");
       }
       if (request.status === "refunded") {
-        return { request };
+        return {
+          request,
+          refundReference: request.refundReference,
+          balanceAfter: request.balanceAfterRefund,
+        };
       }
 
       const pendingUpdate = await db
         .collection("service_requests")
         .findOneAndUpdate(
-          { _id: requestId, status: "pending" },
+          { _id: requestId, status: { $in: ["pending", "processing"] } },
           {
             $set: {
               status: "refunded",
@@ -209,7 +217,11 @@ const refundFailedRequest = async ({
         const current = await db
           .collection("service_requests")
           .findOne({ _id: requestId }, { session });
-        return { request: current };
+        return {
+          request: current,
+          refundReference: current?.refundReference,
+          balanceAfter: current?.balanceAfterRefund,
+        };
       }
 
       const refundReference = `REFUND-${requestId.toHexString()}`;
@@ -266,6 +278,7 @@ const refundFailedRequest = async ({
       return {
         request: refunded,
         refundTransaction: credit.transaction,
+        refundReference,
         balanceAfter: credit.balanceAfter,
       };
     });
@@ -309,7 +322,11 @@ export const executeServiceRequest = async ({
 
   const amount = service.price;
   const currency = service.currency || "NGN";
-  const maskedInputs = maskServiceInputs(service.inputs, normalized);
+  const maskedInputs = maskServiceInputs(
+    service.inputs,
+    normalized,
+    config.fieldEncryptionKey,
+  );
   const sensitiveHashes = hashServiceInputs(
     service.inputs,
     normalized,
@@ -406,6 +423,22 @@ export const executeServiceRequest = async ({
       });
     }
     throw error;
+  }
+
+  // Manual services skip provider execution and remain pending for staff fulfilment.
+  // Fulfilment determines flow: "auto" runs provider immediately; "manual"
+  // keeps the request pending after wallet debit, for staff to claim/complete.
+  // Status flow: pending → claimed → processing → completed | (failed → auto-refund)
+  if (service.fulfilment === "manual") {
+    return {
+      outcome: "completed",
+      replay: false,
+      request: {
+        ...reservation.requestDoc,
+        status: "pending",
+        manual: true,
+      },
+    };
   }
 
   let providerResult;

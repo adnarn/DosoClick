@@ -7,6 +7,7 @@ import { connectMongo, runInTransaction } from "../src/db/mongo.js";
 import { creditWallet } from "../src/services/ledger.js";
 import { createUser } from "../src/services/users.js";
 import { createLogger } from "../src/utils/logger.js";
+import { toObjectId } from "../src/utils/ids.js";
 
 export const baseTestEnv = {
   NODE_ENV: "test",
@@ -16,6 +17,7 @@ export const baseTestEnv = {
   ACCESS_TOKEN_TTL: "15m",
   REFRESH_TOKEN_TTL: "7d",
   IDENTIFIER_HASH_SECRET: "test-identifier-hash-secret-0123456789",
+  FIELD_ENCRYPTION_KEY: "01234567890123456789012345678901",
   WALLET_FUNDING_WEBHOOK_SECRET: "test-webhook-secret-0123456789abcdefghij",
   ENABLE_NIMC_SERVICES: "false",
   PROVIDER_MODE: "mock",
@@ -23,6 +25,7 @@ export const baseTestEnv = {
   RATE_LIMIT_WINDOW_MS: "60000",
   RATE_LIMIT_MAX: "1000",
   AUTH_RATE_LIMIT_MAX: "1000",
+  CORS_ORIGINS: "http://localhost",
   LOG_LEVEL: "debug",
 };
 
@@ -131,7 +134,7 @@ export const createAndLogin = async (
     );
   }
   return {
-    user,
+    user: { ...user, id: user._id.toString() },
     email,
     password,
     token: login.body.accessToken,
@@ -152,7 +155,7 @@ export const fundWalletDirect = async (
     creditWallet({
       db: ctx.db,
       session,
-      userId,
+      userId: toObjectId(userId),
       amount,
       idempotencyKey,
       reference: `TEST-FUND-${fundSequence}`,

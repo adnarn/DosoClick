@@ -17,6 +17,16 @@ afterAll(async () => {
   await ctx.cleanup();
 }, 60000);
 
+const refreshCookieFrom = (response) =>
+  response.headers["set-cookie"]
+    ?.find((cookie) => cookie.startsWith("refreshToken="))
+    ?.split(";")[0];
+
+const csrfHeaders = {
+  Origin: "http://localhost",
+  "X-Requested-With": "XMLHttpRequest",
+};
+
 describe("auth", () => {
   it("registers a user with a hashed password and default role user", async () => {
     const { response, body, email, password } = await registerUser(
@@ -33,7 +43,8 @@ describe("auth", () => {
     });
     expect(body.user).not.toHaveProperty("passwordHash");
     expect(body.accessToken).toBeTruthy();
-    expect(body.refreshToken).toBeTruthy();
+    expect(body).not.toHaveProperty("refreshToken");
+    expect(refreshCookieFrom(response)).toMatch(/^refreshToken=/);
 
     const stored = await ctx.db
       .collection("users")
@@ -55,8 +66,8 @@ describe("auth", () => {
       name: "Escalator",
       role: "admin",
     });
-    expect(escalate.status).toBe(400);
-    expect(escalate.body.error.code).toBe("VALIDATION_ERROR");
+    expect(escalate.status).toBe(201);
+    expect(escalate.body.user.role).toBe("user");
 
     const duplicate = await ctx.request.post("/api/auth/register").send({
       email: "register@example.com",
@@ -112,18 +123,23 @@ describe("auth", () => {
       email: "register@example.com",
       password: "Password123!",
     });
-    const oldRefresh = login.body.refreshToken;
+    const oldRefreshCookie = refreshCookieFrom(login);
+    expect(oldRefreshCookie).toBeTruthy();
 
     const refreshed = await ctx.request
       .post("/api/auth/refresh")
-      .send({ refreshToken: oldRefresh });
+      .set("Cookie", oldRefreshCookie)
+      .set(csrfHeaders);
     expect(refreshed.status).toBe(200);
-    expect(refreshed.body.refreshToken).toBeTruthy();
-    expect(refreshed.body.refreshToken).not.toBe(oldRefresh);
+    expect(refreshed.body).not.toHaveProperty("refreshToken");
+    const rotatedRefreshCookie = refreshCookieFrom(refreshed);
+    expect(rotatedRefreshCookie).toBeTruthy();
+    expect(rotatedRefreshCookie).not.toBe(oldRefreshCookie);
 
     const reuse = await ctx.request
       .post("/api/auth/refresh")
-      .send({ refreshToken: oldRefresh });
+      .set("Cookie", oldRefreshCookie)
+      .set(csrfHeaders);
     expect(reuse.status).toBe(401);
     expect(reuse.body.error.code).toBe("INVALID_REFRESH_TOKEN");
 
@@ -135,12 +151,14 @@ describe("auth", () => {
     const logout = await ctx.request
       .post("/api/auth/logout")
       .set("Authorization", `Bearer ${refreshed.body.accessToken}`)
-      .send({ refreshToken: refreshed.body.refreshToken });
+      .set("Cookie", rotatedRefreshCookie)
+      .set(csrfHeaders);
     expect(logout.status).toBe(200);
 
     const afterLogout = await ctx.request
       .post("/api/auth/refresh")
-      .send({ refreshToken: refreshed.body.refreshToken });
+      .set("Cookie", rotatedRefreshCookie)
+      .set(csrfHeaders);
     expect(afterLogout.status).toBe(401);
   });
 

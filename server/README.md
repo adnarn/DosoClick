@@ -3,12 +3,17 @@
 Node.js + Express + MongoDB backend for DosaClick.
 
 - Hashed passwords (bcrypt), JWT access + refresh tokens with rotation/revocation, roles `user`, `staff`, `admin`
+- Email verification, forgot/reset password, change-password (single-use hashed expiring tokens, console email adapter for dev)
+- Refresh token as httpOnly Secure SameSite cookie; rotation + reuse detection revokes the whole family
+- Account lockout after 5 failed attempts (15 minutes), suspended users cannot log in, generic error messages
 - Rate limiting, Helmet security headers, Zod request validation, small CORS allowlist
 - Append-only wallet ledger with MongoDB transactions and idempotency keys
 - Server-authoritative service catalogue; NIMC services gated by `ENABLE_NIMC_SERVICES`
+- Manual fulfilment: staff claim/complete/reject queue, admin reassign, wallet adjustments with reason
 - Provider adapter interface with mock and unconfigured adapters (no real provider keys/URLs)
-- Data protection: masked NIN/BVN/phone, salted HMAC-SHA256 hashes for duplicate detection, redacted logs, audit trail
+- Data protection: masked NIN/BVN/phone, salted HMAC-SHA256 hashes, redacted logs, audit trail
 - Signed, idempotent wallet-funding webhook (placeholder provider)
+- Admin API: create staff/admin, list/search users, suspend/reactivate, change role (last-admin protection), reset passwords, adjust wallet, refund service requests, set service prices/enabled flags — every action audited
 
 ## Requirements
 
@@ -21,7 +26,7 @@ Node.js + Express + MongoDB backend for DosaClick.
 cd server
 npm install
 cp .env.example .env
-# replace the placeholder secrets in .env with long random values
+# replace the placeholder secrets in .env with long random values (32+ chars)
 npm run dev
 ```
 
@@ -41,15 +46,26 @@ All configuration comes from environment variables. `.env` is gitignored; only p
 | `JWT_REFRESH_SECRET` | required (32+ chars) | Refresh token signing secret |
 | `ACCESS_TOKEN_TTL` / `REFRESH_TOKEN_TTL` | `15m` / `7d` | Token lifetimes |
 | `IDENTIFIER_HASH_SECRET` | required (32+ chars) | Salt/pepper for NIN/BVN/phone duplicate-detection hashes |
+| `FIELD_ENCRYPTION_KEY` | required in production | Exactly 32 UTF-8 bytes; dedicated AES-256-GCM key for sensitive service fields (never reuse `IDENTIFIER_HASH_SECRET`) |
 | `WALLET_FUNDING_WEBHOOK_SECRET` | required (32+ chars) | HMAC secret for webhook signature verification |
+| `EMAIL_MODE` | `console` | `console` (dev) or a real adapter |
 | `ENABLE_NIMC_SERVICES` | `false` | NIMC requests return 403 unless `true` |
 | `PROVIDER_MODE` | `mock` | `mock` adapter or `unconfigured` adapter (fails clearly) |
 | `BCRYPT_ROUNDS` | `12` | Password hashing cost |
 | `RATE_LIMIT_WINDOW_MS`, `RATE_LIMIT_MAX`, `AUTH_RATE_LIMIT_MAX` | `900000`, `300`, `20` | Rate limits |
 | `CORS_ORIGINS` | empty | Comma-separated allowed origins |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error`, `silent` |
+| `ADMIN_EMAIL` / `ADMIN_PASSWORD` | required for seed | Used by `scripts/seedAdmin.js` |
 
 Provider placeholders (`*_PROVIDER_BASE_URL`, `*_PROVIDER_API_KEY`) exist only in `.env.example` and are read from `process.env`; no real adapters or credentials are included yet.
+
+## Seed script
+
+```bash
+ADMIN_EMAIL=admin@example.com ADMIN_PASSWORD=AdminPassword123! node scripts/seedAdmin.js
+```
+
+Creates the first admin user from `ADMIN_EMAIL`/`ADMIN_PASSWORD`. Refuses to run if an admin already exists. The admin user is created with `emailVerified: true` and `status: "active"`.
 
 ## API
 
@@ -65,14 +81,50 @@ Validation errors add `error.details.fields`.
 
 | Method | Path | Auth | Body |
 | --- | --- | --- | --- |
-| `POST` | `/api/auth/register` | public | `{ email, password, name }` — always creates role `user`; extra fields such as `role` are rejected |
+| `POST` | `/api/auth/register` | public | `{ email, password, name, phone? }` — always creates role `user`; extra fields such as `role`/`status`/`balance` are ignored |
 | `POST` | `/api/auth/login` | public | `{ email, password }` |
-| `POST` | `/api/auth/refresh` | public | `{ refreshToken }` — rotates the refresh token; old token is revoked |
-| `POST` | `/api/auth/logout` | Bearer | `{ refreshToken }` |
+| `POST` | `/api/auth/refresh` | public | (cookie `refreshToken` or body) — rotates the refresh token; old token is revoked |
+| `POST` | `/api/auth/logout` | Bearer | (cookie `refreshToken`) — revokes the refresh token |
 | `GET` | `/api/auth/me` | Bearer | — |
-| `POST` | `/api/auth/users` | Bearer + admin | `{ email, password, name, role }` (`user`, `staff`, `admin`) |
+| `POST` | `/api/auth/change-password` | Bearer | `{ currentPassword, newPassword }` |
+| `POST` | `/api/auth/verify-email` | public | `{ token }` |
+| `POST` | `/api/auth/resend-verification` | Bearer | — |
+| `POST` | `/api/auth/forgot-password` | public | `{ email }` — always returns success to prevent enumeration |
+| `POST` | `/api/auth/reset-password` | public | `{ token, password }` |
+| `POST` | `/api/auth/users` | Bearer + admin | `{ email, password, name, phone?, role, status }` |
 
-Register/login/refresh return `{ user, tokenType, accessToken, refreshToken, expiresIn }`. Passwords are stored as bcrypt hashes; refresh tokens are stored hashed with a `jti` and revoked on rotation/logout.
+Register/login/refresh return `{ user, tokenType, accessToken, expiresIn }`. The refresh token is set as an httpOnly Secure SameSite cookie (not returned in the body). Passwords are stored as bcrypt hashes; refresh tokens are stored hashed with a `jti`, `familyId`, and revoked on rotation/logout. Reuse of a revoked refresh token revokes the whole token family.
+
+Lockout: 5 failed attempts lock the account for 15 minutes. Generic `INVALID_CREDENTIALS` responses are returned for missing users, wrong passwords, locked accounts, and suspended accounts to prevent enumeration.
+
+### Admin
+
+| Method | Path | Auth | Description |
+| --- | --- | --- | --- |
+| `POST` | `/api/admin/users` | Bearer + admin | Create a staff or admin account |
+| `GET` | `/api/admin/users` | Bearer + admin | List/search users (`?search`, `?role`, `?status`, `?limit`) |
+| `GET` | `/api/admin/users/:id` | Bearer + admin | Get a single user |
+| `POST` | `/api/admin/users/:id/status` | Bearer + admin | Suspend or reactivate (`{ status: "active"\|"suspended" }`) |
+| `POST` | `/api/admin/users/:id/role` | Bearer + admin | Change role (`{ role }`) — cannot demote/suspend the last admin |
+| `POST` | `/api/admin/users/:id/password` | Bearer + admin | Reset a user's password (`{ password }`) |
+| `POST` | `/api/admin/users/:id/wallet` | Bearer + admin | Credit or debit a wallet with a mandatory reason (`{ amount, type, reason }`) |
+| `POST` | `/api/admin/service-requests/:id/refund` | Bearer + admin | Refund a service request (`{ reason }`) |
+| `POST` | `/api/admin/services/:serviceId` | Bearer + admin | Set service price/enabled flag (`{ price, enabled? }`) |
+
+Every admin action writes an audit log entry with actor, target, before, and after.
+
+### Staff (manual fulfilment)
+
+| Method | Path | Auth | Description |
+| --- | --- | --- | --- |
+| `GET` | `/api/staff/queue` | Bearer + staff/admin | List pending/manual requests (`?mine=true`, `?status=...`) |
+| `GET` | `/api/staff/queue/:id/inputs` | Bearer + assigned staff/admin | Decrypt sensitive inputs for a claimed request; each field decryption is audited |
+| `POST` | `/api/staff/queue/:id/claim` | Bearer + staff/admin | Atomically claim a pending request (one staff only) |
+| `POST` | `/api/staff/queue/:id/complete` | Bearer + staff/admin | Complete with result or file reference |
+| `POST` | `/api/staff/queue/:id/reject` | Bearer + staff/admin | Reject with reason (auto-refunds the wallet) |
+| `POST` | `/api/staff/queue/:id/reassign` | Bearer + admin | Reassign to another staff |
+
+Staff see masked inputs only. Claims are atomic via MongoDB `findOneAndUpdate` on `{ status: "pending", claimedBy: null }`.
 
 ### Wallet
 
@@ -95,7 +147,7 @@ Register/login/refresh return `{ user, tokenType, accessToken, refreshToken, exp
 - Header `Idempotency-Key`: 1–128 chars (`A-Z a-z 0-9 . _ : -`), required on every service request/debit
 - Body `{ "inputs": { ... } }`
 
-The server reads price, `enabled`, role requirements, and input schema only from `src/config/catalogue.js`; any `price`/`amount` fields in the request body are ignored. For `nimc-*` services, the endpoint returns `403 NIMC_LICENCE_REQUIRED` unless `ENABLE_NIMC_SERVICES=true` (no debit or provider call happens).
+The server reads price, `enabled`, role requirements, and input schema only from `src/config/catalogue.js`; any `price`/`amount` fields in the request body are ignored. Services flagged `manual: true` skip provider execution and remain `pending` for staff fulfilment. For `nimc-*` services, the endpoint returns `403 NIMC_LICENCE_REQUIRED` unless `ENABLE_NIMC_SERVICES=true` (no debit or provider call happens).
 
 Success response (`200`):
 
@@ -149,12 +201,14 @@ The event is stored in `webhook_events` with a unique `eventId` and credited in 
 ## Data protection
 
 - Nothing in the persistence layer stores raw NIN, BVN, or phone numbers. Service requests store:
-  - `inputs` in masked form in `maskedInputs` (e.g. `12*******01`)
+  - sensitive `inputs` in `maskedInputs` as AES-256-GCM ciphertext with a random 12-byte IV and separately stored authentication tag; `FIELD_ENCRYPTION_KEY` must be exactly 32 UTF-8 bytes
+  - non-sensitive `inputs` in masked form in `maskedInputs`
   - `sensitiveHashes` — deterministic HMAC-SHA256 using `IDENTIFIER_HASH_SECRET`, used for duplicate detection
   - `providerReference` — provider transaction/reference id, plus the sanitized mock result
 - Provider results are defensively sanitized before storage/response; raw identifiers are replaced with masked values.
 - Logs use a JSON logger that redacts sensitive keys (`password`, `token`, `authorization`, `signature`, `nin`, `bvn`, `phone`, etc.) and masks 11-digit identifiers/Nigerian phone numbers inside strings. Request logs contain only method, path, status, duration, and user id.
-- `audit_logs` is append-only and records actor, role, action, resource, amount/status, and redacted metadata for registrations, logins, user creation, service requests, refunds, completions, and wallet credits.
+- `audit_logs` is append-only and records actor, role, action, resource, amount/status, and redacted metadata for registrations, logins, user creation, service requests, refunds, completions, wallet credits, and admin actions.
+- Tokens are never logged. Email verification and password reset tokens are stored hashed; only metadata (recipient, type) is logged.
 
 ## Provider adapters
 
@@ -184,6 +238,8 @@ npm run smoke   # end-to-end smoke test: server (test mode) + client API layer
 Tests spin up an in-memory MongoDB replica set (`mongodb-memory-server`) so MongoDB transactions are exercised for real. Coverage includes:
 
 - `test/auth.test.js` — registration/login, hashing, JWT access/refresh rotation, admin-only user creation, role guards, helmet headers, rate limiting
+- `test/auth-extended.test.js` — role/status/balance ignore on register, weak password rejection, lockout after 5 failures, user enumeration prevention, suspended login block, refresh token in Set-Cookie, email verify/forgot/reset flow, change-password, last-admin protection, admin CRUD, wallet adjustments, audit logs, ownership checks
+- `test/staff.test.js` — atomic claim, double-claim prevention, complete/reject with auto-refund, admin reassign, staff-only access
 - `test/services.test.js` — server-side pricing, masking/hashes/raw-data absence, audit logs, validation, insufficient balance, sequential and concurrent double-debit prevention, automatic refunds and replay safety, NIMC flag gating, catalogue role guards
 - `test/webhooks.test.js` — signature verification, idempotent crediting/replay, invalid payload/user handling
 - `test/security.test.js` — masking, salted hashes, log redaction, adapter interface, env validation, `.env.example` placeholder safety

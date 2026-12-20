@@ -17,10 +17,17 @@ import CreateManagerPage from "@/routes/create-manager-arena/page";
 import SavedPasswordsPage from "@/routes/saved-passwords/page";
 import TransactionsPage from "@/routes/transactions/page";
 import LoginPage from "@/routes/auth/Login";
+import ForgotPasswordPage from "@/routes/auth/ForgotPassword";
+import SignupPage from "@/routes/auth/Signup";
+import VerifyEmailPage from "@/routes/auth/VerifyEmail";
+import ResetPasswordPage from "@/routes/auth/ResetPassword";
 import {
     serviceRoutes,
     serviceUnavailableRoute,
 } from "@/routes/serviceRoutes";
+import StaffQueuePage from "@/routes/staff/queue";
+import AdminDashboardPage from "@/routes/admin/dashboard";
+import AccountPage from "@/routes/account/page";
 
 const ALL_ROLES = SERVICE_ALL_ROLES;
 
@@ -31,8 +38,20 @@ function App() {
             element: <LoginPage />,
         },
         {
-            path: "/forgot-password",
-            element: <Navigate to="/login" replace />,
+            path: "/auth/signup",
+            element: <SignupPage />,
+        },
+        {
+            path: "/auth/verify-email",
+            element: <VerifyEmailPage />,
+        },
+        {
+            path: "/auth/forgot-password",
+            element: <ForgotPasswordPage />,
+        },
+        {
+            path: "/auth/reset-password",
+            element: <ResetPasswordPage />,
         },
         {
             path: "/unauthorized",
@@ -133,6 +152,30 @@ function App() {
                     element: (
                         <ProtectedRoute allowedRoles={["admin"]}>
                             <TransactionsPage />
+                        </ProtectedRoute>
+                    ),
+                },
+                {
+                    path: "staff/queue",
+                    element: (
+                        <ProtectedRoute allowedRoles={TEAM_ROLES}>
+                            <StaffQueuePage />
+                        </ProtectedRoute>
+                    ),
+                },
+                {
+                    path: "admin",
+                    element: (
+                        <ProtectedRoute allowedRoles={["admin"]}>
+                            <AdminDashboardPage />
+                        </ProtectedRoute>
+                    ),
+                },
+                {
+                    path: "account",
+                    element: (
+                        <ProtectedRoute allowedRoles={ALL_ROLES}>
+                            <AccountPage />
                         </ProtectedRoute>
                     ),
                 },

@@ -1,0 +1,711 @@
+import { Router } from "express";
+import { z } from "zod";
+import { ObjectId } from "mongodb";
+
+import { asyncHandler } from "../middleware/asyncHandler.js";
+import { createAuthenticate, requireRole } from "../middleware/auth.js";
+import { validateBody } from "../middleware/validate.js";
+import { badRequest, conflict, forbidden, notFound } from "../utils/errors.js";
+import { logAudit } from "../services/audit.js";
+import { createEmailAdapter } from "../email/adapter.js";
+import { toObjectId, toObjectIdString } from "../utils/ids.js";
+import {
+  decryptServiceInputs,
+  displayServiceInputs,
+} from "../utils/encryption.js";
+import {
+  validateDownloadExpiry,
+  verifyDownloadSignature,
+} from "../utils/downloadSignature.js";
+import path from "path";
+import fs from "fs";
+import { fileURLToPath } from "node:url";
+
+const routeDir = path.dirname(fileURLToPath(import.meta.url));
+const uploadDir = path.resolve(routeDir, "..", "..", "uploads");
+if (!fs.existsSync(uploadDir)) {
+  fs.mkdirSync(uploadDir, { recursive: true });
+}
+
+const resolveUploadPath = (filename) => {
+  if (
+    typeof filename !== "string" ||
+    !/^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}\.(?:pdf|jpg|png)$/i.test(
+      filename,
+    )
+  ) {
+    return null;
+  }
+
+  const resolvedPath = path.resolve(uploadDir, filename);
+  const relativePath = path.relative(uploadDir, resolvedPath);
+  if (
+    !relativePath ||
+    relativePath.startsWith(`..${path.sep}`) ||
+    relativePath === ".." ||
+    path.isAbsolute(relativePath)
+  ) {
+    return null;
+  }
+  return resolvedPath;
+};
+
+const checkDownloadSignature =
+  (secret) => (req, res, next) => {
+    const { sig, exp } = req.query;
+    const filePath = resolveUploadPath(req.params.filename);
+    if (!filePath) {
+      return next(
+        badRequest("INVALID_FILENAME", "Invalid download filename."),
+      );
+    }
+
+    const expiryError = validateDownloadExpiry(exp);
+    if (expiryError) {
+      const message =
+        expiryError === "EXPIRED_SIGNATURE"
+          ? "Download link has expired."
+          : "Invalid download signature.";
+      return next(badRequest(expiryError, message));
+    }
+
+    if (
+      !verifyDownloadSignature({
+        signature: sig,
+        filename: req.params.filename,
+        userId: req.user.id,
+        expiry: exp,
+        secret,
+      })
+    ) {
+      return next(
+        badRequest("INVALID_SIGNATURE", "Invalid download signature."),
+      );
+    }
+
+    req.downloadPath = filePath;
+    next();
+  };
+
+const completeSchema = z
+  .object({
+    result: z
+      .object({
+        title: z.string().min(1, "Result title is required.").max(200),
+        message: z.string().optional(),
+        details: z.record(z.string()).optional(),
+      })
+      .strict(),
+    file: z.any().optional(), // Multer file object
+  })
+  .strict();
+
+const claimSchema = z.object({}).strict();
+
+const rejectSchema = z
+  .object({
+    reason: z.string().trim().min(1, "Reason is required.").max(500),
+  })
+  .strict();
+
+const reassignSchema = z
+  .object({
+    staffId: z.string().min(1, "Staff ID is required."),
+  })
+  .strict();
+
+const listQueueSchema = z
+  .object({
+    limit: z.coerce.number().int().min(1).max(100).default(50),
+    status: z.enum(["pending", "completed", "rejected"]).optional(),
+    mine: z.enum(["true", "false"]).optional(),
+  })
+  .strict();
+
+const serializeServiceRequest = (doc) => ({
+  id: toObjectIdString(doc._id),
+  serviceId: doc.serviceId,
+  serviceName: doc.serviceName,
+  category: doc.category || null,
+  amount: doc.amount,
+  currency: doc.currency || "NGN",
+  status: doc.status,
+  reference: doc.providerReference || null,
+  maskedInputs: displayServiceInputs(doc.maskedInputs || {}),
+  claimedBy: doc.claimedBy || null,
+  claimedAt: doc.claimedAt || null,
+  completedAt: doc.completedAt || null,
+  rejectedAt: doc.rejectedAt || null,
+  rejectionReason: doc.rejectionReason || null,
+  result: doc.result || null,
+  fileReference: doc.fileReference || null,
+  mock: Boolean(doc.result?.mock),
+  createdAt: doc.createdAt,
+  updatedAt: doc.updatedAt,
+});
+
+const redactForStaff = (doc) => ({
+  ...doc,
+  maskedInputs: doc.maskedInputs || {},
+  // Staff never see raw inputs or sensitive hashes.
+  sensitiveHashes: undefined,
+  inputs: undefined,
+});
+
+export const createStaffRouter = (deps) => {
+  const { db, client, config, logger, providerAdapter, catalogue } = deps;
+  const authenticate = createAuthenticate({ db, config });
+  const emailAdapter = createEmailAdapter({
+    mode: process.env.EMAIL_MODE || "console",
+  });
+  const router = Router();
+
+  router.use(authenticate);
+
+  // ---- List queue (staff see pending claims; admin sees all) ----
+
+  router.get(
+    "/queue",
+    requireRole("staff", "admin"),
+    asyncHandler(async (req, res) => {
+      const parsed = listQueueSchema.safeParse({
+        limit: req.query.limit,
+        status: req.query.status,
+        mine: req.query.mine,
+      });
+      if (!parsed.success) {
+        throw badRequest("VALIDATION_ERROR", "Invalid query parameters.");
+      }
+
+      const { limit, status, mine } = parsed.data;
+      const isStaffOrAdmin = ["staff", "admin"].includes(req.user.role);
+
+      const filter = {};
+      if (status) filter.status = status;
+      else filter.status = "pending";
+
+      if (mine === "true") {
+        filter.claimedBy = req.user.id;
+      } else if (mine === "false" && isStaffOrAdmin) {
+        // Admin viewing claims by other staff (not their own, not unclaimed)
+        filter.$or = [
+          { claimedBy: { $ne: req.user.id, $ne: null } },
+        ];
+      }
+      // Default (mine omitted): show all pending requests in the queue
+
+      const docs = await db
+        .collection("service_requests")
+        .find(filter)
+        .sort({ createdAt: -1 })
+        .limit(limit)
+        .toArray();
+
+      res.status(200).json({
+        success: true,
+        requests: docs.map((doc) => {
+          const serialized = serializeServiceRequest(doc);
+          // Staff only see masked inputs
+          if (req.user.role === "staff" && !req.user.adminOverride) {
+            serialized.inputs = undefined;
+          }
+          return serialized;
+        }),
+        count: docs.length,
+      });
+    }),
+  );
+
+  router.get(
+    "/queue/:id/inputs",
+    requireRole("staff", "admin"),
+    asyncHandler(async (req, res) => {
+      const requestId = toObjectId(req.params.id);
+      if (!requestId) {
+        throw badRequest("INVALID_REQUEST_ID", "Invalid request ID.");
+      }
+
+      const request = await db
+        .collection("service_requests")
+        .findOne({ _id: requestId });
+      if (!request) {
+        throw notFound("REQUEST_NOT_FOUND", "Service request not found.");
+      }
+
+      const service =
+        catalogue?.getServiceById?.(request.serviceId) ||
+        catalogue?.services?.find((entry) => entry.id === request.serviceId);
+      if (!service) {
+        throw notFound("SERVICE_NOT_FOUND", "Service definition not found.");
+      }
+
+      const inputs = await decryptServiceInputs({
+        db,
+        request,
+        actor: req.user,
+        inputs: service.inputs,
+        fieldEncryptionKey: config.fieldEncryptionKey,
+      });
+      res.status(200).json({ success: true, inputs });
+    }),
+  );
+
+  // ---- Claim a pending request (atomic, one staff only) ----
+
+  router.post(
+    "/queue/:id/claim",
+    validateBody(claimSchema),
+    asyncHandler(async (req, res) => {
+      if (!["staff", "admin"].includes(req.user.role)) {
+        throw forbidden("STAFF_ONLY", "Only staff can claim requests.");
+      }
+
+      const requestId = toObjectId(req.params.id);
+      if (!requestId) {
+        throw badRequest("INVALID_REQUEST_ID", "Invalid request ID.");
+      }
+
+      const now = new Date();
+      const updated = await db
+        .collection("service_requests")
+        .findOneAndUpdate(
+          {
+            _id: requestId,
+            status: "pending",
+            claimedBy: null,
+          },
+          {
+            $set: {
+              claimedBy: req.user.id,
+              claimedAt: now,
+              status: "processing",
+              updatedAt: now,
+            },
+          },
+          { returnDocument: "after" },
+        );
+
+      // Send email notification to user that their request was claimed
+      const request = await db.collection("service_requests").findOne({ _id: requestId });
+      if (request && request.userId) {
+        const user = await db.collection("users").findOne({ _id: request.userId });
+        if (user && user.email) {
+          await emailAdapter.sendEmail({
+            to: user.email,
+            subject: "Request Claimed",
+            text: `Your service request (ID: ${requestId}) has been claimed by a staff member. Status is now "processing".`
+          });
+        }
+      }
+
+      if (!updated) {
+        const existing = await db
+          .collection("service_requests")
+          .findOne({ _id: requestId });
+        if (!existing) {
+          throw notFound("REQUEST_NOT_FOUND", "Service request not found.");
+        }
+        throw conflict(
+          "REQUEST_ALREADY_CLAIMED",
+          "This request has already been claimed or is no longer pending.",
+        );
+      }
+
+      await logAudit(db, {
+        actorId: req.user.id,
+        actorRole: req.user.role,
+        action: "staff.claimed",
+        resourceType: "service_request",
+        resourceId: requestId,
+        metadata: { serviceId: updated.serviceId },
+      });
+
+      res.status(200).json({
+        success: true,
+        request: serializeServiceRequest(updated),
+      });
+    }),
+  );
+
+  // ---- Complete a claimed request with result or file reference ----
+
+  router.post(
+    "/queue/:id/complete",
+    validateBody(completeSchema),
+    asyncHandler(async (req, res) => {
+      if (!["staff", "admin"].includes(req.user.role)) {
+        throw forbidden("STAFF_ONLY", "Only staff can complete requests.");
+      }
+
+      const requestId = toObjectId(req.params.id);
+      if (!requestId) {
+        throw badRequest("INVALID_REQUEST_ID", "Invalid request ID.");
+      }
+
+      const { result, fileReference } = req.body;
+
+      const now = new Date();
+      const updated = await db
+        .collection("service_requests")
+        .findOneAndUpdate(
+          {
+            _id: requestId,
+            status: "processing",
+            claimedBy: req.user.id,
+          },
+          {
+            $set: {
+              status: "completed",
+              result,
+              fileReference: fileReference || null,
+              completedAt: now,
+              updatedAt: now,
+            },
+          },
+          { returnDocument: "after" },
+        );
+
+      if (!updated) {
+        const existing = await db
+          .collection("service_requests")
+          .findOne({ _id: requestId });
+        if (!existing) {
+          throw notFound("REQUEST_NOT_FOUND", "Service request not found.");
+        }
+        throw conflict(
+          "REQUEST_NOT_CLAIMED",
+          "This request is not claimed by you or is not pending.",
+        );
+      }
+
+      await logAudit(db, {
+        actorId: req.user.id,
+        actorRole: req.user.role,
+        action: "staff.completed",
+        resourceType: "service_request",
+        resourceId: requestId,
+        metadata: {
+          serviceId: updated.serviceId,
+          amount: updated.amount,
+          fileReference: fileReference || null,
+        },
+      });
+
+      // Send email notification to user that their request was completed
+      const request = await db.collection("service_requests").findOne({ _id: requestId });
+      if (request && request.userId) {
+        const user = await db.collection("users").findOne({ _id: request.userId });
+        if (user && user.email) {
+          await emailAdapter.sendEmail({
+            to: user.email,
+            subject: "Request Completed",
+            text: `Your service request (ID: ${requestId}) has been completed. Result: ${result?.title || "Completed"}.`
+          });
+        }
+      }
+
+      res.status(200).json({
+        success: true,
+        request: serializeServiceRequest(updated),
+      });
+    }),
+  );
+
+  // ---- Reject a claimed request with reason (auto refund) ----
+
+  router.post(
+    "/queue/:id/reject",
+    validateBody(rejectSchema),
+    asyncHandler(async (req, res) => {
+      if (!["staff", "admin"].includes(req.user.role)) {
+        throw forbidden("STAFF_ONLY", "Only staff can reject requests.");
+      }
+
+      const requestId = toObjectId(req.params.id);
+      if (!requestId) {
+        throw badRequest("INVALID_REQUEST_ID", "Invalid request ID.");
+      }
+
+      const { reason } = req.body;
+      const now = new Date();
+
+      const request = await db
+        .collection("service_requests")
+        .findOne({ _id: requestId });
+      if (!request) {
+        throw notFound("REQUEST_NOT_FOUND", "Service request not found.");
+      }
+
+      if (
+        request.status !== "processing" ||
+        request.claimedBy !== req.user.id
+      ) {
+        throw conflict(
+          "REQUEST_NOT_CLAIMED",
+          "This request is not claimed by you or is not processing.",
+        );
+      }
+
+      // Refund the wallet debit (idempotent — won't refund twice).
+      const { refundFailedRequest } = await import("../services/serviceRequests.js");
+      const refund = await refundFailedRequest({
+        db,
+        client,
+        logger,
+        requestId,
+        userId: request.userId,
+        userRole: "user",
+        service: {
+          id: request.serviceId,
+          name: request.serviceName,
+        },
+        amount: request.amount,
+        currency: request.currency,
+      });
+
+      const updated = await db
+        .collection("service_requests")
+        .findOneAndUpdate(
+          { _id: requestId },
+          {
+            $set: {
+              status: "rejected",
+              rejectionReason: reason,
+              rejectedAt: now,
+              updatedAt: now,
+            },
+          },
+          { returnDocument: "after" },
+        );
+
+      await logAudit(db, {
+        actorId: req.user.id,
+        actorRole: req.user.role,
+        action: "staff.rejected",
+        resourceType: "service_request",
+        resourceId: requestId,
+        metadata: {
+          serviceId: request.serviceId,
+          amount: request.amount,
+          reason,
+          refundReference: refund.refundReference,
+        },
+      });
+
+      // Send email notification to user that their request failed/refunded
+      if (request && request.userId) {
+        const user = await db.collection("users").findOne({ _id: request.userId });
+        if (user && user.email) {
+          await emailAdapter.sendEmail({
+            to: user.email,
+            subject: "Request Failed — Wallet Refunded",
+            text: `Your service request (ID: ${requestId}) could not be completed. Your wallet has been automatically refunded. Reason: ${reason}. Refund reference: ${refund.refundReference}.`
+          });
+        }
+      }
+
+      res.status(200).json({
+        success: true,
+        request: serializeServiceRequest(updated),
+        refundReference: refund.refundReference,
+        balanceAfter: refund.balanceAfter,
+      });
+    }),
+  );
+
+  // ---- Admin reassign a claimed request to another staff ----
+
+  router.post(
+    "/queue/:id/reassign",
+    validateBody(reassignSchema),
+    asyncHandler(async (req, res) => {
+      if (req.user.role !== "admin") {
+        throw forbidden("ADMIN_ONLY", "Only admins can reassign requests.");
+      }
+
+      const requestId = toObjectId(req.params.id);
+      if (!requestId) {
+        throw badRequest("INVALID_REQUEST_ID", "Invalid request ID.");
+      }
+
+      const { staffId } = req.body;
+      const staffUserId = toObjectId(staffId);
+      if (!staffUserId) {
+        throw badRequest("INVALID_STAFF_ID", "Invalid staff ID.");
+      }
+
+      const staffUser = await db.collection("users").findOne({ _id: staffUserId });
+      if (!staffUser || !["staff", "admin"].includes(staffUser.role)) {
+        throw notFound("STAFF_NOT_FOUND", "Staff user not found.");
+      }
+
+      const currentRequest = await db
+        .collection("service_requests")
+        .findOne({ _id: requestId });
+      if (!currentRequest) {
+        throw notFound("REQUEST_NOT_FOUND", "Service request not found.");
+      }
+      if (currentRequest.status !== "processing" || !currentRequest.claimedBy) {
+        throw conflict(
+          "REQUEST_NOT_REASSIGNABLE",
+          "This request is not claimed and cannot be reassigned.",
+        );
+      }
+
+      const now = new Date();
+      const updated = await db
+        .collection("service_requests")
+        .findOneAndUpdate(
+          {
+            _id: requestId,
+            status: "processing",
+            claimedBy: currentRequest.claimedBy,
+          },
+          {
+            $set: {
+              claimedBy: staffId,
+              claimedAt: now,
+              updatedAt: now,
+            },
+          },
+          { returnDocument: "after" },
+        );
+
+      if (!updated) {
+        const existing = await db
+          .collection("service_requests")
+          .findOne({ _id: requestId });
+        if (!existing) {
+          throw notFound("REQUEST_NOT_FOUND", "Service request not found.");
+        }
+        throw conflict(
+          "REQUEST_NOT_REASSIGNABLE",
+          "This request is not pending and cannot be reassigned.",
+        );
+      }
+
+      await logAudit(db, {
+        actorId: req.user.id,
+        actorRole: req.user.role,
+        action: "admin.reassigned",
+        resourceType: "service_request",
+        resourceId: requestId,
+        metadata: {
+          previousStaffId: currentRequest.claimedBy,
+          newStaffId: staffId,
+        },
+      });
+
+      res.status(200).json({
+        success: true,
+        request: serializeServiceRequest(updated),
+      });
+    }),
+  );
+
+  router.post(
+    "/queue/:id/complete",
+    validateBody(completeSchema),
+    asyncHandler(async (req, res) => {
+      if (!["staff", "admin"].includes(req.user.role)) {
+        throw forbidden("STAFF_ONLY", "Only staff can complete requests.");
+      }
+
+      const requestId = toObjectId(req.params.id);
+      if (!requestId) {
+        throw badRequest("INVALID_REQUEST_ID", "Invalid request ID.");
+      }
+
+      const { result } = req.body;
+      const fileReference = req.fileReference || null;
+
+      // If a file was uploaded, use its reference; otherwise use the explicit fileReference
+      const finalFileReference = fileReference || req.body.fileReference;
+
+      const now = new Date();
+      const updated = await db
+        .collection("service_requests")
+        .findOneAndUpdate(
+          {
+            _id: requestId,
+            status: "processing",
+            claimedBy: req.user.id,
+          },
+          {
+            $set: {
+              status: "completed",
+              result,
+              fileReference: finalFileReference || null,
+              completedAt: now,
+              updatedAt: now,
+            },
+          },
+          { returnDocument: "after" },
+        );
+
+      if (!updated) {
+        const existing = await db
+          .collection("service_requests")
+          .findOne({ _id: requestId });
+        if (!existing) {
+          throw notFound("REQUEST_NOT_FOUND", "Service request not found.");
+        }
+        throw conflict(
+          "REQUEST_NOT_CLAIMED",
+          "This request is not claimed by you or is not pending.",
+        );
+      }
+
+      await logAudit(db, {
+        actorId: req.user.id,
+        actorRole: req.user.role,
+        action: "staff.completed",
+        resourceType: "service_request",
+        resourceId: requestId,
+        metadata: {
+          serviceId: updated.serviceId,
+          amount: updated.amount,
+          fileReference: finalFileReference || null,
+        },
+      });
+
+      res.status(200).json({
+        success: true,
+        request: serializeServiceRequest(updated),
+      });
+    }),
+  );
+
+  // ---- Download a completed request result file ----
+
+  router.get(
+    "/downloads/:filename",
+    checkDownloadSignature(config.jwt.accessSecret),
+    asyncHandler(async (req, res) => {
+      const { filename } = req.params;
+
+      // Check that the requesting user is the request owner or an admin
+      const request = await db
+        .collection("service_requests")
+        .findOne({ fileReference: `/api/downloads/${filename}` });
+
+      const isOwner =
+        request?.userId?.toString() === req.user.id || req.user.role === "admin";
+
+      if (!isOwner) {
+        throw forbidden(
+          "FORBIDDEN",
+          "You do not have permission to download this file.",
+        );
+      }
+
+      if (!fs.existsSync(req.downloadPath)) {
+        throw notFound("FILE_NOT_FOUND", "File not found.");
+      }
+
+      res.download(req.downloadPath, filename);
+    }),
+  );
+
+  return router;
+};

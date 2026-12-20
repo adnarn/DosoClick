@@ -8,14 +8,8 @@ import Layout from "@/routes/layout";
 import DashboardPage from "@/routes/dashboard/page";
 import ReportsPage from "@/routes/reports/page";
 import UnauthorizedPage from "@/routes/unauthorized/page";
-import NotificationsPage from "@/routes/notifications/page";
 import ProfilePage from "@/routes/profile/page";
-import SettingsPage from "@/routes/settings/page";
 import UsersPage from "@/routes/users/page";
-import ManagersListPage from "@/routes/managersList";
-import CreateManagerPage from "@/routes/create-manager-arena/page";
-import SavedPasswordsPage from "@/routes/saved-passwords/page";
-import TransactionsPage from "@/routes/transactions/page";
 import LoginPage from "@/routes/auth/Login";
 import ForgotPasswordPage from "@/routes/auth/ForgotPassword";
 import SignupPage from "@/routes/auth/Signup";
@@ -92,20 +86,8 @@ function App() {
                     ),
                 },
                 {
-                    path: "notifications",
-                    element: (
-                        <ProtectedRoute allowedRoles={ALL_ROLES}>
-                            <NotificationsPage />
-                        </ProtectedRoute>
-                    ),
-                },
-                {
                     path: "settings",
-                    element: (
-                        <ProtectedRoute allowedRoles={TEAM_ROLES}>
-                            <SettingsPage />
-                        </ProtectedRoute>
-                    ),
+                    element: <Navigate to="/account" replace />,
                 },
                 {
                     path: "users",
@@ -120,38 +102,6 @@ function App() {
                     element: (
                         <ProtectedRoute allowedRoles={ALL_ROLES}>
                             <ProfilePage />
-                        </ProtectedRoute>
-                    ),
-                },
-                {
-                    path: "managers-list",
-                    element: (
-                        <ProtectedRoute allowedRoles={["admin"]}>
-                            <ManagersListPage />
-                        </ProtectedRoute>
-                    ),
-                },
-                {
-                    path: "create-manager-arena",
-                    element: (
-                        <ProtectedRoute allowedRoles={["admin"]}>
-                            <CreateManagerPage />
-                        </ProtectedRoute>
-                    ),
-                },
-                {
-                    path: "saved-passwords",
-                    element: (
-                        <ProtectedRoute allowedRoles={["admin"]}>
-                            <SavedPasswordsPage />
-                        </ProtectedRoute>
-                    ),
-                },
-                {
-                    path: "transactions",
-                    element: (
-                        <ProtectedRoute allowedRoles={["admin"]}>
-                            <TransactionsPage />
                         </ProtectedRoute>
                     ),
                 },

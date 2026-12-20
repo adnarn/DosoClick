@@ -1,18 +1,14 @@
 import {
     BarChart3,
-    Bell,
     Database,
-    FileText,
     History,
     Home,
-    Key,
     LayoutDashboard,
     MessageSquare,
     Settings,
     ShieldCheck,
     Smartphone,
     UserCheck,
-    UserPlus,
     Users,
     Wallet,
 } from "lucide-react";
@@ -137,9 +133,6 @@ export const quickActions = [
     },
 ];
 
-/**
- * Legacy management navigation kept for the existing routes and access tests.
- */
 export const navbarLinks = [
     {
         title: "Dashboard",
@@ -155,41 +148,6 @@ export const navbarLinks = [
                 icon: BarChart3,
                 path: "/reports",
                 roles: ["staff", "admin"],
-            },
-            {
-                label: "Notifications",
-                icon: Bell,
-                path: "/notifications",
-                roles: ALL_ROLES,
-            },
-        ],
-    },
-    {
-        title: "Management",
-        links: [
-            {
-                label: "Create Manager",
-                icon: UserPlus,
-                path: "/create-manager-arena",
-                roles: ["admin"],
-            },
-            {
-                label: "Managers",
-                icon: Users,
-                path: "/managers-list",
-                roles: ["admin"],
-            },
-            {
-                label: "Saved Passwords",
-                icon: Key,
-                path: "/saved-passwords",
-                roles: ["admin"],
-            },
-            {
-                label: "Transactions",
-                icon: FileText,
-                path: "/transactions",
-                roles: ["admin"],
             },
         ],
     },

@@ -6,7 +6,8 @@ import ConfirmModal from "@/components/ConfirmModal";
 import {
   Plus,
   Edit,
-  Trash2,
+  Ban,
+  Check,
   Search,
   X,
   Loader2,
@@ -22,12 +23,12 @@ const EMPTY_FORM = {
   username: "",
   email: "",
   password: "",
-  staffRole: "staff",
+  role: "staff",
 };
 
 const UsersPage = () => {
   const { currentUser } = useAuth();
-  const { get, post, put, del } = useApi();
+  const { get, post } = useApi();
 
   const [users, setUsers] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -36,14 +37,22 @@ const UsersPage = () => {
   const [editingUser, setEditingUser] = useState(null);
   const [formData, setFormData] = useState(EMPTY_FORM);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [userToDelete, setUserToDelete] = useState(null);
-  const [isDeleting, setIsDeleting] = useState(false);
+  const [userToUpdateStatus, setUserToUpdateStatus] = useState(null);
+  const [isUpdatingStatus, setIsUpdatingStatus] = useState(false);
 
   const fetchUsers = useCallback(async () => {
     try {
       setLoading(true);
-      const data = await get("/users/get-manager-staff");
-      setUsers(Array.isArray(data) ? data : []);
+      const data = await get("/admin/users?limit=100&role=staff");
+      setUsers(
+        Array.isArray(data?.users)
+          ? data.users.map((user) => ({
+              ...user,
+              _id: user.id,
+              username: user.name,
+            }))
+          : [],
+      );
     } catch (error) {
       console.error("Error fetching staff:", error);
       toast.error("Failed to load staff");
@@ -77,13 +86,13 @@ const UsersPage = () => {
       username: user.username || "",
       email: user.email || "",
       password: "",
-      staffRole: user.staffRole || "staff",
+      role: user.role || "staff",
     });
     setIsModalOpen(true);
   };
 
-  const closeModal = () => {
-    if (isSubmitting) return;
+  const closeModal = (force = false) => {
+    if (isSubmitting && !force) return;
     setIsModalOpen(false);
     setEditingUser(null);
     setFormData(EMPTY_FORM);
@@ -95,18 +104,34 @@ const UsersPage = () => {
 
     try {
       if (editingUser) {
-        const userData = { ...formData };
-        if (!userData.password) delete userData.password;
-        await put(`/users/update-staff/${editingUser._id}`, userData);
+        const roleChanged = formData.role !== editingUser.role;
+        const passwordChanged = Boolean(formData.password);
+
+        if (roleChanged) {
+          await post(`/admin/users/${editingUser._id}/role`, {
+            role: formData.role,
+          });
+        }
+        if (passwordChanged) {
+          await post(`/admin/users/${editingUser._id}/password`, {
+            password: formData.password,
+          });
+        }
+        if (!roleChanged && !passwordChanged) {
+          closeModal(true);
+          return;
+        }
         toast.success("Staff member updated successfully");
       } else {
-        await post("/users/add-staff", {
-          ...formData,
+        await post("/admin/users", {
+          name: formData.username,
+          email: formData.email,
+          password: formData.password,
           role: "staff",
         });
         toast.success("Staff member added successfully");
       }
-      closeModal();
+      closeModal(true);
       fetchUsers();
     } catch (error) {
       console.error("Error saving staff member:", error);
@@ -116,19 +141,22 @@ const UsersPage = () => {
     }
   };
 
-  const handleDelete = async () => {
-    if (!userToDelete) return;
-    setIsDeleting(true);
+  const handleStatusChange = async () => {
+    if (!userToUpdateStatus) return;
+    setIsUpdatingStatus(true);
+    const status =
+      userToUpdateStatus.status === "suspended" ? "active" : "suspended";
     try {
-      await del(`/users/delete-staff/${userToDelete._id}`);
-      toast.success("Staff member removed");
-      setUserToDelete(null);
+      await post(`/admin/users/${userToUpdateStatus._id}/status`, { status });
+      toast.success(
+        status === "suspended" ? "Staff member suspended" : "Staff member reactivated",
+      );
+      setUserToUpdateStatus(null);
       fetchUsers();
     } catch (error) {
-      console.error("Error deleting staff member:", error);
-      toast.error(error?.message || "Failed to remove staff member");
+      toast.error(error?.message || "Failed to update staff status");
     } finally {
-      setIsDeleting(false);
+      setIsUpdatingStatus(false);
     }
   };
 
@@ -179,7 +207,7 @@ const UsersPage = () => {
                   <th className="px-3 py-3">Username</th>
                   <th className="px-3 py-3">Email</th>
                   <th className="px-3 py-3">Role</th>
-                  <th className="px-3 py-3">Staff Role</th>
+                  <th className="px-3 py-3">Status</th>
                   <th className="px-3 py-3 text-right">Actions</th>
                 </tr>
               </thead>
@@ -196,7 +224,7 @@ const UsersPage = () => {
                       {ROLE_LABELS[user.role] || user.role || "Staff"}
                     </td>
                     <td className="px-3 py-3 text-slate-600 dark:text-slate-400">
-                      {user.staffRole || "staff"}
+                      {user.status || "active"}
                     </td>
                     <td className="px-3 py-3">
                       <div className="flex justify-end gap-2">
@@ -210,11 +238,15 @@ const UsersPage = () => {
                         </button>
                         <button
                           type="button"
-                          onClick={() => setUserToDelete(user)}
+                          onClick={() => setUserToUpdateStatus(user)}
                           className="rounded p-1.5 text-red-600 hover:bg-red-50 dark:hover:bg-slate-800"
-                          aria-label={`Remove ${user.username}`}
+                          aria-label={`${user.status === "suspended" ? "Reactivate" : "Suspend"} ${user.username}`}
                         >
-                          <Trash2 size={16} />
+                          {user.status === "suspended" ? (
+                            <Check size={16} />
+                          ) : (
+                            <Ban size={16} />
+                          )}
                         </button>
                       </div>
                     </td>
@@ -236,6 +268,7 @@ const UsersPage = () => {
               <button
                 type="button"
                 onClick={closeModal}
+                disabled={isSubmitting}
                 className="rounded p-1 text-slate-400 hover:text-slate-700"
                 aria-label="Close"
               >
@@ -245,7 +278,7 @@ const UsersPage = () => {
             <form onSubmit={handleSubmit} className="space-y-4">
               <div>
                 <label className="mb-1 block text-sm font-medium text-slate-700 dark:text-slate-300">
-                  Username
+                  Name
                 </label>
                 <input
                   type="text"
@@ -258,6 +291,7 @@ const UsersPage = () => {
                     }))
                   }
                   required
+                  disabled={Boolean(editingUser)}
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-50"
                 />
               </div>
@@ -273,6 +307,7 @@ const UsersPage = () => {
                     setFormData((prev) => ({ ...prev, email: e.target.value }))
                   }
                   required
+                  disabled={Boolean(editingUser)}
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-50"
                 />
               </div>
@@ -291,29 +326,32 @@ const UsersPage = () => {
                     }))
                   }
                   required={!editingUser}
+                  minLength={8}
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-50"
                 />
               </div>
-              <div>
-                <label className="mb-1 block text-sm font-medium text-slate-700 dark:text-slate-300">
-                  Staff Role
-                </label>
-                <select
-                  name="staffRole"
-                  value={formData.staffRole}
-                  onChange={(e) =>
-                    setFormData((prev) => ({
-                      ...prev,
-                      staffRole: e.target.value,
-                    }))
-                  }
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-50"
-                >
-                  <option value="staff">Staff</option>
-                  <option value="manager">Manager</option>
-                  <option value="cashier">Cashier</option>
-                </select>
-              </div>
+              {editingUser && (
+                <div>
+                  <label className="mb-1 block text-sm font-medium text-slate-700 dark:text-slate-300">
+                    Account role
+                  </label>
+                  <select
+                    name="role"
+                    value={formData.role}
+                    onChange={(e) =>
+                      setFormData((prev) => ({
+                        ...prev,
+                        role: e.target.value,
+                      }))
+                    }
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-50"
+                  >
+                    <option value="staff">Staff</option>
+                    <option value="admin">Admin</option>
+                    <option value="user">User</option>
+                  </select>
+                </div>
+              )}
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
@@ -338,18 +376,24 @@ const UsersPage = () => {
       )}
 
       <ConfirmModal
-        open={Boolean(userToDelete)}
-        title="Remove staff member?"
+        open={Boolean(userToUpdateStatus)}
+        title={
+          userToUpdateStatus?.status === "suspended"
+            ? "Reactivate staff member?"
+            : "Suspend staff member?"
+        }
         message={
-          userToDelete
-            ? `Remove ${userToDelete.username} from the dashboard?`
+          userToUpdateStatus
+            ? `${userToUpdateStatus.status === "suspended" ? "Restore" : "Suspend"} ${userToUpdateStatus.username}'s account access?`
             : ""
         }
-        confirmLabel="Remove"
-        loading={isDeleting}
-        onConfirm={handleDelete}
+        confirmLabel={
+          userToUpdateStatus?.status === "suspended" ? "Reactivate" : "Suspend"
+        }
+        loading={isUpdatingStatus}
+        onConfirm={handleStatusChange}
         onCancel={() => {
-          if (!isDeleting) setUserToDelete(null);
+          if (!isUpdatingStatus) setUserToUpdateStatus(null);
         }}
       />
     </div>

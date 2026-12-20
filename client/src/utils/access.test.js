@@ -10,11 +10,12 @@ const visiblePaths = (user) =>
 describe("role-gated navigation", () => {
   it("shows admin-only sections to admins and hides them from others", () => {
     const adminPaths = visiblePaths({ role: "admin" });
-    expect(adminPaths).toContain("/transactions");
-    expect(adminPaths).toContain("/managers-list");
-    expect(adminPaths).toContain("/saved-passwords");
+    expect(adminPaths).toContain("/users");
+    expect(adminPaths).not.toContain("/transactions");
+    expect(adminPaths).not.toContain("/managers-list");
+    expect(adminPaths).not.toContain("/saved-passwords");
     expect(adminPaths).toContain("/settings");
-    expect(adminPaths).toContain("/notifications");
+    expect(adminPaths).not.toContain("/notifications");
 
     const staffPaths = visiblePaths({ role: "staff" });
     expect(staffPaths).not.toContain("/transactions");

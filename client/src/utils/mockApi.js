@@ -21,114 +21,6 @@ export const DEMO_USER = Object.freeze({
   createdAt: "2026-01-01T09:00:00.000Z",
 });
 
-const demoTeam = [
-  {
-    _id: "demo-staff-001",
-    username: "demo-staff-lead",
-    email: "demo.lead@dosaclick.local",
-    role: "staff",
-    staffRole: "manager",
-    createdAt: "2026-01-01T09:00:00.000Z",
-  },
-  {
-    _id: "demo-staff-002",
-    username: "demo-coordinator",
-    email: "demo.coordinator@dosaclick.local",
-    role: "staff",
-    staffRole: "staff",
-    createdAt: "2026-01-02T10:00:00.000Z",
-  },
-];
-
-const demoManagers = [
-  {
-    _id: "demo-manager-001",
-    username: "demo-manager",
-    name: "Demo Manager",
-    email: "demo.manager@dosaclick.local",
-    phone: "000-000-0000",
-    createdAt: "2026-01-01T09:00:00.000Z",
-  },
-  {
-    _id: "demo-manager-002",
-    username: "sample-manager",
-    name: "Sample Manager",
-    email: "sample.manager@dosaclick.local",
-    phone: "000-000-0001",
-    createdAt: "2026-01-03T11:30:00.000Z",
-  },
-];
-
-const demoPasswords = [
-  {
-    _id: "demo-pass-001",
-    username: "demo-manager",
-    email: "demo.manager@dosaclick.local",
-    password: "DEMO-PASSWORD-NOT-REAL",
-    status: "active",
-    createdAt: "2026-01-01T09:05:00.000Z",
-  },
-  {
-    _id: "demo-pass-002",
-    username: "sample-manager",
-    email: "sample.manager@dosaclick.local",
-    password: "SAMPLE-PASSWORD-NOT-REAL",
-    status: "sent",
-    createdAt: "2026-01-03T11:45:00.000Z",
-  },
-];
-
-const demoTransactions = [
-  {
-    _id: "demo-tx-001",
-    paymentId: "DEMO-REF-001",
-    amount: 25000,
-    status: "pending",
-    performedBy: {
-      username: "Demo Manager",
-      email: "demo.manager@dosaclick.local",
-      bankDetails: {
-        bankName: "Demo Bank (fake)",
-        accountNumber: "0000000000",
-        accountName: "Demo Manager",
-      },
-    },
-    createdAt: "2026-01-04T12:00:00.000Z",
-  },
-  {
-    _id: "demo-tx-002",
-    paymentId: "DEMO-REF-002",
-    amount: 12000,
-    status: "completed",
-    performedBy: {
-      username: "Sample Manager",
-      email: "sample.manager@dosaclick.local",
-    },
-    createdAt: "2026-01-02T15:30:00.000Z",
-  },
-];
-
-const demoNotifications = [
-  {
-    id: "demo-notification-001",
-    type: "system",
-    title: "Mock notification",
-    message: "This is obviously fake demo data.",
-    priority: "low",
-    isRead: false,
-    createdAt: new Date(Date.now() - 5 * 60 * 1000).toISOString(),
-  },
-  {
-    id: "demo-notification-002",
-    type: "reminder",
-    title: "Sample reminder",
-    message: "No real account activity is shown in mock mode.",
-    priority: "medium",
-    isRead: false,
-    createdAt: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
-  },
-];
-
 export const DEMO_WALLET = Object.freeze({
   balance: 48250,
   currency: "NGN",
@@ -402,50 +294,12 @@ export async function mockRequest(endpoint, options = {}) {
   }
 
   if (method !== "GET") {
-    if (path.includes("/transactions/") && path.endsWith("/approve")) {
-      return {
-        success: true,
-        transaction: { status: "completed" },
-        message: "Mock mode: approval recorded locally only.",
-      };
-    }
-    if (path.includes("/transactions/") && path.endsWith("/reject")) {
-      return {
-        success: true,
-        transaction: { status: "failed" },
-        message: "Mock mode: rejection recorded locally only.",
-      };
-    }
-    if (path === "/superadmin/create-manager") {
-      return {
-        success: true,
-        credentials: {
-          email: "demo.new.manager@dosaclick.local",
-          password: "DEMO-PASSWORD-NOT-REAL",
-        },
-      };
-    }
     return {
       success: true,
       message: "Mock mode: changes are not saved to a backend.",
     };
   }
 
-  if (path === "/users/get-manager-staff") {
-    return demoTeam.map((item) => ({ ...item }));
-  }
-  if (path === "/users/get-managers") {
-    return demoManagers.map((item) => ({ ...item }));
-  }
-  if (path.startsWith("/users/get/")) {
-    return { data: { ...DEMO_USER } };
-  }
-  if (path === "/superadmin/passwords") {
-    return { passwords: demoPasswords.map((item) => ({ ...item })) };
-  }
-  if (path === "/superadmin/transactions") {
-    return demoTransactions.map((item) => ({ ...item }));
-  }
   if (path === "/wallet") {
     return {
       success: true,
@@ -465,13 +319,5 @@ export async function mockRequest(endpoint, options = {}) {
       transactions: mockTransactions.map((item) => ({ ...item })),
     };
   }
-  if (path.startsWith("/notifications/")) {
-    return {
-      notifications: demoNotifications.map((item) => ({ ...item })),
-      unreadCount: demoNotifications.filter((item) => !item.isRead).length,
-      pagination: { pages: 1 },
-    };
-  }
-
   return {};
 }

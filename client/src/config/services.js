@@ -187,7 +187,7 @@ export const services = [
   {
     id: "nin-verification",
     category: "identity",
-    name: "NIN Verification by NIN",
+    name: "NIN Verification",
     description: "Verify a NIN by NIN.",
     route: "/verification/nin",
     icon: ShieldCheck,
@@ -197,20 +197,6 @@ export const services = [
     providerKey: "identity.nin",
     enabled: true,
   },
-  {
-    id: "phone-verification",
-    category: "identity",
-    name: "NIN Verification by Phone Number",
-    description: "Verify a NIN by Phone Number.",
-    route: "/verification/phone",
-    icon: Phone,
-    priceMock: 500,
-    inputs: [PHONE_FIELD],
-    requiredRole: "all",
-    providerKey: "identity.phone",
-    enabled: true,
-  },
-
   {
     id: "bvn-verification",
     category: "identity",
@@ -224,12 +210,25 @@ export const services = [
     providerKey: "identity.bvn",
     enabled: true,
   },
+  {
+    id: "phone-verification",
+    category: "identity",
+    name: "Phone Number Verification",
+    description: "Verify a NIN by Phone Number.",
+    route: "/verification/phone",
+    icon: Phone,
+    priceMock: 500,
+    inputs: [PHONE_FIELD],
+    requiredRole: "all",
+    providerKey: "identity.phone",
+    enabled: true,
+  },
 
   // WAEC
   {
     id: "waec-result-check",
     category: "waec",
-    name: "Result Checker",
+    name: "Result Check",
     description: "Check WAEC examination results.",
     route: "/waec/result-check",
     icon: FileSearch,
@@ -242,7 +241,7 @@ export const services = [
   {
     id: "waec-verification",
     category: "waec",
-    name: "E-Verification Pin",
+    name: "Verification",
     description: "Verify a WAEC result certificate.",
     route: "/waec/verification",
     icon: BadgeCheck,
@@ -268,7 +267,7 @@ export const services = [
   {
     id: "neco-result-check",
     category: "neco",
-    name: "Result Checker",
+    name: "Result Check",
     description: "Check NECO examination results.",
     route: "/neco/result-check",
     icon: FileSearch,
@@ -281,7 +280,7 @@ export const services = [
   {
     id: "neco-everification-token",
     category: "neco",
-    name: "e-Verification Pin",
+    name: "e-Verification Token",
     description: "Request or verify an NECO e-verification pin.",
     route: "/neco/e-verification-token",
     icon: KeyRound,

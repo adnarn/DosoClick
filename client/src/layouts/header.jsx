@@ -4,7 +4,6 @@ import { PanelLeft, Settings, User, Wallet } from "lucide-react";
 
 import { useAuth } from "@/contexts/AuthContext";
 import { getHeaderAccess } from "@/utils/access";
-import NotificationBell from "@/components/Notifications/NotificationBell";
 import ThemeToggle from "@/components/ThemeToggle";
 import WalletBalance from "@/components/WalletBalance";
 import { cn } from "@/utils/cn";
@@ -61,7 +60,6 @@ export const Header = ({ collapsed, setCollapsed }) => {
                 )}
 
                 <WalletBalance />
-                <NotificationBell />
                 <ThemeToggle />
 
                 <div className="relative">

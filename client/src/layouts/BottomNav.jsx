@@ -6,15 +6,11 @@ import {
   MoreHorizontal,
   BarChart3,
   Users,
-  FileText,
   Settings,
-  Bell,
   User,
   Sun,
   Moon,
   X,
-  UserPlus,
-  Key,
   ChevronRight,
   ShieldCheck,
 } from "lucide-react";
@@ -52,32 +48,11 @@ export const BottomNav = () => {
     primaryLinks = [
       { to: "/", label: "Home", icon: LayoutDashboard, exact: true },
       { to: "/reports", label: "Reports", icon: BarChart3 },
-      { to: "/managers-list", label: "Managers", icon: Users },
-      { to: "/transactions", label: "Transactions", icon: FileText },
+      { to: "/users", label: "Team", icon: Users },
+      { to: "/admin", label: "Admin", icon: ShieldCheck },
     ];
 
     moreLinks = [
-      {
-        to: "/notifications",
-        label: "Notifications",
-        icon: Bell,
-        description: "View notifications",
-        color: "text-blue-500 bg-blue-50 dark:bg-blue-950/50",
-      },
-      {
-        to: "/create-manager-arena",
-        label: "Create Manager",
-        icon: UserPlus,
-        description: "Add a manager account",
-        color: "text-emerald-500 bg-emerald-50 dark:bg-emerald-950/50",
-      },
-      {
-        to: "/saved-passwords",
-        label: "Saved Passwords",
-        icon: Key,
-        description: "View demo credentials",
-        color: "text-indigo-500 bg-indigo-50 dark:bg-indigo-950/50",
-      },
       {
         to: "/settings",
         label: "Settings",
@@ -103,13 +78,6 @@ export const BottomNav = () => {
 
     moreLinks = [
       {
-        to: "/notifications",
-        label: "Notifications",
-        icon: Bell,
-        description: "View notifications",
-        color: "text-blue-500 bg-blue-50 dark:bg-blue-950/50",
-      },
-      {
         to: "/settings",
         label: "Settings",
         icon: Settings,
@@ -132,11 +100,10 @@ export const BottomNav = () => {
 
     moreLinks = [
       {
-        to: "/notifications",
-        label: "Notifications",
-        icon: Bell,
-        description: "View notifications",
-        color: "text-blue-500 bg-blue-50 dark:bg-blue-950/50",
+        to: "/account",
+        label: "Account",
+        icon: Settings,
+        description: "Manage account settings",
       },
     ];
   }

@@ -14,6 +14,7 @@ import PropTypes from "prop-types";
 
 import { useAuth } from "@/contexts/AuthContext";
 import { useApi } from "@/contexts/ApiContext";
+import ServiceHistoryTable from "@/components/ServiceHistoryTable";
 import ConfirmModal from "@/components/ConfirmModal";
 import { WALLET_UPDATED_EVENT } from "@/components/WalletBalance";
 import {
@@ -191,6 +192,7 @@ const ServicePage = ({ service }) => {
   const [result, setResult] = useState(null);
   const [walletBalance, setWalletBalance] = useState(null);
   const [serverPrice, setServerPrice] = useState(null);
+  const [historyRefreshKey, setHistoryRefreshKey] = useState(0);
 
   const inFlightRef = useRef(false);
   const idempotencyKeyRef = useRef(null);
@@ -412,6 +414,7 @@ const ServicePage = ({ service }) => {
       emitWalletUpdated();
 
       if (response?.refunded || response?.status === "refunded") {
+        setHistoryRefreshKey((key) => key + 1);
         idempotencyKeyRef.current = null;
         setSubmitError({
           kind: "refunded",
@@ -446,6 +449,7 @@ const ServicePage = ({ service }) => {
         return;
       }
 
+      setHistoryRefreshKey((key) => key + 1);
       idempotencyKeyRef.current = null;
 
       const payload = response?.result || {};
@@ -472,6 +476,7 @@ const ServicePage = ({ service }) => {
         setErrors((previous) => ({ ...previous, ...parsed.fields }));
       }
       if (parsed.kind === "refunded") {
+        setHistoryRefreshKey((key) => key + 1);
         if (parsed.balance !== null && !Number.isNaN(parsed.balance)) {
           setWalletBalance(parsed.balance);
         }
@@ -821,6 +826,11 @@ const ServicePage = ({ service }) => {
           </Link>
         </aside>
       </div>
+
+      <ServiceHistoryTable
+        serviceId={service.id}
+        refreshKey={historyRefreshKey}
+      />
 
       <ConfirmModal
         open={confirmOpen}

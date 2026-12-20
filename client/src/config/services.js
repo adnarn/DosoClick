@@ -221,6 +221,7 @@ export const services = [
     inputs: [PHONE_FIELD],
     requiredRole: "all",
     providerKey: "identity.phone",
+    fulfilment: "manual",
     enabled: true,
   },
 
@@ -410,6 +411,7 @@ export const services = [
     ],
     requiredRole: "all",
     providerKey: "nimc.personalization",
+    fulfilment: "manual",
     enabled: true,
   },
   {

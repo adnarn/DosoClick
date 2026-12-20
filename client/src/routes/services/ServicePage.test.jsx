@@ -129,6 +129,11 @@ describe("Generic ServicePage form", () => {
     expect(screen.getByText("Mock result (demo only)")).toBeTruthy();
     expect(document.body.textContent).toContain("12*******01");
     expect(document.body.textContent).not.toContain(rawNin);
+    const table = await screen.findByRole("table");
+    const requestRow = within(table)
+      .getAllByRole("row")
+      .find((row) => row.textContent.includes("MOCK-NIN-0001"));
+    expect(requestRow.textContent).toContain("Completed");
 
     const history = await mockRequest("/services/history");
     expect(history.entries).toHaveLength(1);
@@ -143,6 +148,34 @@ describe("Generic ServicePage form", () => {
       .flat()
       .join(" ");
     expect(loggedOutput).not.toContain(rawNin);
+  });
+
+  it("refreshes service history to show a successful manual request as pending", async () => {
+    renderService("phone-verification");
+    await screen.findByText("No service requests yet.");
+
+    fireEvent.change(screen.getByLabelText("Phone number"), {
+      target: { value: "08012345678" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Continue to payment" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Pay & continue" }),
+    );
+
+    const table = await screen.findByRole("table");
+    const requestRow = within(table)
+      .getAllByRole("row")
+      .find((row) => row.textContent.includes("Phone Number Verification"));
+    expect(requestRow.textContent).toContain("Pending");
+
+    const requests = await mockRequest(
+      "/services/phone-verification/requests?page=1&limit=10",
+    );
+    expect(requests.requests).toHaveLength(1);
+    expect(requests.requests[0].status).toBe("pending");
   });
 
   it("sends a fresh Idempotency-Key per submit and handles 402 insufficient balance", async () => {

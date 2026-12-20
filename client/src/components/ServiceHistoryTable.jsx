@@ -51,7 +51,7 @@ const formatDateTime = (value) => {
   return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString();
 };
 
-const ServiceHistoryTable = ({ serviceId }) => {
+const ServiceHistoryTable = ({ serviceId, refreshKey = 0 }) => {
   const { get } = useApi();
   const [requests, setRequests] = useState([]);
   const [pagination, setPagination] = useState({
@@ -107,7 +107,7 @@ const ServiceHistoryTable = ({ serviceId }) => {
     return () => {
       active = false;
     };
-  }, [get, page, reloadVersion, search, serviceId, statusFilter]);
+  }, [get, page, refreshKey, reloadVersion, search, serviceId, statusFilter]);
 
   const handleSearch = (event) => {
     event.preventDefault();
@@ -319,6 +319,7 @@ const ServiceHistoryTable = ({ serviceId }) => {
 
 ServiceHistoryTable.propTypes = {
   serviceId: PropTypes.string.isRequired,
+  refreshKey: PropTypes.number,
 };
 
 export default ServiceHistoryTable;

@@ -166,6 +166,63 @@ export async function mockRequest(endpoint, options = {}) {
     };
   }
 
+  const serviceRequestsMatch = path.match(/^\/services\/([^/]+)\/requests$/);
+  if (serviceRequestsMatch && method === "GET") {
+    const serviceId = decodeURIComponent(serviceRequestsMatch[1]);
+    const query = new URLSearchParams(String(endpoint).split("?")[1] || "");
+    const page = Math.max(1, Number.parseInt(query.get("page"), 10) || 1);
+    const limit = Math.min(
+      100,
+      Math.max(1, Number.parseInt(query.get("limit"), 10) || 20),
+    );
+    const status = query.get("status");
+    const search = (query.get("search") || "").trim().toLowerCase();
+    const matchingRequests = mockHistory
+      .filter((entry) => {
+        if (entry.serviceId !== serviceId) return false;
+        if (status === "failed") {
+          if (!["rejected", "refunded"].includes(entry.status)) return false;
+        } else if (status && entry.status !== status) {
+          return false;
+        }
+        return (
+          !search ||
+          [entry.reference, entry.refundReference]
+            .filter(Boolean)
+            .some((reference) => reference.toLowerCase().includes(search))
+        );
+      })
+      .sort(
+        (left, right) =>
+          new Date(right.createdAt).getTime() -
+          new Date(left.createdAt).getTime(),
+      );
+    const total = matchingRequests.length;
+    const start = (page - 1) * limit;
+
+    return {
+      success: true,
+      requests: matchingRequests.slice(start, start + limit).map((entry) => ({
+        reference: entry.reference || null,
+        serviceName: entry.serviceName,
+        status: entry.status,
+        maskedInputs: entry.maskedInputs || {},
+        message: entry.message || null,
+        refundReference: entry.refundReference || null,
+        price: entry.amount,
+        createdAt: entry.createdAt,
+        updatedAt: entry.updatedAt || entry.createdAt,
+        hasResult: Boolean(entry.result || entry.fileReference),
+      })),
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit),
+      },
+    };
+  }
+
   if (path.startsWith("/services/") && method === "POST") {
     const serviceId = path.slice("/services/".length);
     const service = getServiceById(serviceId);
@@ -230,11 +287,12 @@ export async function mockRequest(endpoint, options = {}) {
     mockWalletBalance -= amount;
     const balanceAfter = mockWalletBalance;
     const maskedInputs = maskFields(service.inputs, inputs);
-    const providerResult = await executeProviderOperation(
-      service.providerKey,
-      inputs,
-      { mockMode: true },
-    );
+    const manual = service.fulfilment === "manual";
+    const providerResult = manual
+      ? null
+      : await executeProviderOperation(service.providerKey, inputs, {
+          mockMode: true,
+        });
     const now = new Date().toISOString();
     const requestId = `mock-req-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
@@ -243,11 +301,11 @@ export async function mockRequest(endpoint, options = {}) {
       requestId,
       serviceId: service.id,
       serviceName: service.name,
-      status: "completed",
+      status: manual ? "pending" : "completed",
       amount,
       currency: "NGN",
       balance: balanceAfter,
-      reference: providerResult.reference,
+      reference: providerResult?.reference || null,
       maskedInputs,
       result: providerResult,
     };
@@ -260,14 +318,17 @@ export async function mockRequest(endpoint, options = {}) {
         category: service.category,
         amount,
         currency: "NGN",
-        status: "completed",
-        reference: providerResult.reference,
+        status: response.status,
+        reference: response.reference,
         refundReference: null,
         maskedInputs,
         mock: true,
         createdAt: now,
-        completedAt: now,
+        updatedAt: now,
+        completedAt: manual ? null : now,
         refundedAt: null,
+        message: providerResult?.message || null,
+        result: providerResult,
       },
       ...mockHistory,
     ];

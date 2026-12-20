@@ -105,7 +105,11 @@ const extractServerError = (error, fallbackPrice) => {
     };
   }
 
-  if (status === 502 || code === "PROVIDER_FAILED" || data?.refunded) {
+  if (
+    code === "PROVIDER_FAILED" ||
+    data?.refunded === true ||
+    data?.status === "refunded"
+  ) {
     return {
       kind: "refunded",
       title: "Provider failed — wallet refunded",
@@ -133,12 +137,43 @@ const extractServerError = (error, fallbackPrice) => {
     };
   }
 
+  if (
+    error?.name === "AbortError" ||
+    code === "TIMEOUT" ||
+    status === 408 ||
+    status === 504
+  ) {
+    return {
+      kind: "retryable",
+      title: "Request timed out",
+      message:
+        "The request timed out before we received confirmation. You can safely retry — your wallet will not be charged twice.",
+    };
+  }
+
+  if (status === 0 || code === "NETWORK_ERROR" || status >= 500) {
+    return {
+      kind: "retryable",
+      title: "Request could not be confirmed",
+      message:
+        error?.message ||
+        "Something went wrong before we received confirmation. You can safely retry — your wallet will not be charged twice.",
+    };
+  }
+
   return {
     kind: "generic",
     title: "Request failed",
     message: error?.message || "Something went wrong. Please try again.",
   };
 };
+
+const isDefinitiveOutcome = (parsed) =>
+  parsed?.kind === "insufficient_balance" ||
+  parsed?.kind === "nimc_licence" ||
+  parsed?.kind === "forbidden" ||
+  parsed?.kind === "validation" ||
+  parsed?.kind === "refunded";
 
 const ServicePage = ({ service }) => {
   const { currentUser } = useAuth();
@@ -158,6 +193,7 @@ const ServicePage = ({ service }) => {
   const [serverPrice, setServerPrice] = useState(null);
 
   const inFlightRef = useRef(false);
+  const idempotencyKeyRef = useRef(null);
 
   useEffect(() => {
     setValues(getInitialValues(inputs));
@@ -167,6 +203,7 @@ const ServicePage = ({ service }) => {
     setResult(null);
     setServerPrice(null);
     inFlightRef.current = false;
+    idempotencyKeyRef.current = null;
   }, [inputs, service?.id]);
 
   useEffect(() => {
@@ -326,6 +363,10 @@ const ServicePage = ({ service }) => {
   const Icon = service.icon || category?.icon;
 
   const handleChange = (field, value) => {
+    if (values[field.name] !== value) {
+      // Editing inputs starts a new logical request, so discard any prior key.
+      idempotencyKeyRef.current = null;
+    }
     setValues((previous) => ({ ...previous, [field.name]: value }));
     setErrors((previous) => {
       if (!previous[field.name]) return previous;
@@ -351,7 +392,12 @@ const ServicePage = ({ service }) => {
     setSubmitting(true);
     setSubmitError(null);
 
-    const idempotencyKey = createIdempotencyKey();
+    // Generate once per confirmed attempt and reuse across retries until a
+    // definitive outcome occurs or the user edits the form inputs.
+    if (!idempotencyKeyRef.current) {
+      idempotencyKeyRef.current = createIdempotencyKey();
+    }
+    const idempotencyKey = idempotencyKeyRef.current;
 
     try {
       const response = await post(
@@ -366,6 +412,7 @@ const ServicePage = ({ service }) => {
       emitWalletUpdated();
 
       if (response?.refunded || response?.status === "refunded") {
+        idempotencyKeyRef.current = null;
         setSubmitError({
           kind: "refunded",
           title: "Provider failed — wallet refunded",
@@ -399,6 +446,8 @@ const ServicePage = ({ service }) => {
         return;
       }
 
+      idempotencyKeyRef.current = null;
+
       const payload = response?.result || {};
       setResult({
         ...payload,
@@ -416,6 +465,9 @@ const ServicePage = ({ service }) => {
       setConfirmOpen(false);
     } catch (error) {
       const parsed = extractServerError(error, displayPrice);
+      if (isDefinitiveOutcome(parsed)) {
+        idempotencyKeyRef.current = null;
+      }
       if (parsed.kind === "validation" && parsed.fields) {
         setErrors((previous) => ({ ...previous, ...parsed.fields }));
       }

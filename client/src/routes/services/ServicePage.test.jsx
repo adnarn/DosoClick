@@ -313,6 +313,135 @@ describe("Generic ServicePage form", () => {
     });
   });
 
+  it("reuses the same Idempotency-Key when retrying after a timeout or 5xx error", async () => {
+    const abortError = new Error("The operation was aborted.");
+    abortError.name = "AbortError";
+
+    const api = makeApi({
+      post: vi
+        .fn()
+        .mockRejectedValueOnce(abortError)
+        .mockRejectedValueOnce(
+          new ApiError({
+            status: 503,
+            code: "SERVICE_UNAVAILABLE",
+            message: "Temporarily unavailable.",
+          }),
+        )
+        .mockResolvedValueOnce({
+          success: true,
+          serviceName: "NIN Verification",
+          status: "completed",
+          amount: 1000,
+          balance: 49000,
+          reference: "MOCK-NIN-0001",
+          maskedInputs: { nin: "12*******01" },
+          result: {
+            mock: true,
+            title: "Mock NIN verification result",
+            message: "Mock only.",
+          },
+        }),
+    });
+
+    renderService("nin-verification", api);
+    fireEvent.change(screen.getByLabelText("NIN"), {
+      target: { value: "12345678901" },
+    });
+
+    // First attempt times out
+    fireEvent.click(screen.getByRole("button", { name: "Continue to payment" }));
+    fireEvent.click(
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: "Pay & continue",
+      }),
+    );
+    const timeoutAlert = await screen.findByRole("alert");
+    expect(timeoutAlert.textContent).toContain("Request timed out");
+    const firstKey = api.post.mock.calls[0][2].idempotencyKey;
+    expect(firstKey).toBeTruthy();
+
+    // Retry sends the same key and gets a 503
+    fireEvent.click(screen.getByRole("button", { name: "Continue to payment" }));
+    fireEvent.click(
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: "Pay & continue",
+      }),
+    );
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+    expect(api.post.mock.calls[1][2].idempotencyKey).toBe(firstKey);
+
+    // Next retry sends the same key and succeeds
+    fireEvent.click(screen.getByRole("button", { name: "Continue to payment" }));
+    fireEvent.click(
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: "Pay & continue",
+      }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { name: "Mock NIN verification result" }),
+      ).toBeTruthy();
+    });
+    expect(api.post).toHaveBeenCalledTimes(3);
+    expect(api.post.mock.calls[2][2].idempotencyKey).toBe(firstKey);
+  });
+
+  it("generates a new Idempotency-Key when the user edits an input after a failure", async () => {
+    const api = makeApi({
+      post: vi
+        .fn()
+        .mockRejectedValueOnce(
+          new ApiError({
+            status: 0,
+            code: "NETWORK_ERROR",
+            message: "Unable to reach the server. Please try again.",
+          }),
+        )
+        .mockResolvedValueOnce({
+          success: true,
+          serviceName: "NIN Verification",
+          status: "completed",
+          amount: 1000,
+          balance: 49000,
+          reference: "MOCK-NIN-0002",
+          maskedInputs: { nin: "98*******10" },
+          result: {
+            mock: true,
+            title: "Mock NIN verification result",
+            message: "Mock only.",
+          },
+        }),
+    });
+
+    renderService("nin-verification", api);
+    const ninInput = screen.getByLabelText("NIN");
+    fireEvent.change(ninInput, { target: { value: "12345678901" } });
+
+    // First attempt fails with a network error (key retained)
+    fireEvent.click(screen.getByRole("button", { name: "Continue to payment" }));
+    fireEvent.click(
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: "Pay & continue",
+      }),
+    );
+    await screen.findByRole("alert");
+    const firstKey = api.post.mock.calls[0][2].idempotencyKey;
+
+    // User edits the NIN input -> next submit must use a new key
+    fireEvent.change(ninInput, { target: { value: "98765432110" } });
+    fireEvent.click(screen.getByRole("button", { name: "Continue to payment" }));
+    fireEvent.click(
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: "Pay & continue",
+      }),
+    );
+
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+    const secondKey = api.post.mock.calls[1][2].idempotencyKey;
+    expect(secondKey).not.toBe(firstKey);
+  });
+
   it("renders select fields and validates required choices for Data Services", async () => {
     renderService("data-services");
 

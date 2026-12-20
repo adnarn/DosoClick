@@ -1,0 +1,92 @@
+import express from "express";
+import helmet from "helmet";
+
+import { defaultCatalogue } from "./config/catalogue.js";
+import { createErrorHandler } from "./middleware/errorHandler.js";
+import { createApiLimiter, createAuthLimiter } from "./middleware/rateLimit.js";
+import { createRequestLogger } from "./middleware/requestLogger.js";
+import { createAuditRouter } from "./routes/audit.js";
+import { createAuthRouter } from "./routes/auth.js";
+import { createServicesRouter } from "./routes/services.js";
+import { createWalletRouter } from "./routes/wallet.js";
+import { createWebhooksRouter } from "./routes/webhooks.js";
+import { createLogger } from "./utils/logger.js";
+import { notFound } from "./utils/errors.js";
+
+const createCorsMiddleware = (origins) => (req, res, next) => {
+  const origin = req.headers.origin;
+  if (origin && origins.length > 0) {
+    const allowed =
+      origins.includes("*") ||
+      origins.includes(origin);
+    if (allowed) {
+      res.setHeader("Access-Control-Allow-Origin", origin);
+      res.setHeader("Vary", "Origin");
+      res.setHeader(
+        "Access-Control-Allow-Headers",
+        "Content-Type, Authorization, Idempotency-Key",
+      );
+      res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+      if (req.method === "OPTIONS") {
+        return res.status(204).end();
+      }
+    }
+  }
+  return next();
+};
+
+export const createApp = ({
+  db,
+  client,
+  config,
+  logger = createLogger({ level: config.logLevel }),
+  providerAdapter,
+  catalogue = defaultCatalogue,
+}) => {
+  if (!db || !client) {
+    throw new Error("createApp requires a connected MongoDB db and client.");
+  }
+
+  const app = express();
+  app.disable("x-powered-by");
+
+  const deps = {
+    db,
+    client,
+    config,
+    logger,
+    providerAdapter,
+    catalogue,
+  };
+
+  app.use(helmet());
+  app.use(createCorsMiddleware(config.corsOrigins || []));
+  app.use(
+    express.json({
+      limit: "100kb",
+      verify: (req, res, buf) => {
+        req.rawBody = Buffer.from(buf);
+      },
+    }),
+  );
+  app.use(createRequestLogger({ logger }));
+
+  app.get("/health", (req, res) => {
+    res.status(200).json({ status: "ok" });
+  });
+
+  app.use("/api", createApiLimiter(config));
+  app.use("/api/auth", createAuthLimiter(config), createAuthRouter(deps));
+  app.use("/api/wallet", createWalletRouter(deps));
+  app.use("/api/services", createServicesRouter(deps));
+  app.use("/api/audit-logs", createAuditRouter(deps));
+  app.use("/api/webhooks", createWebhooksRouter(deps));
+
+  app.use((req, res, next) => {
+    next(notFound("NOT_FOUND", "Route not found."));
+  });
+
+  app.use(createErrorHandler({ logger }));
+
+  return app;
+};

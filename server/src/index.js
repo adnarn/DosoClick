@@ -1,0 +1,52 @@
+import "dotenv/config";
+
+import { createApp } from "./app.js";
+import { loadConfig } from "./config/env.js";
+import { connectMongo } from "./db/mongo.js";
+import { createLogger } from "./utils/logger.js";
+
+const start = async () => {
+  const config = loadConfig(process.env);
+  const logger = createLogger({ level: config.logLevel });
+
+  const { client, db } = await connectMongo({
+    uri: config.mongoUri,
+    dbName: config.mongoDbName,
+  });
+
+  const app = createApp({ db, client, config, logger });
+
+  const server = app.listen(config.port, config.host, () => {
+    logger.info("DosaClick server listening", {
+      host: config.host,
+      port: config.port,
+    });
+  });
+
+  const shutdown = async (signal) => {
+    logger.info("Shutting down server", { signal });
+    server.close(async () => {
+      try {
+        await client.close();
+      } finally {
+        process.exit(0);
+      }
+    });
+  };
+
+  process.on("SIGINT", () => shutdown("SIGINT"));
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
+};
+
+start().catch((error) => {
+  // Avoid printing raw startup errors or configuration values.
+  process.stderr.write(
+    `${JSON.stringify({
+      level: "error",
+      message: "Failed to start server",
+      name: error?.name || "Error",
+      code: error?.code || null,
+    })}\n`,
+  );
+  process.exit(1);
+});

@@ -1,0 +1,479 @@
+import { ObjectId } from "mongodb";
+
+import { runInTransaction } from "../db/mongo.js";
+import {
+  validateServiceInputs,
+} from "../config/serviceValidation.js";
+import { executeProviderOperation } from "../providers/index.js";
+import { badRequest, conflict, isDuplicateKeyError, AppError } from "../utils/errors.js";
+import { hashServiceInputs } from "../utils/hash.js";
+import { toObjectId, toObjectIdString } from "../utils/ids.js";
+import { maskIdentifier, maskServiceInputs } from "../utils/mask.js";
+import { redactString } from "../utils/redact.js";
+import { logAudit } from "./audit.js";
+import { creditWallet, debitWallet } from "./ledger.js";
+
+export const buildCompletedResponse = (request, replay = false) => ({
+  success: true,
+  requestId: toObjectIdString(request._id),
+  serviceId: request.serviceId,
+  serviceName: request.serviceName,
+  status: "completed",
+  amount: request.amount,
+  currency: request.currency,
+  balance: request.balanceAfterDebit,
+  reference: request.providerReference,
+  maskedInputs: request.maskedInputs || {},
+  result: request.result || null,
+  ...(replay ? { idempotentReplay: true } : {}),
+});
+
+export const buildRefundResponse = (request, replay = false) => ({
+  success: false,
+  error: {
+    code: "PROVIDER_FAILED",
+    message: "Provider request failed. Your wallet has been refunded.",
+  },
+  status: "refunded",
+  requestId: toObjectIdString(request._id),
+  serviceId: request.serviceId,
+  serviceName: request.serviceName,
+  requestedAmount: request.amount,
+  currency: request.currency,
+  refunded: true,
+  refundReference:
+    request.refundReference ||
+    `REFUND-${toObjectIdString(request._id)}`,
+  ...(request.balanceAfterRefund !== undefined
+    ? { balance: request.balanceAfterRefund }
+    : {}),
+  ...(replay ? { idempotentReplay: true } : {}),
+});
+
+const sanitizeProviderResult = (result, inputs, normalizedValues) => {
+  const replacements = (inputs || [])
+    .filter((field) => field.sensitive && normalizedValues[field.name])
+    .map((field) => [
+      normalizedValues[field.name],
+      maskIdentifier(normalizedValues[field.name]),
+    ]);
+
+  const sanitizeString = (value) => {
+    let output = redactString(value);
+    replacements.forEach(([raw, masked]) => {
+      if (!raw) return;
+      output = output.split(raw).join(masked);
+    });
+    return output;
+  };
+
+  const walk = (value, depth = 0) => {
+    if (depth > 8) return "[MaxDepth]";
+    if (value === null || value === undefined) return value;
+    if (typeof value === "string") return sanitizeString(value);
+    if (typeof value === "number") {
+      if (Number.isInteger(value) && /^\d{11}$/.test(String(value))) {
+        return sanitizeString(String(value));
+      }
+      return value;
+    }
+    if (typeof value === "boolean") return value;
+    if (value instanceof Date) return value.toISOString();
+    if (Array.isArray(value)) {
+      return value.map((entry) => walk(entry, depth + 1));
+    }
+    if (typeof value === "object") {
+      const safe = {};
+      Object.entries(value).forEach(([key, entryValue]) => {
+        safe[key] = walk(entryValue, depth + 1);
+      });
+      return safe;
+    }
+    return String(value);
+  };
+
+  return walk(result);
+};
+
+const handleExistingRequest = async ({
+  db,
+  userId,
+  idempotencyKey,
+  logger,
+}) => {
+  const existing = await db
+    .collection("service_requests")
+    .findOne({ userId, idempotencyKey });
+
+  if (!existing) {
+    throw conflict(
+      "REQUEST_IN_PROGRESS",
+      "A request with this idempotency key is already being processed. Please retry shortly.",
+    );
+  }
+
+  if (existing.status === "completed") {
+    logger.info("Returning idempotent completed service result", {
+      requestId: toObjectIdString(existing._id),
+      serviceId: existing.serviceId,
+    });
+    return { outcome: "completed", replay: true, request: existing };
+  }
+
+  if (existing.status === "refunded") {
+    return { outcome: "refunded", replay: true, request: existing };
+  }
+
+  throw conflict(
+    "REQUEST_IN_PROGRESS",
+    "A request with this idempotency key is already in progress. Please retry shortly.",
+  );
+};
+
+const refundFailedRequest = async ({
+  db,
+  client,
+  logger,
+  requestId,
+  userId,
+  userRole,
+  service,
+  amount,
+  currency,
+}) => {
+  try {
+    return await runInTransaction(client, async (session) => {
+      const now = new Date();
+      const request = await db
+        .collection("service_requests")
+        .findOne({ _id: requestId }, { session });
+      if (!request) {
+        throw new Error("Service request not found during refund.");
+      }
+      if (request.status === "refunded") {
+        return { request };
+      }
+
+      const pendingUpdate = await db
+        .collection("service_requests")
+        .findOneAndUpdate(
+          { _id: requestId, status: "pending" },
+          {
+            $set: {
+              status: "refunded",
+              error: {
+                code: "PROVIDER_FAILED",
+                message: "Provider request failed.",
+              },
+              refundedAt: now,
+              updatedAt: now,
+            },
+          },
+          { session, returnDocument: "after" },
+        );
+
+      if (!pendingUpdate) {
+        const current = await db
+          .collection("service_requests")
+          .findOne({ _id: requestId }, { session });
+        return { request: current };
+      }
+
+      const refundReference = `REFUND-${requestId.toHexString()}`;
+      const credit = await creditWallet({
+        db,
+        session,
+        userId,
+        amount,
+        currency,
+        idempotencyKey: `refund:${requestId.toHexString()}`,
+        reference: refundReference,
+        reason: "refund",
+        serviceRequestId: requestId,
+        metadata: { serviceId: service.id },
+        now,
+      });
+
+      const refunded = await db
+        .collection("service_requests")
+        .findOneAndUpdate(
+          { _id: requestId },
+          {
+            $set: {
+              refundTransactionId: credit.transaction._id,
+              refundReference,
+              balanceAfterRefund: credit.balanceAfter,
+              updatedAt: new Date(),
+            },
+          },
+          { session, returnDocument: "after" },
+        );
+
+      await logAudit(
+        db,
+        {
+          actorId: userId,
+          actorRole: userRole,
+          action: "service.refunded",
+          resourceType: "service_request",
+          resourceId: requestId,
+          serviceId: service.id,
+          amount,
+          currency,
+          status: "refunded",
+          metadata: {
+            refundTransactionId: toObjectIdString(credit.transaction._id),
+            refundReference,
+            debitTransactionId: toObjectIdString(request.debitTransactionId),
+          },
+        },
+        session,
+      );
+
+      return {
+        request: refunded,
+        refundTransaction: credit.transaction,
+        balanceAfter: credit.balanceAfter,
+      };
+    });
+  } catch (refundError) {
+    logger.error("Automatic refund failed", {
+      requestId: requestId.toHexString(),
+      error: refundError,
+    });
+    throw new AppError(
+      500,
+      "REFUND_FAILED",
+      "Provider request failed and the automatic refund could not be completed. Please contact support.",
+    );
+  }
+};
+
+export const executeServiceRequest = async ({
+  db,
+  client,
+  config,
+  logger,
+  providerAdapter,
+  user,
+  service,
+  inputs,
+  idempotencyKey,
+}) => {
+  const userId = toObjectId(user.id);
+  if (!userId) {
+    throw badRequest("INVALID_USER", "Invalid authenticated user.");
+  }
+
+  const { errors, normalized } = validateServiceInputs(service.inputs, inputs);
+  if (Object.keys(errors).length > 0) {
+    throw badRequest(
+      "VALIDATION_ERROR",
+      "Please check the submitted details.",
+      { fields: errors },
+    );
+  }
+
+  const amount = service.price;
+  const currency = service.currency || "NGN";
+  const maskedInputs = maskServiceInputs(service.inputs, normalized);
+  const sensitiveHashes = hashServiceInputs(
+    service.inputs,
+    normalized,
+    config.identifierHashSecret,
+  );
+  const requestId = new ObjectId();
+  const now = new Date();
+
+  let reservation;
+  try {
+    reservation = await runInTransaction(client, async (session) => {
+      const requestDoc = {
+        _id: requestId,
+        userId,
+        serviceId: service.id,
+        serviceName: service.name,
+        category: service.category,
+        amount,
+        currency,
+        status: "pending",
+        idempotencyKey,
+        maskedInputs,
+        sensitiveHashes,
+        providerKey: service.providerKey,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      await db
+        .collection("service_requests")
+        .insertOne(requestDoc, { session });
+
+      const debit = await debitWallet({
+        db,
+        session,
+        userId,
+        amount,
+        currency,
+        idempotencyKey,
+        reference: `DEBIT-${requestId.toHexString()}`,
+        serviceRequestId: requestId,
+        metadata: { serviceId: service.id },
+        now,
+      });
+
+      await db.collection("service_requests").updateOne(
+        { _id: requestId },
+        {
+          $set: {
+            debitTransactionId: debit.transaction._id,
+            balanceAfterDebit: debit.balanceAfter,
+            updatedAt: now,
+          },
+        },
+        { session },
+      );
+
+      await logAudit(
+        db,
+        {
+          actorId: userId,
+          actorRole: user.role,
+          action: "service.requested",
+          resourceType: "service_request",
+          resourceId: requestId,
+          serviceId: service.id,
+          amount,
+          currency,
+          status: "pending",
+          metadata: {
+            idempotencyKey,
+            debitTransactionId: toObjectIdString(debit.transaction._id),
+          },
+        },
+        session,
+      );
+
+      return {
+        requestDoc: {
+          ...requestDoc,
+          debitTransactionId: debit.transaction._id,
+          balanceAfterDebit: debit.balanceAfter,
+        },
+        debit,
+      };
+    });
+  } catch (error) {
+    if (isDuplicateKeyError(error)) {
+      return handleExistingRequest({
+        db,
+        userId,
+        idempotencyKey,
+        logger,
+      });
+    }
+    throw error;
+  }
+
+  let providerResult;
+  try {
+    providerResult = await executeProviderOperation(
+      service.providerKey,
+      normalized,
+      {
+        mode: config.providerMode,
+        adapterOverride: providerAdapter,
+      },
+    );
+    if (!providerResult || providerResult.success === false) {
+      throw new Error("Provider returned an unsuccessful response.");
+    }
+  } catch (providerError) {
+    logger.warn("Provider request failed; wallet refund initiated", {
+      requestId: requestId.toHexString(),
+      serviceId: service.id,
+      error: providerError,
+    });
+    const refund = await refundFailedRequest({
+      db,
+      client,
+      logger,
+      requestId,
+      userId,
+      userRole: user.role,
+      service,
+      amount,
+      currency,
+    });
+    return { outcome: "refunded", replay: false, request: refund.request };
+  }
+
+  const safeResult = sanitizeProviderResult(
+    providerResult,
+    service.inputs,
+    normalized,
+  );
+  const rawReference =
+    providerResult.providerReference || providerResult.reference || "";
+  const providerReference = rawReference
+    ? redactString(String(rawReference)).slice(0, 200)
+    : `PROV-${requestId.toHexString()}`;
+
+  const completedAt = new Date();
+  const completed = await runInTransaction(client, async (session) => {
+    const updated = await db
+      .collection("service_requests")
+      .findOneAndUpdate(
+        { _id: requestId, status: "pending" },
+        {
+          $set: {
+            status: "completed",
+            result: safeResult,
+            providerReference,
+            completedAt,
+            updatedAt: completedAt,
+          },
+        },
+        { session, returnDocument: "after" },
+      );
+
+    if (updated) {
+      await logAudit(
+        db,
+        {
+          actorId: userId,
+          actorRole: user.role,
+          action: "service.completed",
+          resourceType: "service_request",
+          resourceId: requestId,
+          serviceId: service.id,
+          amount,
+          currency,
+          status: "completed",
+          metadata: {
+            providerReference,
+            mock: Boolean(safeResult?.mock),
+            debitTransactionId: toObjectIdString(
+              reservation.debit.transaction._id,
+            ),
+          },
+        },
+        session,
+      );
+    }
+
+    return updated;
+  });
+
+  return {
+    outcome: "completed",
+    replay: false,
+    request:
+      completed || {
+        ...reservation.requestDoc,
+        status: "completed",
+        result: safeResult,
+        providerReference,
+      },
+  };
+};

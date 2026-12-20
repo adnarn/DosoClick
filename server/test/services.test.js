@@ -1,0 +1,508 @@
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
+
+import { defaultCatalogue } from "../src/config/catalogue.js";
+import {
+  PROVIDER_METHODS,
+  createProviderAdapter,
+} from "../src/providers/base.js";
+import mockAdapter from "../src/providers/mockAdapter.js";
+import {
+  buildApp,
+  createAndLogin,
+  createTestContext,
+  fundWalletDirect,
+} from "./helpers.js";
+
+let ctx;
+
+beforeAll(async () => {
+  ctx = await createTestContext();
+}, 120000);
+
+afterAll(async () => {
+  await ctx.cleanup();
+}, 60000);
+
+const makeSpyAdapter = () => {
+  const adapter = {};
+  PROVIDER_METHODS.forEach((method) => {
+    adapter[method] = vi.fn(mockAdapter[method]);
+  });
+  return createProviderAdapter(adapter);
+};
+
+const dumpDatabase = async (db) => {
+  const collections = await db.listCollections().toArray();
+  const dump = {};
+  for (const collection of collections) {
+    dump[collection.name] = await db
+      .collection(collection.name)
+      .find({})
+      .toArray();
+  }
+  return JSON.stringify(dump);
+};
+
+describe("services endpoint", () => {
+  it("debits server-side price, stores only masked NIN + salted hash, and audits the request", async () => {
+    ctx.logs.length = 0;
+    const user = await createAndLogin(ctx, ctx.request);
+    await fundWalletDirect(ctx, user.user._id, 5000);
+    const rawNin = "12345678901";
+    const key = `success-${Date.now()}`;
+
+    const response = await ctx.request
+      .post("/api/services/nin-verification")
+      .set(user.authHeader)
+      .set("Idempotency-Key", key)
+      .send({
+        inputs: { nin: rawNin },
+        price: 1,
+        amount: 1,
+        serviceId: "something-else",
+      });
+
+    expect(response.status).toBe(200);
+    expect(response.body.success).toBe(true);
+    expect(response.body.serviceId).toBe("nin-verification");
+    expect(response.body.amount).toBe(1000);
+    expect(response.body.currency).toBe("NGN");
+    expect(response.body.balance).toBe(4000);
+    expect(response.body.reference).toMatch(/^MOCK-NIN-/);
+    expect(response.body.result.mock).toBe(true);
+    expect(response.body.result.message).toMatch(/mock|not real/i);
+    expect(response.body.maskedInputs.nin).toBe("12*******01");
+    expect(JSON.stringify(response.body)).not.toContain(rawNin);
+
+    const wallet = await ctx.db
+      .collection("wallets")
+      .findOne({ userId: user.user._id });
+    expect(wallet.balance).toBe(4000);
+
+    const transactions = await ctx.db
+      .collection("transactions")
+      .find({ userId: user.user._id, type: "debit" })
+      .toArray();
+    expect(transactions).toHaveLength(1);
+    expect(transactions[0]).toMatchObject({
+      type: "debit",
+      amount: 1000,
+      balanceBefore: 5000,
+      balanceAfter: 4000,
+      idempotencyKey: key,
+      reason: "service_purchase",
+    });
+
+    const stored = await ctx.db
+      .collection("service_requests")
+      .findOne({ idempotencyKey: key });
+    expect(stored.status).toBe("completed");
+    expect(stored.amount).toBe(1000);
+    expect(stored.providerReference).toBe(response.body.reference);
+    expect(stored.maskedInputs.nin).toBe("12*******01");
+    expect(stored.sensitiveHashes.nin).toMatch(/^[a-f0-9]{64}$/);
+    expect(stored.sensitiveHashes.nin).not.toContain(rawNin);
+    expect(stored.sensitiveHashes.nin).not.toBe(rawNin);
+    expect(JSON.stringify(stored)).not.toContain(rawNin);
+    expect(JSON.stringify(stored.result)).not.toContain(rawNin);
+
+    const audits = await ctx.db
+      .collection("audit_logs")
+      .find({ actorId: user.user._id })
+      .toArray();
+    const actions = audits.map((entry) => entry.action);
+    expect(actions).toContain("service.requested");
+    expect(actions).toContain("service.completed");
+    expect(audits.every((entry) => entry.actorRole === "user")).toBe(true);
+    expect(JSON.stringify(audits)).not.toContain(rawNin);
+
+    expect(await dumpDatabase(ctx.db)).not.toContain(rawNin);
+    expect(ctx.logs.join("")).not.toContain(rawNin);
+  });
+
+  it("produces the same salted hash for duplicate detection and a different hash for another value", async () => {
+    const user = await createAndLogin(ctx, ctx.request);
+    await fundWalletDirect(ctx, user.user._id, 10000);
+    const rawNin = "98765432109";
+
+    for (const key of [`dup-a-${Date.now()}`, `dup-b-${Date.now()}`]) {
+      const res = await ctx.request
+        .post("/api/services/nin-verification")
+        .set(user.authHeader)
+        .set("Idempotency-Key", key)
+        .send({ inputs: { nin: rawNin } });
+      expect(res.status).toBe(200);
+    }
+
+    const docs = await ctx.db
+      .collection("service_requests")
+      .find({ userId: user.user._id })
+      .toArray();
+    expect(docs).toHaveLength(2);
+    expect(docs[0].sensitiveHashes.nin).toBe(docs[1].sensitiveHashes.nin);
+    expect(docs[0].maskedInputs.nin).toBe("98*******09");
+
+    await fundWalletDirect(ctx, user.user._id, 5000);
+    const different = await ctx.request
+      .post("/api/services/nin-verification")
+      .set(user.authHeader)
+      .set("Idempotency-Key", `dup-c-${Date.now()}`)
+      .send({ inputs: { nin: "11111111111" } });
+    expect(different.status).toBe(200);
+    const third = await ctx.db
+      .collection("service_requests")
+      .findOne({ idempotencyKey: { $regex: /^dup-c-/ } });
+    expect(third.sensitiveHashes.nin).not.toBe(docs[0].sensitiveHashes.nin);
+  });
+
+  it("validates inputs and requires an Idempotency-Key without debiting", async () => {
+    const user = await createAndLogin(ctx, ctx.request);
+    await fundWalletDirect(ctx, user.user._id, 5000);
+    const providerAdapter = makeSpyAdapter();
+    const built = buildApp(ctx, { providerAdapter });
+
+    const invalid = await built.request
+      .post("/api/services/nin-verification")
+      .set(user.authHeader)
+      .set("Idempotency-Key", `invalid-${Date.now()}`)
+      .send({ inputs: { nin: "12345" } });
+    expect(invalid.status).toBe(400);
+    expect(invalid.body.error.code).toBe("VALIDATION_ERROR");
+    expect(invalid.body.error.details.fields.nin).toMatch(/11-digit/);
+    expect(JSON.stringify(invalid.body)).not.toContain("12345");
+
+    const missingKey = await built.request
+      .post("/api/services/nin-verification")
+      .set(user.authHeader)
+      .send({ inputs: { nin: "12345678901" } });
+    expect(missingKey.status).toBe(400);
+    expect(missingKey.body.error.code).toBe("IDEMPOTENCY_KEY_REQUIRED");
+
+    const missingInputs = await built.request
+      .post("/api/services/nin-verification")
+      .set(user.authHeader)
+      .set("Idempotency-Key", `no-inputs-${Date.now()}`)
+      .send({});
+    expect(missingInputs.status).toBe(400);
+
+    const wallet = await ctx.db
+      .collection("wallets")
+      .findOne({ userId: user.user._id });
+    expect(wallet.balance).toBe(5000);
+    const debits = await ctx.db
+      .collection("transactions")
+      .countDocuments({ userId: user.user._id, type: "debit" });
+    expect(debits).toBe(0);
+    expect(providerAdapter.verifyNin).not.toHaveBeenCalled();
+  });
+
+  it("rejects insufficient balance and unknown or non-requestable services", async () => {
+    const user = await createAndLogin(ctx, ctx.request);
+    const providerAdapter = makeSpyAdapter();
+    const built = buildApp(ctx, { providerAdapter });
+
+    const insufficient = await built.request
+      .post("/api/services/nin-verification")
+      .set(user.authHeader)
+      .set("Idempotency-Key", `broke-${Date.now()}`)
+      .send({ inputs: { nin: "12345678901" } });
+    expect(insufficient.status).toBe(402);
+    expect(insufficient.body.error.code).toBe("INSUFFICIENT_BALANCE");
+    expect(providerAdapter.verifyNin).not.toHaveBeenCalled();
+
+    const transactions = await ctx.db
+      .collection("transactions")
+      .countDocuments({ userId: user.user._id, type: "debit" });
+    expect(transactions).toBe(0);
+
+    const unknown = await built.request
+      .post("/api/services/does-not-exist")
+      .set(user.authHeader)
+      .set("Idempotency-Key", `unknown-${Date.now()}`)
+      .send({ inputs: {} });
+    expect(unknown.status).toBe(404);
+
+    const notRequestable = await built.request
+      .post("/api/services/team-management")
+      .set(user.authHeader)
+      .set("Idempotency-Key", `team-${Date.now()}`)
+      .send({ inputs: {} });
+    expect(notRequestable.status).toBe(400);
+    expect(notRequestable.body.error.code).toBe("SERVICE_NOT_REQUESTABLE");
+  });
+
+  it("prevents double debits when the same Idempotency-Key is replayed", async () => {
+    const user = await createAndLogin(ctx, ctx.request);
+    await fundWalletDirect(ctx, user.user._id, 5000);
+    const providerAdapter = makeSpyAdapter();
+    const built = buildApp(ctx, { providerAdapter });
+    const key = `replay-${Date.now()}`;
+    const payload = { inputs: { nin: "12345678901" } };
+
+    const first = await built.request
+      .post("/api/services/nin-verification")
+      .set(user.authHeader)
+      .set("Idempotency-Key", key)
+      .send(payload);
+    expect(first.status).toBe(200);
+
+    const second = await built.request
+      .post("/api/services/nin-verification")
+      .set(user.authHeader)
+      .set("Idempotency-Key", key)
+      .send(payload);
+    expect(second.status).toBe(200);
+    expect(second.body.idempotentReplay).toBe(true);
+    expect(second.body.requestId).toBe(first.body.requestId);
+    expect(second.body.reference).toBe(first.body.reference);
+    expect(second.body.balance).toBe(4000);
+
+    expect(providerAdapter.verifyNin).toHaveBeenCalledTimes(1);
+    const debits = await ctx.db
+      .collection("transactions")
+      .find({ userId: user.user._id, type: "debit" })
+      .toArray();
+    expect(debits).toHaveLength(1);
+    expect(await ctx.db.collection("service_requests").countDocuments({
+      userId: user.user._id,
+    })).toBe(1);
+    const wallet = await ctx.db
+      .collection("wallets")
+      .findOne({ userId: user.user._id });
+    expect(wallet.balance).toBe(4000);
+  });
+
+  it("prevents double debits under concurrent requests with the same Idempotency-Key", async () => {
+    const user = await createAndLogin(ctx, ctx.request);
+    await fundWalletDirect(ctx, user.user._id, 5000);
+    const providerAdapter = makeSpyAdapter();
+    const built = buildApp(ctx, { providerAdapter });
+    const key = `concurrent-${Date.now()}`;
+
+    const send = () =>
+      built.request
+        .post("/api/services/nin-verification")
+        .set(user.authHeader)
+        .set("Idempotency-Key", key)
+        .send({ inputs: { nin: "12345678901" } });
+
+    const responses = await Promise.all([send(), send()]);
+    const statuses = responses.map((res) => res.status).sort();
+    expect([200, 200].includes(statuses[0]) || statuses[0] === 409).toBe(true);
+    expect(statuses.every((status) => [200, 409].includes(status))).toBe(true);
+
+    expect(providerAdapter.verifyNin).toHaveBeenCalledTimes(1);
+    const debits = await ctx.db
+      .collection("transactions")
+      .find({ userId: user.user._id, type: "debit" })
+      .toArray();
+    expect(debits).toHaveLength(1);
+    const wallet = await ctx.db
+      .collection("wallets")
+      .findOne({ userId: user.user._id });
+    expect(wallet.balance).toBe(4000);
+  });
+
+  it("refunds automatically when the provider fails and keeps the failed request idempotent", async () => {
+    ctx.logs.length = 0;
+    const user = await createAndLogin(ctx, ctx.request);
+    await fundWalletDirect(ctx, user.user._id, 5000);
+    const rawBvn = "22345678901";
+    const providerAdapter = makeSpyAdapter();
+    providerAdapter.verifyBvn = vi
+      .fn()
+      .mockRejectedValue(new Error(`Upstream rejected ${rawBvn}`));
+    const built = buildApp(ctx, { providerAdapter });
+    const key = `refund-${Date.now()}`;
+
+    const failed = await built.request
+      .post("/api/services/bvn-verification")
+      .set(user.authHeader)
+      .set("Idempotency-Key", key)
+      .send({ inputs: { bvn: rawBvn } });
+
+    expect(failed.status).toBe(502);
+    expect(failed.body.success).toBe(false);
+    expect(failed.body.error.code).toBe("PROVIDER_FAILED");
+    expect(failed.body.refunded).toBe(true);
+    expect(failed.body.refundReference).toMatch(/^REFUND-/);
+    expect(failed.body.requestId).toBeTruthy();
+    expect(JSON.stringify(failed.body)).not.toContain(rawBvn);
+
+    const wallet = await ctx.db
+      .collection("wallets")
+      .findOne({ userId: user.user._id });
+    expect(wallet.balance).toBe(5000);
+
+    const transactions = await ctx.db
+      .collection("transactions")
+      .find({
+        userId: user.user._id,
+        reason: { $ne: "test_funding" },
+      })
+      .sort({ _id: 1 })
+      .toArray();
+    expect(transactions).toHaveLength(2);
+    expect(transactions[0]).toMatchObject({ type: "debit", amount: 1500 });
+    expect(transactions[1]).toMatchObject({
+      type: "credit",
+      reason: "refund",
+      amount: 1500,
+      balanceAfter: 5000,
+    });
+
+    const request = await ctx.db
+      .collection("service_requests")
+      .findOne({ idempotencyKey: key });
+    expect(request.status).toBe("refunded");
+    expect(request.error.code).toBe("PROVIDER_FAILED");
+    expect(request.refundTransactionId).toBeTruthy();
+    expect(request.maskedInputs.bvn).toBe("22*******01");
+    expect(JSON.stringify(request)).not.toContain(rawBvn);
+
+    const audits = await ctx.db
+      .collection("audit_logs")
+      .find({ actorId: user.user._id })
+      .toArray();
+    expect(audits.map((entry) => entry.action)).toContain("service.refunded");
+    expect(ctx.logs.join("")).not.toContain(rawBvn);
+
+    const replay = await built.request
+      .post("/api/services/bvn-verification")
+      .set(user.authHeader)
+      .set("Idempotency-Key", key)
+      .send({ inputs: { bvn: rawBvn } });
+    expect(replay.status).toBe(502);
+    expect(replay.body.idempotentReplay).toBe(true);
+    expect(replay.body.requestId).toBe(failed.body.requestId);
+    expect(providerAdapter.verifyBvn).toHaveBeenCalledTimes(1);
+    expect(
+      await ctx.db.collection("transactions").countDocuments({
+        userId: user.user._id,
+        reason: { $ne: "test_funding" },
+      }),
+    ).toBe(2);
+    expect(
+      (await ctx.db.collection("wallets").findOne({ userId: user.user._id })).balance,
+    ).toBe(5000);
+  });
+
+  it("returns 403 for NIMC services when the flag is off without debiting or calling providers", async () => {
+    ctx.logs.length = 0;
+    const user = await createAndLogin(ctx, ctx.request);
+    await fundWalletDirect(ctx, user.user._id, 6000);
+    const providerAdapter = makeSpyAdapter();
+    const built = buildApp(ctx, {
+      env: { ENABLE_NIMC_SERVICES: "false" },
+      providerAdapter,
+    });
+    const key = `nimc-off-${Date.now()}`;
+
+    const denied = await built.request
+      .post("/api/services/nimc-nin-validation")
+      .set(user.authHeader)
+      .set("Idempotency-Key", key)
+      .send({ inputs: { nin: "12345678901" } });
+    expect(denied.status).toBe(403);
+    expect(denied.body.error.code).toBe("NIMC_LICENCE_REQUIRED");
+    expect(denied.body.error.message).toMatch(/Requires NIMC licence/i);
+    expect(providerAdapter.ninValidation).not.toHaveBeenCalled();
+    expect(
+      await ctx.db.collection("transactions").countDocuments({
+        userId: user.user._id,
+        type: "debit",
+      }),
+    ).toBe(0);
+    expect(
+      await ctx.db.collection("service_requests").countDocuments({
+        userId: user.user._id,
+      }),
+    ).toBe(0);
+    expect(
+      (await ctx.db.collection("wallets").findOne({ userId: user.user._id })).balance,
+    ).toBe(6000);
+
+    const list = await built.request.get("/api/services").set(user.authHeader);
+    expect(list.status).toBe(200);
+    const nimc = list.body.services.find((entry) => entry.id === "nimc-nin-validation");
+    expect(nimc.enabled).toBe(false);
+    expect(nimc.available).toBe(false);
+  });
+
+  it("allows NIMC services when ENABLE_NIMC_SERVICES=true", async () => {
+    const user = await createAndLogin(ctx, ctx.request);
+    await fundWalletDirect(ctx, user.user._id, 6000);
+    const providerAdapter = makeSpyAdapter();
+    const built = buildApp(ctx, {
+      env: { ENABLE_NIMC_SERVICES: "true" },
+      providerAdapter,
+    });
+
+    const allowed = await built.request
+      .post("/api/services/nimc-nin-validation")
+      .set(user.authHeader)
+      .set("Idempotency-Key", `nimc-on-${Date.now()}`)
+      .send({ inputs: { nin: "12345678901" } });
+    expect(allowed.status).toBe(200);
+    expect(allowed.body.amount).toBe(1000);
+    expect(allowed.body.result.mock).toBe(true);
+    expect(providerAdapter.ninValidation).toHaveBeenCalledTimes(1);
+    expect(
+      (await ctx.db.collection("wallets").findOne({ userId: user.user._id })).balance,
+    ).toBe(5000);
+  });
+
+  it("enforces catalogue role restrictions and disabled services", async () => {
+    const customServices = defaultCatalogue.services.map((entry) => {
+      if (entry.id === "waec-result-check") {
+        return { ...entry, requiredRoles: ["admin"] };
+      }
+      if (entry.id === "data-services") {
+        return { ...entry, enabled: false };
+      }
+      return entry;
+    });
+    const catalogue = {
+      ...defaultCatalogue,
+      services: customServices,
+      getServiceById: (id) =>
+        customServices.find((entry) => entry.id === id) || null,
+    };
+    const providerAdapter = makeSpyAdapter();
+    const built = buildApp(ctx, { catalogue, providerAdapter });
+
+    const user = await createAndLogin(ctx, ctx.request, { role: "user" });
+    await fundWalletDirect(ctx, user.user._id, 5000);
+    const denied = await built.request
+      .post("/api/services/waec-result-check")
+      .set(user.authHeader)
+      .set("Idempotency-Key", `role-denied-${Date.now()}`)
+      .send({ inputs: { examNumber: "W1234567", year: "2025" } });
+    expect(denied.status).toBe(403);
+    expect(denied.body.error.code).toBe("FORBIDDEN");
+    expect(providerAdapter.checkResult).not.toHaveBeenCalled();
+    expect(
+      (await ctx.db.collection("wallets").findOne({ userId: user.user._id })).balance,
+    ).toBe(5000);
+
+    const admin = await createAndLogin(ctx, ctx.request, { role: "admin" });
+    await fundWalletDirect(ctx, admin.user._id, 5000);
+    const allowed = await built.request
+      .post("/api/services/waec-result-check")
+      .set(admin.authHeader)
+      .set("Idempotency-Key", `role-allowed-${Date.now()}`)
+      .send({ inputs: { examNumber: "W1234567", year: "2025" } });
+    expect(allowed.status).toBe(200);
+    expect(providerAdapter.checkResult).toHaveBeenCalledTimes(1);
+
+    const disabled = await built.request
+      .post("/api/services/data-services")
+      .set(admin.authHeader)
+      .set("Idempotency-Key", `disabled-${Date.now()}`)
+      .send({
+        inputs: { phone: "08012345678", network: "MTN", bundle: "1GB" },
+      });
+    expect(disabled.status).toBe(403);
+    expect(disabled.body.error.code).toBe("SERVICE_DISABLED");
+  });
+});

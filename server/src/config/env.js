@@ -1,0 +1,85 @@
+import { z } from "zod";
+
+const secret = (name) =>
+  z
+    .string({
+      required_error: `${name} is required.`,
+      invalid_type_error: `${name} must be a string.`,
+    })
+    .min(32, `${name} must be at least 32 characters.`);
+
+const rawEnvSchema = z.object({
+  NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
+  HOST: z.string().min(1).default("127.0.0.1"),
+  PORT: z.coerce.number().int().min(0).max(65535).default(4000),
+  MONGODB_URI: z
+    .string()
+    .min(1, "MONGODB_URI is required.")
+    .default("mongodb://127.0.0.1:27017/dosaclick"),
+  MONGODB_DB_NAME: z.string().min(1).optional(),
+  JWT_ACCESS_SECRET: secret("JWT_ACCESS_SECRET"),
+  JWT_REFRESH_SECRET: secret("JWT_REFRESH_SECRET"),
+  ACCESS_TOKEN_TTL: z.string().min(2).default("15m"),
+  REFRESH_TOKEN_TTL: z.string().min(2).default("7d"),
+  IDENTIFIER_HASH_SECRET: secret("IDENTIFIER_HASH_SECRET"),
+  WALLET_FUNDING_WEBHOOK_SECRET: secret("WALLET_FUNDING_WEBHOOK_SECRET"),
+  ENABLE_NIMC_SERVICES: z.enum(["true", "false"]).default("false"),
+  PROVIDER_MODE: z.enum(["mock", "unconfigured"]).default("mock"),
+  BCRYPT_ROUNDS: z.coerce.number().int().min(4).max(15).default(12),
+  RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1000).default(15 * 60 * 1000),
+  RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(300),
+  AUTH_RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(20),
+  CORS_ORIGINS: z.string().optional(),
+  LOG_LEVEL: z
+    .enum(["debug", "info", "warn", "error", "silent"])
+    .default("info"),
+});
+
+const formatIssues = (issues) =>
+  issues.map((issue) => `${issue.path.join(".") || "env"}: ${issue.message}`);
+
+/**
+ * Load and validate server configuration from environment variables.
+ * Never include raw environment values in errors.
+ */
+export const loadConfig = (env = process.env) => {
+  const parsed = rawEnvSchema.safeParse(env);
+  if (!parsed.success) {
+    throw new Error(
+      `Invalid environment configuration: ${formatIssues(parsed.error.issues).join(
+        "; ",
+      )}`,
+    );
+  }
+
+  const data = parsed.data;
+
+  return {
+    nodeEnv: data.NODE_ENV,
+    host: data.HOST,
+    port: data.PORT,
+    mongoUri: data.MONGODB_URI,
+    mongoDbName: data.MONGODB_DB_NAME,
+    jwt: {
+      accessSecret: data.JWT_ACCESS_SECRET,
+      refreshSecret: data.JWT_REFRESH_SECRET,
+      accessTtl: data.ACCESS_TOKEN_TTL,
+      refreshTtl: data.REFRESH_TOKEN_TTL,
+    },
+    identifierHashSecret: data.IDENTIFIER_HASH_SECRET,
+    webhookSecret: data.WALLET_FUNDING_WEBHOOK_SECRET,
+    enableNimcServices: data.ENABLE_NIMC_SERVICES === "true",
+    providerMode: data.PROVIDER_MODE,
+    bcryptRounds: data.BCRYPT_ROUNDS,
+    rateLimit: {
+      windowMs: data.RATE_LIMIT_WINDOW_MS,
+      max: data.RATE_LIMIT_MAX,
+      authMax: data.AUTH_RATE_LIMIT_MAX,
+    },
+    corsOrigins: (data.CORS_ORIGINS || "")
+      .split(",")
+      .map((origin) => origin.trim())
+      .filter(Boolean),
+    logLevel: data.LOG_LEVEL,
+  };
+};

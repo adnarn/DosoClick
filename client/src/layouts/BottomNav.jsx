@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from "react";
-import { NavLink, useLocation, useNavigate } from "react-router-dom";
+import { NavLink, useLocation } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   LayoutDashboard,
@@ -10,7 +10,6 @@ import {
   Settings,
   Bell,
   User,
-  LogOut,
   Sun,
   Moon,
   X,
@@ -25,10 +24,9 @@ import { cn } from "@/utils/cn";
 import profileFallback from "@/assets/accImage.jpg";
 
 export const BottomNav = () => {
-  const { currentUser, logout } = useAuth();
+  const { currentUser } = useAuth();
   const { theme, setTheme } = useTheme();
   const location = useLocation();
-  const navigate = useNavigate();
 
   const [isMoreOpen, setIsMoreOpen] = useState(false);
   const sheetRef = useRef(null);
@@ -156,12 +154,6 @@ export const BottomNav = () => {
         ? location.pathname === "/"
         : location.pathname.startsWith(item.to),
     );
-
-  const handleSignOut = () => {
-    setIsMoreOpen(false);
-    logout();
-    navigate("/login");
-  };
 
   return (
     <>
@@ -418,15 +410,6 @@ export const BottomNav = () => {
                   <span className="text-xs font-semibold px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
                     Switch to {theme === "light" ? "Dark" : "Light"}
                   </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleSignOut}
-                  className="w-full flex items-center justify-center gap-2 p-3 rounded-2xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/30 dark:hover:bg-rose-950/50 text-rose-600 dark:text-rose-400 font-semibold text-sm transition-colors"
-                >
-                  <LogOut className="w-4 h-4" />
-                  Sign Out
                 </button>
               </div>
             </motion.div>

@@ -6,7 +6,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { io } from "socket.io-client";
 
 const SOCKET_URL = import.meta.env.VITE_SOCKET_URL || "";
-const MOCK_MODE = import.meta.env.VITE_USE_MOCK === "true";
+const MOCK_MODE = import.meta.env.VITE_USE_MOCK !== "false";
 
 const NotificationBell = () => {
   const [notifications, setNotifications] = useState([]);

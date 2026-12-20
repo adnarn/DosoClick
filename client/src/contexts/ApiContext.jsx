@@ -3,7 +3,9 @@ import { mockRequest } from "@/utils/mockApi"
 
 const ApiContext = createContext()
 
-const USE_MOCK = import.meta.env.VITE_USE_MOCK === "true"
+// Preview mode is the default until a login/backend is configured. Explicitly
+// set VITE_USE_MOCK=false to connect a real API.
+const USE_MOCK = import.meta.env.VITE_USE_MOCK !== "false"
 const API_BASE_URL = (import.meta.env.VITE_API_URL || "").replace(/\/+$/, "")
 const AUTH_STORAGE_KEY = "dosaclick_user"
 

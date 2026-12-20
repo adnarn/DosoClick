@@ -9,23 +9,19 @@ cd client
 npm install
 ```
 
-### Run with mock data (no backend)
+### Preview the dashboard (login temporarily disabled)
 
-Copy the example environment file to `.env` (for example `Copy-Item .env.example .env` in PowerShell), then set:
-
-```env
-VITE_USE_MOCK=true
-```
-
-Start the dev server:
+No login is required right now. Mock mode is enabled by default, so you can start the dev server directly:
 
 ```bash
 npm run dev
 ```
 
-Open the printed local URL, for example `http://localhost:3000`. In mock mode you can log in with **any email and any password**; the app uses obviously fake demo data and does not contact a backend. For example, use `demo@dosaclick.local` / `demo1234`.
+Open the printed local URL, for example `http://localhost:3000`. The dashboard opens immediately using a demo superadmin preview user and obviously fake sample data; `/login` and `/forgot-password` redirect to the dashboard. The login page files are kept for when the auth backend is added later.
 
-### Run against a real backend
+To use a `.env` file, copy `.env.example` to `.env` (for example `Copy-Item .env.example .env` in PowerShell). Keep `VITE_USE_MOCK=true` for preview data.
+
+### Run against a real backend (later)
 
 In `client/.env`, set:
 

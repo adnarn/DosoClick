@@ -1,4 +1,4 @@
-import { createBrowserRouter, RouterProvider } from "react-router-dom";
+import { createBrowserRouter, RouterProvider, Navigate } from "react-router-dom";
 import { ToastContainer } from "react-toastify";
 
 import { ThemeProvider } from "@/contexts/theme-context";
@@ -7,8 +7,6 @@ import Layout from "@/routes/layout";
 import DashboardPage from "@/routes/dashboard/page";
 import ReportsPage from "@/routes/reports/page";
 import UnauthorizedPage from "@/routes/unauthorized/page";
-import LoginPage from "./routes/auth/Login";
-import ForgotPassword from "./routes/auth/ForgotPassword";
 import NotificationsPage from "@/routes/notifications/page";
 import ProfilePage from "@/routes/profile/page";
 import SettingsPage from "@/routes/settings/page";
@@ -24,11 +22,11 @@ function App() {
     const router = createBrowserRouter([
         {
             path: "/login",
-            element: <LoginPage />,
+            element: <Navigate to="/" replace />,
         },
         {
             path: "/forgot-password",
-            element: <ForgotPassword />,
+            element: <Navigate to="/" replace />,
         },
         {
             path: "/unauthorized",
@@ -119,6 +117,10 @@ function App() {
                     ),
                 },
             ],
+        },
+        {
+            path: "*",
+            element: <Navigate to="/" replace />,
         },
     ]);
 

@@ -1,11 +1,16 @@
 "use client"
 
-import { createContext, useContext, useState, useEffect, useCallback } from "react"
+import { createContext, useContext, useState, useCallback } from "react"
 import { useApi } from "./ApiContext"
+import { DEMO_TOKEN, DEMO_USER } from "@/utils/mockApi"
 import { toast } from "react-toastify"
 import PropTypes from "prop-types"
 
 const AUTH_STORAGE_KEY = "dosaclick_user"
+
+// Login is temporarily disabled for dashboard preview. A demo superadmin is
+// always available so the shell and role-gated navigation can be reviewed.
+const PREVIEW_USER = { ...DEMO_USER, token: DEMO_TOKEN }
 
 export const AuthContext = createContext(null)
 
@@ -18,26 +23,12 @@ export const useAuth = () => {
 }
 
 export const AuthProvider = ({ children }) => {
-  const [currentUser, setCurrentUser] = useState(null)
-  const [loading, setLoading] = useState(true)
+  const [currentUser, setCurrentUser] = useState(PREVIEW_USER)
+  const [loading, setLoading] = useState(false)
   const [error, setError] = useState(null)
   const { post, mockMode } = useApi()
 
-  // Load user from local storage on initial mount
-  useEffect(() => {
-    try {
-      const storedUser = localStorage.getItem(AUTH_STORAGE_KEY)
-      if (storedUser) {
-        setCurrentUser(JSON.parse(storedUser))
-      }
-    } catch (err) {
-      console.error("Failed to load user from local storage:", err)
-      localStorage.removeItem(AUTH_STORAGE_KEY)
-    } finally {
-      setLoading(false)
-    }
-  }, [])
-
+  // Kept for restoring login once the auth backend is ready.
   const login = useCallback(
     async (credentials) => {
       setLoading(true)
@@ -67,10 +58,9 @@ export const AuthProvider = ({ children }) => {
     [mockMode, post],
   )
 
+  // Sign out is disabled while login is paused for preview.
   const logout = useCallback(() => {
-    setCurrentUser(null)
-    localStorage.removeItem(AUTH_STORAGE_KEY)
-    toast.info("You have been logged out.")
+    toast.info("Sign out is disabled while login is paused for preview.")
   }, [])
 
   const updateUser = useCallback((updatedUserData) => {

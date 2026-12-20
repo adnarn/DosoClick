@@ -1,5 +1,5 @@
 import { forwardRef } from "react";
-import { NavLink, useNavigate } from "react-router-dom";
+import { NavLink } from "react-router-dom";
 
 import { navbarLinks } from "@/constants";
 import { filterNavbarLinks } from "@/utils/access";
@@ -11,11 +11,9 @@ import { cn } from "@/utils/cn";
 
 import PropTypes from "prop-types";
 import { useAuth } from "@/contexts/AuthContext";
-import { LogOut } from "lucide-react";
 
 export const Sidebar = forwardRef(({ collapsed }, ref) => {
-    const { currentUser, logout } = useAuth();
-    const navigate = useNavigate();
+    const { currentUser } = useAuth();
     
     // Filter navbar links based on user role and staffRole
     const filteredNavbarLinks = filterNavbarLinks(navbarLinks, currentUser);
@@ -64,23 +62,6 @@ export const Sidebar = forwardRef(({ collapsed }, ref) => {
                         ))}
                     </nav>
                 ))}
-            </div>
-            
-            {/* Sign Out Button */}
-            <div className="mt-auto border-t border-slate-200 p-3 dark:border-slate-700">
-                <button
-                    onClick={() => {
-                        logout();
-                        navigate('/login');
-                    }}
-                    className={cn(
-                        "flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium text-red-600 transition-colors hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-900/20",
-                        collapsed && "md:justify-center"
-                    )}
-                >
-                    <LogOut size={20} className="flex-shrink-0" />
-                    {!collapsed && <span>Sign Out</span>}
-                </button>
             </div>
         </aside>
     );

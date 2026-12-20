@@ -9,6 +9,7 @@ The DosaClick client keeps the authentication shell, responsive layout, shared m
 
 ## Next steps
 
+- Re-enable login/role guards in `ProtectedRoute` and `AuthContext` when the auth backend is ready.
 - Define DosaClick's domain routes, data models, and API contracts.
 - Re-enable any management workflows needed against a real backend.
 - Replace placeholder dashboard/report cards with real metrics once the backend exists.

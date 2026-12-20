@@ -1,7 +1,7 @@
 import { useTheme } from "@/hooks/use-theme";
 import { useAuth } from "@/contexts/AuthContext";
-import { useNavigate, Link } from "react-router-dom";
-import { ChevronsLeft, Moon, Search, Sun, User, LogOut, Settings } from "lucide-react";
+import { Link } from "react-router-dom";
+import { ChevronsLeft, Moon, Search, Sun, User, Settings } from "lucide-react";
 import NotificationBell from "@/components/Notifications/NotificationBell";
 import { getHeaderAccess } from "@/utils/access";
 import profileImg from "@/assets/accImage.jpg";
@@ -10,8 +10,7 @@ import { useState } from "react";
 
 export const Header = ({ collapsed, setCollapsed }) => {
     const { theme, setTheme } = useTheme();
-    const { currentUser, logout, mockMode } = useAuth();
-    const navigate = useNavigate();
+    const { currentUser, mockMode } = useAuth();
     const [isDropdownOpen, setIsDropdownOpen] = useState(false);
     const { canAccessSettings } = getHeaderAccess(currentUser);
 
@@ -122,20 +121,6 @@ export const Header = ({ collapsed, setCollapsed }) => {
                                     </Link>
                                 )}
 
-                                <div className="border-t border-slate-100 dark:border-slate-700 my-1"></div>
-
-                                <button
-                                    type="button"
-                                    onClick={() => {
-                                        logout();
-                                        setIsDropdownOpen(false);
-                                        navigate("/login");
-                                    }}
-                                    className="flex w-full items-center px-4 py-2 text-left text-sm text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-900/20"
-                                >
-                                    <LogOut className="mr-3 h-4 w-4" />
-                                    Sign out
-                                </button>
                             </div>
                         </div>
                     )}

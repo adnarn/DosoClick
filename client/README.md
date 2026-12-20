@@ -17,7 +17,7 @@ No login is required right now. Mock mode is enabled by default, so you can star
 npm run dev
 ```
 
-Open the printed local URL, for example `http://localhost:3000`. The dashboard opens immediately using a demo superadmin preview user and obviously fake sample data; `/login` and `/forgot-password` redirect to the dashboard. The login page files are kept for when the auth backend is added later.
+Open the printed local URL, for example `http://localhost:3001`. The dashboard opens immediately using a demo superadmin preview user and obviously fake sample data; `/login` and `/forgot-password` redirect to the dashboard. The login page files are kept for when the auth backend is added later. (DosaClick uses port 3001 so it does not collide with other local dev servers on port 3000.)
 
 To use a `.env` file, copy `.env.example` to `.env` (for example `Copy-Item .env.example .env` in PowerShell). Keep `VITE_USE_MOCK=true` for preview data.
 

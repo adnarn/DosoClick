@@ -1,0 +1,133 @@
+import { createBrowserRouter, RouterProvider } from "react-router-dom";
+import { ToastContainer } from "react-toastify";
+
+import { ThemeProvider } from "@/contexts/theme-context";
+import { ProtectedRoute } from "@/contexts/ProtectedRoute";
+import Layout from "@/routes/layout";
+import DashboardPage from "@/routes/dashboard/page";
+import ReportsPage from "@/routes/reports/page";
+import UnauthorizedPage from "@/routes/unauthorized/page";
+import LoginPage from "./routes/auth/Login";
+import ForgotPassword from "./routes/auth/ForgotPassword";
+import NotificationsPage from "@/routes/notifications/page";
+import ProfilePage from "@/routes/profile/page";
+import SettingsPage from "@/routes/settings/page";
+import UsersPage from "@/routes/users/page";
+import ManagersListPage from "@/routes/managersList";
+import CreateManagerPage from "@/routes/create-manager-arena/page";
+import SavedPasswordsPage from "@/routes/saved-passwords/page";
+import TransactionsPage from "@/routes/transactions/page";
+
+const ALL_ROLES = ["arena_owner", "arena_manager", "arena_staff", "superadmin"];
+
+function App() {
+    const router = createBrowserRouter([
+        {
+            path: "/login",
+            element: <LoginPage />,
+        },
+        {
+            path: "/forgot-password",
+            element: <ForgotPassword />,
+        },
+        {
+            path: "/unauthorized",
+            element: <UnauthorizedPage />,
+        },
+        {
+            path: "/",
+            element: <Layout />,
+            children: [
+                {
+                    index: true,
+                    element: (
+                        <ProtectedRoute allowedRoles={ALL_ROLES}>
+                            <DashboardPage />
+                        </ProtectedRoute>
+                    ),
+                },
+                {
+                    path: "reports",
+                    element: (
+                        <ProtectedRoute allowedRoles={["arena_owner", "superadmin", "arena_manager"]}>
+                            <ReportsPage />
+                        </ProtectedRoute>
+                    ),
+                },
+                {
+                    path: "notifications",
+                    element: (
+                        <ProtectedRoute allowedRoles={ALL_ROLES}>
+                            <NotificationsPage />
+                        </ProtectedRoute>
+                    ),
+                },
+                {
+                    path: "settings",
+                    element: (
+                        <ProtectedRoute allowedRoles={["arena_manager", "superadmin"]}>
+                            <SettingsPage />
+                        </ProtectedRoute>
+                    ),
+                },
+                {
+                    path: "users",
+                    element: (
+                        <ProtectedRoute allowedRoles={["arena_manager"]} staffRoles={["manager"]}>
+                            <UsersPage />
+                        </ProtectedRoute>
+                    ),
+                },
+                {
+                    path: "profile",
+                    element: (
+                        <ProtectedRoute allowedRoles={ALL_ROLES}>
+                            <ProfilePage />
+                        </ProtectedRoute>
+                    ),
+                },
+                {
+                    path: "managers-list",
+                    element: (
+                        <ProtectedRoute allowedRoles={["superadmin"]}>
+                            <ManagersListPage />
+                        </ProtectedRoute>
+                    ),
+                },
+                {
+                    path: "create-manager-arena",
+                    element: (
+                        <ProtectedRoute allowedRoles={["superadmin"]}>
+                            <CreateManagerPage />
+                        </ProtectedRoute>
+                    ),
+                },
+                {
+                    path: "saved-passwords",
+                    element: (
+                        <ProtectedRoute allowedRoles={["superadmin"]}>
+                            <SavedPasswordsPage />
+                        </ProtectedRoute>
+                    ),
+                },
+                {
+                    path: "transactions",
+                    element: (
+                        <ProtectedRoute allowedRoles={["superadmin"]}>
+                            <TransactionsPage />
+                        </ProtectedRoute>
+                    ),
+                },
+            ],
+        },
+    ]);
+
+    return (
+        <ThemeProvider storageKey="theme">
+            <ToastContainer />
+            <RouterProvider router={router} />
+        </ThemeProvider>
+    );
+}
+
+export default App;

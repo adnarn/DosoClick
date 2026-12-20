@@ -1,11 +1,12 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { PanelLeft, Settings, User } from "lucide-react";
+import { PanelLeft, Settings, User, Wallet } from "lucide-react";
 
 import { useAuth } from "@/contexts/AuthContext";
 import { getHeaderAccess } from "@/utils/access";
 import NotificationBell from "@/components/Notifications/NotificationBell";
 import ThemeToggle from "@/components/ThemeToggle";
+import WalletBalance from "@/components/WalletBalance";
 import { cn } from "@/utils/cn";
 import PropTypes from "prop-types";
 
@@ -59,6 +60,7 @@ export const Header = ({ collapsed, setCollapsed }) => {
                     </span>
                 )}
 
+                <WalletBalance />
                 <NotificationBell />
                 <ThemeToggle />
 
@@ -100,6 +102,15 @@ export const Header = ({ collapsed, setCollapsed }) => {
                             >
                                 <User className="mr-3 h-4 w-4" />
                                 Profile
+                            </Link>
+
+                            <Link
+                                to="/wallet"
+                                className="flex items-center rounded-xl px-3 py-2 text-sm text-muted transition-colors hover:bg-surface-2 hover:text-ink"
+                                onClick={() => setIsDropdownOpen(false)}
+                            >
+                                <Wallet className="mr-3 h-4 w-4" />
+                                Wallet
                             </Link>
 
                             {canAccessSettings && (

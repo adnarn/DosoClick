@@ -129,6 +129,49 @@ export const DEMO_WALLET = Object.freeze({
   updatedAt: "2026-01-05T09:00:00.000Z",
 });
 
+export const SERVICE_HISTORY_STORAGE_KEY = "dosaclick_service_history";
+
+let mockWalletBalance = DEMO_WALLET.balance;
+
+const readServiceHistory = () => {
+  try {
+    if (typeof localStorage === "undefined") return [];
+    const raw = localStorage.getItem(SERVICE_HISTORY_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+};
+
+const writeServiceHistory = (entries) => {
+  try {
+    if (typeof localStorage === "undefined") return;
+    localStorage.setItem(SERVICE_HISTORY_STORAGE_KEY, JSON.stringify(entries));
+  } catch {
+    // Storage is unavailable; mock history stays in memory only.
+  }
+};
+
+export const resetMockState = () => {
+  mockWalletBalance = DEMO_WALLET.balance;
+  writeServiceHistory([]);
+};
+
+const parseRequestBody = (body) => {
+  if (!body) return {};
+  if (typeof body === "string") {
+    try {
+      const parsed = JSON.parse(body);
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+  if (typeof body === "object") return body;
+  return {};
+};
+
 const demoWalletTransactions = [
   {
     _id: "demo-tx-101",
@@ -171,6 +214,36 @@ export async function mockRequest(endpoint, options = {}) {
   }
 
   if (method !== "GET") {
+    if (path === "/wallet/debit" && method === "POST") {
+      const payload = parseRequestBody(options.body);
+      const amount = Number(payload.amount);
+      if (!Number.isFinite(amount) || amount <= 0) {
+        return { success: false, message: "Invalid debit amount." };
+      }
+      if (amount > mockWalletBalance) {
+        return { success: false, message: "Insufficient wallet balance." };
+      }
+      mockWalletBalance -= amount;
+      return {
+        success: true,
+        mock: true,
+        debited: amount,
+        balance: mockWalletBalance,
+        reference: `MOCK-DEBIT-${Date.now()}`,
+        message: "Mock mode: fake wallet debit only.",
+      };
+    }
+    if (path === "/service-history" && method === "POST") {
+      const payload = parseRequestBody(options.body);
+      const entry = {
+        ...payload,
+        _id: `mock-history-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        createdAt: payload.createdAt || new Date().toISOString(),
+      };
+      const existing = readServiceHistory();
+      writeServiceHistory([entry, ...existing]);
+      return { success: true, mock: true, entry };
+    }
     if (path.includes("/transactions/") && path.endsWith("/approve")) {
       return {
         success: true,
@@ -216,10 +289,13 @@ export async function mockRequest(endpoint, options = {}) {
     return demoTransactions.map((item) => ({ ...item }));
   }
   if (path === "/wallet") {
-    return { ...DEMO_WALLET };
+    return { ...DEMO_WALLET, balance: mockWalletBalance };
   }
   if (path === "/wallet/transactions") {
     return demoWalletTransactions.map((item) => ({ ...item }));
+  }
+  if (path === "/service-history") {
+    return readServiceHistory().map((item) => ({ ...item }));
   }
   if (path.startsWith("/notifications/")) {
     return {

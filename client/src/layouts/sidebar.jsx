@@ -1,207 +1,418 @@
-import { forwardRef, useState } from "react";
-import { NavLink, useLocation, useNavigate } from "react-router-dom";
-import { ChevronDown, LogOut } from "lucide-react";
+import { forwardRef, useEffect, useMemo, useState } from "react";
+import { NavLink, useLocation } from "react-router-dom";
+import {
+  ChevronDown,
+  LayoutDashboard,
+  LogOut,
+  Search,
+  X,
+} from "lucide-react";
 
-import { workspaceNav } from "@/constants";
-import { filterLinks } from "@/utils/access";
+import {
+  canAccessService,
+  categories,
+  getDisabledReason,
+  getServiceByRoute,
+  isServiceAvailable,
+  services,
+} from "@/config/services";
+import { cn } from "@/utils/cn";
 
 import logoLight from "@/assets/logo-light.svg";
 import logoDark from "@/assets/logo-dark.svg";
 
-import { cn } from "@/utils/cn";
-
 import PropTypes from "prop-types";
 import { useAuth } from "@/contexts/AuthContext";
 
+export const SIDEBAR_OPEN_KEY = "dosaclick.sidebar.openCategories";
+
+const readOpenCategories = () => {
+  try {
+    if (typeof localStorage === "undefined") return [];
+    const raw = localStorage.getItem(SIDEBAR_OPEN_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((id) => categories.some((category) => category.id === id));
+  } catch {
+    return [];
+  }
+};
+
+const writeOpenCategories = (ids) => {
+  try {
+    if (typeof localStorage === "undefined") return;
+    localStorage.setItem(SIDEBAR_OPEN_KEY, JSON.stringify(ids));
+  } catch {
+    // Ignore storage errors (private mode, quota, etc.).
+  }
+};
+
 export const Sidebar = forwardRef(({ collapsed, onNavigate }, ref) => {
-    const { currentUser, logout } = useAuth();
-    const location = useLocation();
-    const navigate = useNavigate();
+  const { currentUser, logout } = useAuth();
+  const location = useLocation();
 
-    const links = filterLinks(workspaceNav, currentUser);
-    const [verificationOpen, setVerificationOpen] = useState(() =>
-        location.pathname.startsWith("/verification"),
-    );
+  const activeService = getServiceByRoute(location.pathname);
+  const activeCategoryId = activeService?.category || null;
 
-    const verificationActive = location.pathname.startsWith("/verification");
+  const [query, setQuery] = useState("");
+  const [openCategories, setOpenCategories] = useState(() => {
+    const stored = readOpenCategories();
+    if (activeCategoryId && !stored.includes(activeCategoryId)) {
+      return [...stored, activeCategoryId];
+    }
+    return stored;
+  });
 
-    const handleVerificationClick = () => {
-        if (collapsed) {
-            navigate("/verification");
-            onNavigate?.();
-            return;
-        }
-        setVerificationOpen((open) => !open);
-    };
+  // Auto-expand (and remember) the category for the active route.
+  useEffect(() => {
+    if (!activeCategoryId) return;
+    setOpenCategories((previous) => {
+      if (previous.includes(activeCategoryId)) return previous;
+      const next = [...previous, activeCategoryId];
+      writeOpenCategories(next);
+      return next;
+    });
+  }, [activeCategoryId]);
+
+  const toggleCategory = (categoryId) => {
+    setOpenCategories((previous) => {
+      const next = previous.includes(categoryId)
+        ? previous.filter((id) => id !== categoryId)
+        : [...previous, categoryId];
+      writeOpenCategories(next);
+      return next;
+    });
+  };
+
+  // Role gating still decides which services each user sees.
+  const roleCategories = useMemo(
+    () =>
+      categories
+        .map((category) => ({
+          ...category,
+          services: services.filter(
+            (service) =>
+              service.category === category.id &&
+              canAccessService(service, currentUser),
+          ),
+        }))
+        .filter((category) => category.services.length > 0),
+    [currentUser],
+  );
+
+  const normalizedQuery = query.trim().toLowerCase();
+
+  const visibleCategories = useMemo(() => {
+    if (!normalizedQuery) return roleCategories;
+
+    return roleCategories
+      .map((category) => ({
+        ...category,
+        services: category.services.filter((service) =>
+          [service.name, service.description, category.label].some((text) =>
+            String(text || "")
+              .toLowerCase()
+              .includes(normalizedQuery),
+          ),
+        ),
+      }))
+      .filter((category) => category.services.length > 0);
+  }, [normalizedQuery, roleCategories]);
+
+  const renderCollapsedService = (service) => {
+    const Icon = service.icon;
+    const available = isServiceAvailable(service);
+    const reason = getDisabledReason(service);
+
+    if (!available) {
+      return (
+        <button
+          key={service.id}
+          type="button"
+          disabled
+          aria-disabled="true"
+          aria-label={service.name}
+          title={`${service.name} — ${reason}`}
+          className="grid size-10 place-items-center rounded-xl text-muted/60 md:mx-auto"
+        >
+          <Icon size={18} />
+        </button>
+      );
+    }
 
     return (
-        <aside
-            ref={ref}
-            className={cn(
-                "fixed left-0 z-[100] flex h-full w-[260px] flex-col border-r border-line bg-surface transition-[width,left] duration-300 ease-in-out",
-                collapsed ? "md:w-[76px] md:items-center" : "md:w-[260px]",
-                collapsed ? "max-md:-left-full" : "max-md:left-0",
-            )}
-        >
-            <div
-                className={cn(
-                    "flex h-16 w-full flex-shrink-0 items-center gap-3 px-4",
-                    collapsed && "md:justify-center md:px-0",
-                )}
-            >
-                <img
-                    src={logoLight}
-                    alt="DosaClick"
-                    className="size-9 flex-shrink-0 rounded-xl dark:hidden"
-                />
-                <img
-                    src={logoDark}
-                    alt="DosaClick"
-                    className="hidden size-9 flex-shrink-0 rounded-xl dark:block"
-                />
-                {!collapsed && (
-                    <span className="truncate text-lg font-semibold tracking-tight text-ink">
-                        DosaClick
-                    </span>
-                )}
-            </div>
-
-            <div className="w-full px-4 pt-3">
-                {!collapsed && (
-                    <p className="sidebar-group-title">Workspace</p>
-                )}
-            </div>
-
-            <nav
-                aria-label="Workspace navigation"
-                className={cn(
-                    "flex w-full flex-1 flex-col gap-1 overflow-y-auto overflow-x-hidden px-2 py-3 [scrollbar-width:_thin]",
-                    collapsed && "md:items-center",
-                )}
-            >
-                {links.map((link) => {
-                    const Icon = link.icon;
-
-                    if (link.children) {
-                        return (
-                            <div
-                                key={link.label}
-                                className="w-full"
-                            >
-                                <button
-                                    type="button"
-                                    onClick={handleVerificationClick}
-                                    aria-expanded={
-                                        collapsed ? undefined : verificationOpen
-                                    }
-                                    aria-label={link.label}
-                                    className={cn(
-                                        "group flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface",
-                                        verificationActive
-                                            ? "bg-accent text-white shadow-lg shadow-accent/20"
-                                            : "text-muted hover:bg-surface-2 hover:text-ink",
-                                        collapsed && "md:justify-center md:px-0",
-                                    )}
-                                >
-                                    <Icon
-                                        size={20}
-                                        className="flex-shrink-0"
-                                    />
-                                    {!collapsed && (
-                                        <>
-                                            <span className="flex-1 text-left">
-                                                {link.label}
-                                            </span>
-                                            <ChevronDown
-                                                size={16}
-                                                className={cn(
-                                                    "flex-shrink-0 transition-transform",
-                                                    verificationOpen &&
-                                                        "rotate-180",
-                                                )}
-                                            />
-                                        </>
-                                    )}
-                                </button>
-
-                                {!collapsed && verificationOpen && (
-                                    <div className="mt-1 space-y-1 border-l border-line pl-3">
-                                        {link.children.map((child) => (
-                                            <NavLink
-                                                key={child.path}
-                                                to={child.path}
-                                                onClick={onNavigate}
-                                                className={({ isActive }) =>
-                                                    cn(
-                                                        "block rounded-lg px-3 py-1.5 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface",
-                                                        isActive
-                                                            ? "bg-accent/10 font-medium text-accent"
-                                                            : "text-muted hover:bg-surface-2 hover:text-ink",
-                                                    )
-                                                }
-                                            >
-                                                {child.label}
-                                            </NavLink>
-                                        ))}
-                                    </div>
-                                )}
-                            </div>
-                        );
-                    }
-
-                    return (
-                        <NavLink
-                            key={link.path}
-                            to={link.path}
-                            end={link.path === "/"}
-                            onClick={onNavigate}
-                            aria-label={link.label}
-                            className={({ isActive }) =>
-                                cn(
-                                    "group flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface",
-                                    isActive
-                                        ? "bg-accent text-white shadow-lg shadow-accent/20"
-                                        : "text-muted hover:bg-surface-2 hover:text-ink",
-                                    collapsed && "md:justify-center md:px-0",
-                                )
-                            }
-                        >
-                            <Icon
-                                size={20}
-                                className="flex-shrink-0"
-                            />
-                            {!collapsed && (
-                                <span className="truncate">{link.label}</span>
-                            )}
-                        </NavLink>
-                    );
-                })}
-            </nav>
-
-            <div className="w-full border-t border-line p-3">
-                <button
-                    type="button"
-                    onClick={logout}
-                    aria-label="Sign out"
-                    className={cn(
-                        "flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium text-muted transition-colors hover:bg-rose-500/10 hover:text-rose-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 focus-visible:ring-offset-2 focus-visible:ring-offset-surface",
-                        collapsed && "md:justify-center md:px-0",
-                    )}
-                >
-                    <LogOut
-                        size={20}
-                        className="flex-shrink-0"
-                    />
-                    {!collapsed && <span>Sign out</span>}
-                </button>
-            </div>
-        </aside>
+      <NavLink
+        key={service.id}
+        to={service.route}
+        onClick={onNavigate}
+        aria-label={service.name}
+        title={service.name}
+        className={({ isActive }) =>
+          cn(
+            "grid size-10 place-items-center rounded-xl transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface md:mx-auto",
+            isActive
+              ? "bg-accent text-white shadow-lg shadow-accent/20"
+              : "text-muted hover:bg-surface-2 hover:text-ink",
+          )
+        }
+      >
+        <Icon size={18} />
+      </NavLink>
     );
+  };
+
+  const renderServiceItem = (service) => {
+    const Icon = service.icon;
+    const available = isServiceAvailable(service);
+    const reason = getDisabledReason(service);
+
+    if (!available) {
+      return (
+        <button
+          key={service.id}
+          type="button"
+          disabled
+          aria-disabled="true"
+          title={`${service.name} — ${reason}`}
+          className="flex w-full cursor-not-allowed items-start gap-2.5 rounded-xl px-3 py-2 text-left text-sm font-medium text-muted/70"
+        >
+          <Icon
+            size={18}
+            className="mt-0.5 flex-shrink-0 opacity-60"
+          />
+          <span className="min-w-0 flex-1">
+            <span className="block truncate">{service.name}</span>
+            <span className="mt-1 inline-flex rounded-full border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-amber-500">
+              {reason}
+            </span>
+          </span>
+        </button>
+      );
+    }
+
+    return (
+      <NavLink
+        key={service.id}
+        to={service.route}
+        onClick={onNavigate}
+        aria-label={service.name}
+        className={({ isActive }) =>
+          cn(
+            "group flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface",
+            isActive
+              ? "bg-accent text-white shadow-lg shadow-accent/20"
+              : "text-muted hover:bg-surface-2 hover:text-ink",
+          )
+        }
+      >
+        <Icon
+          size={18}
+          className="flex-shrink-0"
+        />
+        <span className="min-w-0 flex-1 truncate">{service.name}</span>
+        {service.badge && (
+          <span className="flex-shrink-0 rounded-full border border-accent/30 bg-accent/10 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-accent">
+            {service.badge}
+          </span>
+        )}
+      </NavLink>
+    );
+  };
+
+  return (
+    <aside
+      ref={ref}
+      className={cn(
+        "fixed left-0 z-[100] flex h-full w-[260px] flex-col border-r border-line bg-surface transition-[width,left] duration-300 ease-in-out",
+        collapsed ? "md:w-[76px] md:items-center" : "md:w-[260px]",
+        collapsed ? "max-md:-left-full" : "max-md:left-0",
+      )}
+    >
+      <div
+        className={cn(
+          "flex h-16 w-full flex-shrink-0 items-center gap-3 px-4",
+          collapsed && "md:justify-center md:px-0",
+        )}
+      >
+        <img
+          src={logoLight}
+          alt="DosaClick"
+          className="size-9 flex-shrink-0 rounded-xl dark:hidden"
+        />
+        <img
+          src={logoDark}
+          alt="DosaClick"
+          className="hidden size-9 flex-shrink-0 rounded-xl dark:block"
+        />
+        {!collapsed && (
+          <span className="truncate text-lg font-semibold tracking-tight text-ink">
+            DosaClick
+          </span>
+        )}
+      </div>
+
+      <div className="w-full px-4 pt-3">
+        {!collapsed && <p className="sidebar-group-title">Workspace</p>}
+      </div>
+
+      {!collapsed && (
+        <div className="w-full px-3 pt-2">
+          <div className="relative">
+            <Search
+              size={15}
+              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted"
+            />
+            <input
+              type="search"
+              aria-label="Search services"
+              placeholder="Search services..."
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              className="h-10 w-full rounded-xl border border-line bg-app pl-9 pr-9 text-sm text-ink placeholder:text-muted focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/40"
+            />
+            {query && (
+              <button
+                type="button"
+                aria-label="Clear search"
+                onClick={() => setQuery("")}
+                className="absolute right-2 top-1/2 grid size-6 -translate-y-1/2 place-items-center rounded-lg text-muted hover:bg-surface-2 hover:text-ink"
+              >
+                <X size={14} />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      <nav
+        aria-label="Workspace navigation"
+        className={cn(
+          "flex w-full flex-1 flex-col gap-1 overflow-y-auto overflow-x-hidden px-2 py-3 [scrollbar-width:_thin]",
+          collapsed && "md:items-center",
+        )}
+      >
+        <NavLink
+          to="/"
+          end
+          onClick={onNavigate}
+          aria-label="Dashboard"
+          title={collapsed ? "Dashboard" : undefined}
+          className={({ isActive }) =>
+            cn(
+              "group flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface",
+              isActive
+                ? "bg-accent text-white shadow-lg shadow-accent/20"
+                : "text-muted hover:bg-surface-2 hover:text-ink",
+              collapsed && "md:justify-center md:px-0",
+            )
+          }
+        >
+          <LayoutDashboard
+            size={20}
+            className="flex-shrink-0"
+          />
+          {!collapsed && <span className="truncate">Dashboard</span>}
+        </NavLink>
+
+        {collapsed
+          ? roleCategories.map((category) => {
+              const CategoryIcon = category.icon;
+              return (
+                <div
+                  key={category.id}
+                  className="flex w-full flex-col items-center gap-1 pt-2"
+                >
+                  <span
+                    title={category.label}
+                    aria-label={category.label}
+                    className="grid size-7 place-items-center rounded-lg text-muted/70"
+                  >
+                    <CategoryIcon size={15} />
+                  </span>
+                  <div className="flex w-full flex-col items-center gap-1">
+                    {category.services.map(renderCollapsedService)}
+                  </div>
+                </div>
+              );
+            })
+          : visibleCategories.map((category) => {
+              const CategoryIcon = category.icon;
+              const isOpen =
+                Boolean(normalizedQuery) ||
+                openCategories.includes(category.id);
+
+              return (
+                <div
+                  key={category.id}
+                  className="w-full"
+                >
+                  <button
+                    type="button"
+                    onClick={() => toggleCategory(category.id)}
+                    aria-expanded={isOpen}
+                    aria-controls={`sidebar-category-${category.id}`}
+                    aria-label={category.label}
+                    className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-[11px] font-semibold uppercase tracking-[0.16em] text-muted transition-colors hover:bg-surface-2/60 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
+                  >
+                    <CategoryIcon
+                      size={15}
+                      className="flex-shrink-0"
+                    />
+                    <span className="min-w-0 flex-1 truncate text-left">
+                      {category.label.toUpperCase()}
+                    </span>
+                    <ChevronDown
+                      size={14}
+                      className={cn(
+                        "flex-shrink-0 transition-transform",
+                        isOpen && "rotate-180",
+                      )}
+                    />
+                  </button>
+
+                  {isOpen && (
+                    <div
+                      id={`sidebar-category-${category.id}`}
+                      className="ml-3 mt-0.5 space-y-0.5 border-l border-line/70 pl-2"
+                    >
+                      {category.services.map(renderServiceItem)}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+
+        {!collapsed && normalizedQuery && visibleCategories.length === 0 && (
+          <p className="px-3 py-4 text-sm text-muted">No services found.</p>
+        )}
+      </nav>
+
+      <div className="w-full border-t border-line p-3">
+        <button
+          type="button"
+          onClick={logout}
+          aria-label="Sign out"
+          title={collapsed ? "Sign out" : undefined}
+          className={cn(
+            "flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium text-muted transition-colors hover:bg-rose-500/10 hover:text-rose-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 focus-visible:ring-offset-2 focus-visible:ring-offset-surface",
+            collapsed && "md:justify-center md:px-0",
+          )}
+        >
+          <LogOut
+            size={20}
+            className="flex-shrink-0"
+          />
+          {!collapsed && <span>Sign out</span>}
+        </button>
+      </div>
+    </aside>
+  );
 });
 
 Sidebar.displayName = "Sidebar";
 
 Sidebar.propTypes = {
-    collapsed: PropTypes.bool,
-    onNavigate: PropTypes.func,
+  collapsed: PropTypes.bool,
+  onNavigate: PropTypes.func,
 };

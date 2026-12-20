@@ -33,11 +33,18 @@ VITE_SOCKET_URL=https://your-api.example.com
 
 When `VITE_API_URL` is unset and mock mode is off, API calls fail with a clear configuration message. There is no built-in third-party fallback URL.
 
+### Service catalogue and NIMC flag
+
+The sidebar, dashboard quick actions, route table, and service search are all generated from `src/config/services.js`.
+
+- `VITE_ENABLE_NIMC_SERVICES=false` (default): NIMC Services appear disabled with a "Requires NIMC licence" badge, their routes redirect to a notice page, and no API requests are made for them.
+- Provider settings are placeholders in `client/.env.example`; the mock adapter is used when `VITE_USE_MOCK=true`, and no real provider keys or URLs are included in the code.
+
 ## Scripts
 
 ```bash
 npm run dev      # start Vite dev server
-npm test         # run Vitest (19 tests)
+npm test         # run Vitest (52 tests)
 npm run build    # production build
 npm run preview  # preview production build
 ```

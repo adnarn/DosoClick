@@ -60,6 +60,14 @@ export const ensureIndexes = async (db) => {
       { action: 1, createdAt: -1 },
       { name: "audit_action_created" },
     ),
+    db.collection("notifications").createIndex(
+      { userId: 1, createdAt: -1 },
+      { name: "notifications_user_created" },
+    ),
+    db.collection("notifications").createIndex(
+      { userId: 1, readAt: 1 },
+      { name: "notifications_user_read" },
+    ),
     db.collection("email_verification_tokens").createIndex(
       { tokenHash: 1 },
       { unique: true, name: "unique_email_verification_token_hash" },

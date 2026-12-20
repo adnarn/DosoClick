@@ -68,15 +68,30 @@ const INITIAL_DEMO_TRANSACTIONS = [
   },
 ];
 
+const INITIAL_DEMO_NOTIFICATIONS = [
+  {
+    id: "demo-notification-1",
+    type: "completed",
+    title: "Request completed",
+    body: "NIN Verification - nin: 12*******01",
+    requestId: "demo-request-100",
+    serviceId: "nin-verification",
+    readAt: null,
+    createdAt: "2026-01-05T09:00:00.000Z",
+  },
+];
+
 let mockWalletBalance = DEMO_WALLET.balance;
 let mockTransactions = [...INITIAL_DEMO_TRANSACTIONS];
 let mockHistory = [];
+let mockNotifications = INITIAL_DEMO_NOTIFICATIONS.map((item) => ({ ...item }));
 const mockIdempotency = new Map();
 
 export const resetMockState = () => {
   mockWalletBalance = DEMO_WALLET.balance;
   mockTransactions = [...INITIAL_DEMO_TRANSACTIONS];
   mockHistory = [];
+  mockNotifications = INITIAL_DEMO_NOTIFICATIONS.map((item) => ({ ...item }));
   mockIdempotency.clear();
 };
 
@@ -126,6 +141,56 @@ export async function mockRequest(endpoint, options = {}) {
 
   if (path === "/auth/me" && method === "GET") {
     return { success: true, user: { ...DEMO_USER } };
+  }
+
+  if (path === "/notifications" && method === "GET") {
+    const query = new URLSearchParams(String(endpoint).split("?")[1] || "");
+    const page = Math.max(1, Number.parseInt(query.get("page"), 10) || 1);
+    const limit = Math.min(
+      100,
+      Math.max(1, Number.parseInt(query.get("limit"), 10) || 10),
+    );
+    const sorted = [...mockNotifications].sort(
+      (left, right) =>
+        new Date(right.createdAt).getTime() -
+        new Date(left.createdAt).getTime(),
+    );
+    return {
+      success: true,
+      notifications: sorted.slice((page - 1) * limit, page * limit),
+      unreadCount: mockNotifications.filter((item) => !item.readAt).length,
+      pagination: {
+        page,
+        limit,
+        total: sorted.length,
+        totalPages: Math.ceil(sorted.length / limit),
+      },
+    };
+  }
+
+  if (path === "/notifications/read-all" && method === "POST") {
+    const readAt = new Date().toISOString();
+    const modifiedCount = mockNotifications.filter((item) => !item.readAt).length;
+    mockNotifications = mockNotifications.map((item) =>
+      item.readAt ? item : { ...item, readAt },
+    );
+    return { success: true, modifiedCount };
+  }
+
+  const notificationReadMatch = path.match(/^\/notifications\/([^/]+)\/read$/);
+  if (notificationReadMatch && method === "POST") {
+    const notification = mockNotifications.find(
+      (item) => item.id === notificationReadMatch[1],
+    );
+    if (!notification) {
+      throw new ApiError({
+        status: 404,
+        code: "NOTIFICATION_NOT_FOUND",
+        message: "Notification not found.",
+      });
+    }
+    if (!notification.readAt) notification.readAt = new Date().toISOString();
+    return { success: true, notification: { ...notification } };
   }
 
   if (path === "/auth/forgot-password") {

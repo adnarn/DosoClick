@@ -13,6 +13,7 @@ import {
   fundWalletDirect,
 } from "./helpers.js";
 import { createDownloadSignature } from "../src/utils/downloadSignature.js";
+import { refundFailedRequest } from "../src/services/serviceRequests.js";
 
 const uploadsDir = fileURLToPath(new URL("../uploads/", import.meta.url));
 
@@ -83,6 +84,17 @@ describe("staff manual fulfilment", () => {
       .send({});
     expect(claimed.status).toBe(200);
     expect(claimed.body.request.status).toBe("processing");
+    const claimedNotifications = await ctx.db
+      .collection("notifications")
+      .find({
+        userId: new ObjectId(customer.user.id),
+        requestId: new ObjectId(completedRequestId),
+        type: "claimed",
+      })
+      .toArray();
+    expect(claimedNotifications).toHaveLength(1);
+    expect(claimedNotifications[0].body).toContain("12*******01");
+    expect(claimedNotifications[0].body).not.toContain("12345678901");
 
     const filename = `${randomUUID()}.pdf`;
     const filePath = path.join(uploadsDir, filename);
@@ -105,6 +117,15 @@ describe("staff manual fulfilment", () => {
       expect(completed.body.request.fileReference).toBe(
         `/api/downloads/${filename}`,
       );
+      const completedNotifications = await ctx.db
+        .collection("notifications")
+        .find({
+          userId: new ObjectId(customer.user.id),
+          requestId: new ObjectId(completedRequestId),
+          type: "completed",
+        })
+        .toArray();
+      expect(completedNotifications).toHaveLength(1);
 
       const completedHistory = await ctx.request
         .get(historyUrl)
@@ -161,6 +182,16 @@ describe("staff manual fulfilment", () => {
       .send({ reason });
     expect(rejected.status).toBe(200);
     expect(rejected.body.request.status).toBe("rejected");
+    const rejectedNotifications = await ctx.db
+      .collection("notifications")
+      .find({
+        userId: new ObjectId(customer.user.id),
+        requestId: new ObjectId(rejectedRequestId),
+        type: "rejected",
+      })
+      .toArray();
+    expect(rejectedNotifications).toHaveLength(1);
+    expect(rejectedNotifications[0].body).not.toContain("10987654321");
 
     const failedHistory = await ctx.request
       .get(`${historyUrl}?status=failed`)
@@ -180,6 +211,33 @@ describe("staff manual fulfilment", () => {
       reason: "refund",
     });
     expect(refundCount).toBe(1);
+    const refundRequest = await ctx.db
+      .collection("service_requests")
+      .findOne({ _id: new ObjectId(rejectedRequestId) });
+    await refundFailedRequest({
+      db: ctx.db,
+      client: ctx.client,
+      logger: ctx.logger,
+      requestId: new ObjectId(rejectedRequestId),
+      userId: refundRequest.userId,
+      userRole: "user",
+      service: {
+        id: refundRequest.serviceId,
+        name: refundRequest.serviceName,
+      },
+      amount: refundRequest.amount,
+      currency: refundRequest.currency,
+    });
+    const refundNotifications = await ctx.db
+      .collection("notifications")
+      .find({
+        userId: new ObjectId(customer.user.id),
+        requestId: new ObjectId(rejectedRequestId),
+        type: "refunded",
+      })
+      .toArray();
+    expect(refundNotifications).toHaveLength(1);
+    expect(refundNotifications[0].body).not.toContain("10987654321");
     const wallet = await ctx.request.get("/api/wallet").set(customer.authHeader);
     expect(wallet.body.balance).toBe(10000);
   });

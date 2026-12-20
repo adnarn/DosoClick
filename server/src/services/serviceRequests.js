@@ -22,6 +22,7 @@ import {
 import { redactString } from "../utils/redact.js";
 import { logAudit } from "./audit.js";
 import { creditWallet, debitWallet } from "./ledger.js";
+import { createRequestNotification } from "./notifications.js";
 
 export const listServiceHistory = async (db, userId, { limit = 50 } = {}) => {
   const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 100);
@@ -253,6 +254,14 @@ export const refundFailedRequest = async ({
           },
           { session, returnDocument: "after" },
         );
+
+      await createRequestNotification({
+        db,
+        session,
+        request: refunded,
+        type: "refunded",
+        createdAt: now,
+      });
 
       await logAudit(
         db,

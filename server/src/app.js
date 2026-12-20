@@ -14,6 +14,7 @@ import { createWebhooksRouter } from "./routes/webhooks.js";
 import { createAdminRouter } from "./routes/admin.js";
 import { createStaffRouter } from "./routes/staff.js";
 import { createRequestsRouter } from "./routes/requests.js";
+import { createNotificationsRouter } from "./routes/notifications.js";
 import { createLogger } from "./utils/logger.js";
 import { notFound } from "./utils/errors.js";
 
@@ -90,6 +91,7 @@ export const createApp = ({
   app.use("/api/admin", createAdminRouter(deps));
   app.use("/api/staff", createStaffRouter(deps));
   app.use("/api/requests", createRequestsRouter(deps));
+  app.use("/api/notifications", createNotificationsRouter(deps));
 
   app.use((req, res, next) => {
     next(notFound("NOT_FOUND", "Route not found."));

@@ -8,6 +8,7 @@ import { validateBody } from "../middleware/validate.js";
 import { badRequest, conflict, forbidden, notFound } from "../utils/errors.js";
 import { logAudit } from "../services/audit.js";
 import { createEmailAdapter } from "../email/adapter.js";
+import { createRequestNotification } from "../services/notifications.js";
 import { toObjectId, toObjectIdString } from "../utils/ids.js";
 import {
   decryptServiceInputs,
@@ -424,6 +425,13 @@ export const createStaffRouter = (deps) => {
         );
       }
 
+      await createRequestNotification({
+        db,
+        request: updated,
+        type: "claimed",
+        createdAt: now,
+      });
+
       await logAudit(db, {
         actorId: req.user.id,
         actorRole: req.user.role,
@@ -499,6 +507,13 @@ export const createStaffRouter = (deps) => {
           "This request is not claimed by you or is not pending.",
         );
       }
+
+      await createRequestNotification({
+        db,
+        request: updated,
+        type: "completed",
+        createdAt: now,
+      });
 
       await logAudit(db, {
         actorId: req.user.id,
@@ -588,7 +603,11 @@ export const createStaffRouter = (deps) => {
       const updated = await db
         .collection("service_requests")
         .findOneAndUpdate(
-          { _id: requestId },
+          {
+            _id: requestId,
+            status: "refunded",
+            claimedBy: req.user.id,
+          },
           {
             $set: {
               status: "rejected",
@@ -599,6 +618,26 @@ export const createStaffRouter = (deps) => {
           },
           { returnDocument: "after" },
         );
+
+      if (!updated) {
+        const existing = await db
+          .collection("service_requests")
+          .findOne({ _id: requestId });
+        if (!existing) {
+          throw notFound("REQUEST_NOT_FOUND", "Service request not found.");
+        }
+        throw conflict(
+          "REQUEST_ALREADY_REJECTED",
+          "This request has already been rejected.",
+        );
+      }
+
+      await createRequestNotification({
+        db,
+        request: updated,
+        type: "rejected",
+        createdAt: now,
+      });
 
       await logAudit(db, {
         actorId: req.user.id,

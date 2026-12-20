@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
+import { ObjectId } from "mongodb";
 
 import { defaultCatalogue } from "../src/config/catalogue.js";
 import {
@@ -43,7 +44,144 @@ const dumpDatabase = async (db) => {
   return JSON.stringify(dump);
 };
 
+const makeServiceRequestDoc = ({
+  userId,
+  reference,
+  status = "completed",
+  createdAt = new Date(),
+  ...overrides
+}) => ({
+  _id: new ObjectId(),
+  userId,
+  idempotencyKey: `endpoint-test-${new ObjectId().toHexString()}`,
+  serviceId: "nin-verification",
+  serviceName: "NIN Verification",
+  status,
+  providerReference: reference,
+  maskedInputs: {
+    nin: {
+      encrypted: true,
+      masked: "12*******01",
+      iv: "dGVzdGl2",
+      data: "ZW5jcnlwdGVk",
+      authTag: "dGVzdHRhZw==",
+    },
+  },
+  amount: 1000,
+  result: status === "completed" ? { message: "Request completed." } : undefined,
+  createdAt,
+  updatedAt: createdAt,
+  ...overrides,
+});
+
 describe("services endpoint", () => {
+  it("returns only the authenticated user's requests with masked inputs", async () => {
+    const user = await createAndLogin(ctx, ctx.request);
+    const anotherUser = await createAndLogin(ctx, ctx.request);
+    const rawInput = "raw-input-sentinel-from-test";
+    const createdAt = new Date("2026-01-03T10:00:00.000Z");
+    const updatedAt = new Date("2026-01-03T10:05:00.000Z");
+
+    await ctx.db.collection("service_requests").insertMany([
+      makeServiceRequestDoc({
+        userId: user.user._id,
+        reference: "SHARED-REFERENCE",
+        createdAt,
+        updatedAt,
+        inputs: { nin: rawInput },
+        sensitiveHashes: { nin: "a".repeat(64) },
+        refundReference: "REFUND-USER",
+      }),
+      makeServiceRequestDoc({
+        userId: anotherUser.user._id,
+        reference: "SHARED-REFERENCE",
+        inputs: { nin: "another-user-input-sentinel" },
+      }),
+      makeServiceRequestDoc({
+        userId: user.user._id,
+        serviceId: "bvn-verification",
+        serviceName: "BVN Verification",
+        reference: "ANOTHER-SERVICE",
+      }),
+    ]);
+
+    const response = await ctx.request
+      .get("/api/services/nin-verification/requests")
+      .set(user.authHeader);
+
+    expect(response.status).toBe(200);
+    expect(response.body.pagination).toMatchObject({
+      page: 1,
+      limit: 20,
+      total: 1,
+      totalPages: 1,
+    });
+    expect(response.body.requests).toEqual([
+      {
+        reference: "SHARED-REFERENCE",
+        serviceName: "NIN Verification",
+        status: "completed",
+        maskedInputs: { nin: "12*******01" },
+        message: "Request completed.",
+        refundReference: "REFUND-USER",
+        price: 1000,
+        createdAt: createdAt.toISOString(),
+        updatedAt: updatedAt.toISOString(),
+        hasResult: true,
+      },
+    ]);
+    expect(JSON.stringify(response.body)).not.toContain(rawInput);
+    expect(JSON.stringify(response.body)).not.toContain(
+      "another-user-input-sentinel",
+    );
+  });
+
+  it("filters by status and reference search, and paginates results", async () => {
+    const user = await createAndLogin(ctx, ctx.request);
+    const anotherUser = await createAndLogin(ctx, ctx.request);
+    const baseTime = new Date("2026-02-01T10:00:00.000Z");
+
+    await ctx.db.collection("service_requests").insertMany([
+      makeServiceRequestDoc({
+        userId: user.user._id,
+        reference: "PAGE-REF-ALPHA",
+        createdAt: new Date(baseTime.getTime() + 3000),
+      }),
+      makeServiceRequestDoc({
+        userId: user.user._id,
+        reference: "PAGE-REF-BETA",
+        createdAt: new Date(baseTime.getTime() + 2000),
+      }),
+      makeServiceRequestDoc({
+        userId: user.user._id,
+        reference: "PAGE-REF-GAMMA",
+        status: "pending",
+        createdAt: new Date(baseTime.getTime() + 1000),
+      }),
+      makeServiceRequestDoc({
+        userId: anotherUser.user._id,
+        reference: "PAGE-REF-OTHER",
+        createdAt: new Date(baseTime.getTime() + 4000),
+      }),
+    ]);
+
+    const response = await ctx.request
+      .get(
+        "/api/services/nin-verification/requests?status=completed&search=page-ref&page=2&limit=1",
+      )
+      .set(user.authHeader);
+
+    expect(response.status).toBe(200);
+    expect(response.body.pagination).toEqual({
+      page: 2,
+      limit: 1,
+      total: 2,
+      totalPages: 2,
+    });
+    expect(response.body.requests).toHaveLength(1);
+    expect(response.body.requests[0].reference).toBe("PAGE-REF-BETA");
+  });
+
   it("debits server-side price, encrypts NIN with a salted hash, and audits the request", async () => {
     ctx.logs.length = 0;
     const user = await createAndLogin(ctx, ctx.request);

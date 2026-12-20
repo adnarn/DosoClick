@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { z } from "zod";
 
 import { asyncHandler } from "../middleware/asyncHandler.js";
 import { createAuthenticate } from "../middleware/auth.js";
@@ -8,10 +9,45 @@ import {
   executeServiceRequest,
   listServiceHistory,
 } from "../services/serviceRequests.js";
+import { displayServiceInputs } from "../utils/encryption.js";
 import { badRequest, forbidden, notFound, unprocessable } from "../utils/errors.js";
 import { toObjectId } from "../utils/ids.js";
 
 const IDEMPOTENCY_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
+const serviceRequestsQuerySchema = z
+  .object({
+    page: z.coerce.number().int().min(1).max(1_000_000).default(1),
+    limit: z.coerce.number().int().min(1).max(100).default(20),
+    status: z
+      .enum(["pending", "processing", "completed", "rejected", "refunded"])
+      .optional(),
+    search: z.string().trim().max(120).optional(),
+  })
+  .strict();
+
+const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const requestMessage = (doc) =>
+  [
+    doc.failureReason,
+    doc.rejectionReason,
+    doc.error?.message,
+    doc.note,
+    doc.result?.message,
+  ].find((message) => typeof message === "string" && message.trim()) || null;
+
+const serializeUserServiceRequest = (doc) => ({
+  reference: doc.providerReference || null,
+  serviceName: doc.serviceName,
+  status: doc.status,
+  maskedInputs: displayServiceInputs(doc.maskedInputs || {}),
+  message: requestMessage(doc),
+  refundReference: doc.refundReference || null,
+  price: doc.amount,
+  createdAt: doc.createdAt,
+  updatedAt: doc.updatedAt,
+  hasResult: Boolean(doc.result || doc.fileReference),
+});
 
 const isNimc = (service, catalogue) =>
   typeof catalogue?.isNimcService === "function"
@@ -66,6 +102,73 @@ export const createServicesRouter = (deps) => {
         limit: req.query.limit,
       });
       res.status(200).json({ success: true, entries });
+    }),
+  );
+
+  router.get(
+    "/:serviceId/requests",
+    asyncHandler(async (req, res) => {
+      const parsed = serviceRequestsQuerySchema.safeParse(req.query);
+      if (!parsed.success) {
+        throw badRequest("VALIDATION_ERROR", "Invalid query parameters.");
+      }
+
+      const userId = toObjectId(req.user.id);
+      if (!userId) {
+        throw badRequest("INVALID_USER", "Invalid authenticated user.");
+      }
+
+      const { page, limit, status, search } = parsed.data;
+      const filter = {
+        userId,
+        serviceId: req.params.serviceId,
+      };
+      if (status) filter.status = status;
+      if (search) {
+        const referencePattern = new RegExp(escapeRegex(search), "i");
+        filter.$or = [
+          { providerReference: referencePattern },
+          { refundReference: referencePattern },
+        ];
+      }
+
+      const [total, docs] = await Promise.all([
+        db.collection("service_requests").countDocuments(filter),
+        db
+          .collection("service_requests")
+          .find(filter)
+          .project({
+            providerReference: 1,
+            serviceName: 1,
+            status: 1,
+            maskedInputs: 1,
+            failureReason: 1,
+            rejectionReason: 1,
+            "error.message": 1,
+            note: 1,
+            result: 1,
+            fileReference: 1,
+            refundReference: 1,
+            amount: 1,
+            createdAt: 1,
+            updatedAt: 1,
+          })
+          .sort({ createdAt: -1, _id: -1 })
+          .skip((page - 1) * limit)
+          .limit(limit)
+          .toArray(),
+      ]);
+
+      res.status(200).json({
+        success: true,
+        requests: docs.map(serializeUserServiceRequest),
+        pagination: {
+          page,
+          limit,
+          total,
+          totalPages: Math.ceil(total / limit),
+        },
+      });
     }),
   );
 

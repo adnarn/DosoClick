@@ -19,7 +19,14 @@ const serviceRequestsQuerySchema = z
     page: z.coerce.number().int().min(1).max(1_000_000).default(1),
     limit: z.coerce.number().int().min(1).max(100).default(20),
     status: z
-      .enum(["pending", "processing", "completed", "rejected", "refunded"])
+      .enum([
+        "pending",
+        "processing",
+        "completed",
+        "rejected",
+        "refunded",
+        "failed",
+      ])
       .optional(),
     search: z.string().trim().max(120).optional(),
   })
@@ -123,7 +130,11 @@ export const createServicesRouter = (deps) => {
         userId,
         serviceId: req.params.serviceId,
       };
-      if (status) filter.status = status;
+      if (status === "failed") {
+        filter.status = { $in: ["rejected", "refunded"] };
+      } else if (status) {
+        filter.status = status;
+      }
       if (search) {
         const referencePattern = new RegExp(escapeRegex(search), "i");
         filter.$or = [

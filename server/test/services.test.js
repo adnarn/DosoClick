@@ -159,6 +159,18 @@ describe("services endpoint", () => {
         createdAt: new Date(baseTime.getTime() + 1000),
       }),
       makeServiceRequestDoc({
+        userId: user.user._id,
+        reference: "PAGE-REF-DELTA",
+        status: "rejected",
+        createdAt: new Date(baseTime.getTime() + 500),
+      }),
+      makeServiceRequestDoc({
+        userId: user.user._id,
+        reference: "PAGE-REF-EPSILON",
+        status: "refunded",
+        createdAt: new Date(baseTime.getTime() + 250),
+      }),
+      makeServiceRequestDoc({
         userId: anotherUser.user._id,
         reference: "PAGE-REF-OTHER",
         createdAt: new Date(baseTime.getTime() + 4000),
@@ -180,6 +192,17 @@ describe("services endpoint", () => {
     });
     expect(response.body.requests).toHaveLength(1);
     expect(response.body.requests[0].reference).toBe("PAGE-REF-BETA");
+
+    const failed = await ctx.request
+      .get(
+        "/api/services/nin-verification/requests?status=failed&search=page-ref",
+      )
+      .set(user.authHeader);
+    expect(failed.status).toBe(200);
+    expect(failed.body.pagination.total).toBe(2);
+    expect(failed.body.requests.map((request) => request.status).sort()).toEqual(
+      ["refunded", "rejected"].sort(),
+    );
   });
 
   it("debits server-side price, encrypts NIN with a salted hash, and audits the request", async () => {

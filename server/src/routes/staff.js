@@ -122,11 +122,55 @@ const reassignSchema = z
 
 const listQueueSchema = z
   .object({
+    service: z.string().trim().min(1).max(100).optional(),
+    status: z.enum(["pending", "processing", "completed", "rejected"]).optional(),
+    minAgeHours: z.coerce.number().int().min(0).max(8760).optional(),
+    search: z.string().trim().max(120).optional(),
+    page: z.coerce.number().int().min(1).max(1_000_000).default(1),
     limit: z.coerce.number().int().min(1).max(100).default(50),
-    status: z.enum(["pending", "completed", "rejected"]).optional(),
-    mine: z.enum(["true", "false"]).optional(),
   })
   .strict();
+
+const QUEUE_STATUSES = ["pending", "processing", "completed", "rejected"];
+const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const buildQueueFilter = ({
+  role,
+  userId,
+  service,
+  status,
+  minAgeHours,
+  search,
+  now = Date.now(),
+}) => {
+  const clauses = [];
+
+  if (status) {
+    clauses.push({ status });
+    if (role === "staff" && status !== "pending") {
+      clauses.push({ claimedBy: userId });
+    }
+  } else if (role === "staff") {
+    clauses.push({ $or: [{ status: "pending" }, { claimedBy: userId }] });
+  }
+
+  if (service) clauses.push({ serviceId: service });
+  if (minAgeHours !== undefined) {
+    clauses.push({
+      createdAt: {
+        $lte: new Date(now - minAgeHours * 60 * 60 * 1000),
+      },
+    });
+  }
+  if (search) {
+    clauses.push({
+      providerReference: new RegExp(escapeRegex(search), "i"),
+    });
+  }
+
+  if (clauses.length === 0) return {};
+  return clauses.length === 1 ? clauses[0] : { $and: clauses };
+};
 
 const serializeServiceRequest = (doc) => ({
   id: toObjectIdString(doc._id),
@@ -171,53 +215,116 @@ export const createStaffRouter = (deps) => {
   // ---- List queue (staff see pending claims; admin sees all) ----
 
   router.get(
+    "/queue/stats",
+    requireRole("staff", "admin"),
+    asyncHandler(async (req, res) => {
+      const now = Date.now();
+      const [pending, processing, completed, rejected, pendingTooLong] =
+        await Promise.all([
+          ...QUEUE_STATUSES.map((status) =>
+            db.collection("service_requests").countDocuments(
+              buildQueueFilter({
+                role: req.user.role,
+                userId: req.user.id,
+                status,
+                now,
+              }),
+            ),
+          ),
+          db.collection("service_requests").countDocuments(
+            buildQueueFilter({
+              role: req.user.role,
+              userId: req.user.id,
+              status: "pending",
+              minAgeHours: config.pendingAlertHours ?? 24,
+              now,
+            }),
+          ),
+        ]);
+
+      res.status(200).json({
+        success: true,
+        stats: { pending, processing, completed, rejected, pendingTooLong },
+      });
+    }),
+  );
+
+  router.get(
     "/queue",
     requireRole("staff", "admin"),
     asyncHandler(async (req, res) => {
       const parsed = listQueueSchema.safeParse({
+        service: req.query.service,
         limit: req.query.limit,
         status: req.query.status,
-        mine: req.query.mine,
+        minAgeHours: req.query.minAgeHours,
+        search: req.query.search,
+        page: req.query.page,
       });
       if (!parsed.success) {
         throw badRequest("VALIDATION_ERROR", "Invalid query parameters.");
       }
 
-      const { limit, status, mine } = parsed.data;
-      const isStaffOrAdmin = ["staff", "admin"].includes(req.user.role);
-
-      const filter = {};
-      if (status) filter.status = status;
-      else filter.status = "pending";
-
-      if (mine === "true") {
-        filter.claimedBy = req.user.id;
-      } else if (mine === "false" && isStaffOrAdmin) {
-        // Admin viewing claims by other staff (not their own, not unclaimed)
-        filter.$or = [
-          { claimedBy: { $ne: req.user.id, $ne: null } },
-        ];
-      }
-      // Default (mine omitted): show all pending requests in the queue
-
-      const docs = await db
-        .collection("service_requests")
-        .find(filter)
-        .sort({ createdAt: -1 })
-        .limit(limit)
-        .toArray();
+      const { service, status, minAgeHours, search, page, limit } = parsed.data;
+      const filter = buildQueueFilter({
+        role: req.user.role,
+        userId: req.user.id,
+        service,
+        status,
+        minAgeHours,
+        search,
+      });
+      const now = Date.now();
+      const pendingTooLongCutoff = new Date(
+        now - (config.pendingAlertHours ?? 24) * 60 * 60 * 1000,
+      );
+      const [total, docs] = await Promise.all([
+        db.collection("service_requests").countDocuments(filter),
+        db
+          .collection("service_requests")
+          .find(filter)
+          .project({
+            _id: 1,
+            serviceId: 1,
+            serviceName: 1,
+            category: 1,
+            amount: 1,
+            currency: 1,
+            status: 1,
+            providerReference: 1,
+            maskedInputs: 1,
+            claimedBy: 1,
+            claimedAt: 1,
+            completedAt: 1,
+            rejectedAt: 1,
+            rejectionReason: 1,
+            result: 1,
+            fileReference: 1,
+            createdAt: 1,
+            updatedAt: 1,
+          })
+          .sort({ createdAt: -1, _id: -1 })
+          .skip((page - 1) * limit)
+          .limit(limit)
+          .toArray(),
+      ]);
 
       res.status(200).json({
         success: true,
-        requests: docs.map((doc) => {
-          const serialized = serializeServiceRequest(doc);
-          // Staff only see masked inputs
-          if (req.user.role === "staff" && !req.user.adminOverride) {
-            serialized.inputs = undefined;
-          }
-          return serialized;
-        }),
+        requests: docs.map((doc) => ({
+          ...serializeServiceRequest(doc),
+          pendingTooLong:
+            doc.status === "pending" &&
+            Boolean(doc.createdAt) &&
+            new Date(doc.createdAt) <= pendingTooLongCutoff,
+        })),
         count: docs.length,
+        pagination: {
+          page,
+          limit,
+          total,
+          totalPages: Math.ceil(total / limit),
+        },
       });
     }),
   );

@@ -1,33 +1,54 @@
 import { useState, useEffect, useCallback } from "react";
-import { useNavigate, Link } from "react-router-dom";
+import { ChevronLeft, ChevronRight, RefreshCw, Search, User } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 import { useApi } from "@/contexts/ApiContext";
 import { toast } from "react-toastify";
-import { User, Clock, CheckCircle, XCircle, RefreshCw, Search } from "lucide-react";
 import { cn } from "@/utils/cn";
 
 const STATUS_LABELS = {
   pending: "Pending",
+  processing: "Processing",
   completed: "Completed",
   rejected: "Rejected",
 };
 
 const STATUS_CLASSES = {
   pending: "bg-amber-500/10 text-amber-500",
+  processing: "bg-sky-500/10 text-sky-500",
   completed: "bg-emerald-500/10 text-emerald-500",
   rejected: "bg-rose-500/10 text-rose-500",
 };
 
+const PAGE_SIZE = 10;
+const EMPTY_STATS = {
+  pending: 0,
+  processing: 0,
+  completed: 0,
+  rejected: 0,
+  pendingTooLong: 0,
+};
+
 export default function StaffQueuePage() {
-  const { currentUser, logout } = useAuth();
+  const { currentUser } = useAuth();
   const { get, post, mockMode, apiConfigured } = useApi();
-  const navigate = useNavigate();
 
   const [requests, setRequests] = useState([]);
+  const [stats, setStats] = useState(EMPTY_STATS);
+  const [pagination, setPagination] = useState({
+    page: 1,
+    limit: PAGE_SIZE,
+    total: 0,
+    totalPages: 0,
+  });
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState(null);
-  const [tab, setTab] = useState("pending"); // pending | mine | completed
+  const [service, setService] = useState("");
+  const [status, setStatus] = useState("");
+  const [minAgeHours, setMinAgeHours] = useState("");
+  const [searchText, setSearchText] = useState("");
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
 
   const isStaff = currentUser?.role === "staff" || currentUser?.role === "admin";
 
@@ -45,16 +66,30 @@ export default function StaffQueuePage() {
       setError(null);
 
       try {
-        let url = "/staff/queue";
-        const params = new URLSearchParams();
-        if (tab === "mine") params.set("mine", "true");
-        if (tab === "completed") params.set("status", "completed");
-        const qs = params.toString();
-        if (qs) url += `?${qs}`;
+        const params = new URLSearchParams({
+          page: String(page),
+          limit: String(PAGE_SIZE),
+        });
+        if (service) params.set("service", service);
+        if (status) params.set("status", status);
+        if (minAgeHours !== "") params.set("minAgeHours", minAgeHours);
+        if (search) params.set("search", search);
 
-        const data = await get(url);
+        const [data, statsData] = await Promise.all([
+          get(`/staff/queue?${params.toString()}`),
+          get("/staff/queue/stats"),
+        ]);
         const items = Array.isArray(data) ? data : data?.requests || [];
         setRequests(items);
+        setStats(statsData?.stats || EMPTY_STATS);
+        setPagination(
+          data?.pagination || {
+            page,
+            limit: PAGE_SIZE,
+            total: items.length,
+            totalPages: items.length ? 1 : 0,
+          },
+        );
       } catch (loadError) {
         setError(loadError?.message || "Failed to load queue.");
       } finally {
@@ -62,7 +97,7 @@ export default function StaffQueuePage() {
         setRefreshing(false);
       }
     },
-    [apiConfigured, get, mockMode, tab],
+    [apiConfigured, get, minAgeHours, mockMode, page, search, service, status],
   );
 
   useEffect(() => {
@@ -107,6 +142,17 @@ export default function StaffQueuePage() {
     }
   };
 
+  const handleSearch = (event) => {
+    event.preventDefault();
+    setPage(1);
+    setSearch(searchText.trim());
+  };
+
+  const updateFilter = (setter) => (event) => {
+    setter(event.target.value);
+    setPage(1);
+  };
+
   return (
     <div className="flex flex-col gap-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
@@ -148,43 +194,86 @@ export default function StaffQueuePage() {
         </div>
       )}
 
-      <div className="flex gap-2">
-        <button
-          type="button"
-          onClick={() => setTab("pending")}
-          className={cn(
-            "flex-1 h-10 rounded-xl border px-3 text-sm font-medium transition-colors",
-            tab === "pending"
-              ? "border-accent bg-accent/10 text-accent"
-              : "border-line text-muted hover:bg-surface-2",
-          )}
-        >
-          Pending
-        </button>
-        <button
-          type="button"
-          onClick={() => setTab("mine")}
-          className={cn(
-            "flex-1 h-10 rounded-xl border px-3 text-sm font-medium transition-colors",
-            tab === "mine"
-              ? "border-accent bg-accent/10 text-accent"
-              : "border-line text-muted hover:bg-surface-2",
-          )}
-        >
-          Mine
-        </button>
-        <button
-          type="button"
-          onClick={() => setTab("completed")}
-          className={cn(
-            "flex-1 h-10 rounded-xl border px-3 text-sm font-medium transition-colors",
-            tab === "completed"
-              ? "border-accent bg-accent/10 text-accent"
-              : "border-line text-muted hover:bg-surface-2",
-          )}
-        >
-          Completed
-        </button>
+      <div
+        aria-label="Queue status counters"
+        className="grid grid-cols-2 gap-3 sm:grid-cols-5"
+      >
+        {["pending", "processing", "completed", "rejected"].map((key) => (
+          <div key={key} className="rounded-xl border border-line bg-surface p-3">
+            <div className="text-xs text-muted">{STATUS_LABELS[key]}</div>
+            <div className="mt-1 text-xl font-semibold text-ink">
+              {stats[key]}
+            </div>
+          </div>
+        ))}
+        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3">
+          <div className="text-xs text-rose-400">Pending too long</div>
+          <div className="mt-1 text-xl font-semibold text-rose-400">
+            {stats.pendingTooLong}
+          </div>
+        </div>
+      </div>
+
+      <div
+        aria-label="Queue filters"
+        className="grid gap-3 rounded-xl border border-line bg-surface p-4 sm:grid-cols-2 lg:grid-cols-4"
+      >
+        <label className="flex flex-col gap-1 text-xs font-medium text-muted">
+          Service
+          <input
+            aria-label="Filter by service"
+            value={service}
+            onChange={updateFilter(setService)}
+            placeholder="All services"
+            className="h-10 rounded-lg border border-line bg-app px-3 text-sm text-ink"
+          />
+        </label>
+        <label className="flex flex-col gap-1 text-xs font-medium text-muted">
+          Status
+          <select
+            aria-label="Filter by status"
+            value={status}
+            onChange={updateFilter(setStatus)}
+            className="h-10 rounded-lg border border-line bg-app px-3 text-sm text-ink"
+          >
+            <option value="">All statuses</option>
+            {Object.entries(STATUS_LABELS).map(([value, label]) => (
+              <option key={value} value={value}>{label}</option>
+            ))}
+          </select>
+        </label>
+        <label className="flex flex-col gap-1 text-xs font-medium text-muted">
+          Minimum age (hours)
+          <input
+            aria-label="Filter by minimum age in hours"
+            type="number"
+            min="0"
+            value={minAgeHours}
+            onChange={updateFilter(setMinAgeHours)}
+            className="h-10 rounded-lg border border-line bg-app px-3 text-sm text-ink"
+          />
+        </label>
+        <form onSubmit={handleSearch} className="flex flex-col gap-1">
+          <label htmlFor="queue-reference-search" className="text-xs font-medium text-muted">
+            Search by reference
+          </label>
+          <div className="flex gap-2">
+            <input
+              id="queue-reference-search"
+              type="search"
+              value={searchText}
+              onChange={(event) => setSearchText(event.target.value)}
+              className="h-10 min-w-0 flex-1 rounded-lg border border-line bg-app px-3 text-sm text-ink"
+            />
+            <button
+              type="submit"
+              aria-label="Search queue"
+              className="inline-flex h-10 items-center justify-center rounded-lg border border-line px-3 text-muted hover:bg-surface-2"
+            >
+              <Search className="size-4" />
+            </button>
+          </div>
+        </form>
       </div>
 
       <div className="rounded-xl border border-line bg-surface overflow-hidden">
@@ -215,6 +304,11 @@ export default function StaffQueuePage() {
                   <td className="px-4 py-3">
                     <div className="font-medium text-ink">{req.serviceName}</div>
                     <div className="text-xs text-muted">{req.serviceId}</div>
+                    {req.pendingTooLong && (
+                      <span className="mt-1 inline-flex rounded-full bg-rose-500/10 px-2 py-0.5 text-[10px] font-semibold text-rose-400">
+                        Pending too long
+                      </span>
+                    )}
                   </td>
                   <td className="px-4 py-3">
                     <span className="font-mono text-xs text-muted">
@@ -264,7 +358,7 @@ export default function StaffQueuePage() {
                       >
                         Claim
                       </button>
-                    ) : req.status === "pending" && req.claimedBy === currentUser?.id ? (
+                    ) : req.status === "processing" && req.claimedBy === currentUser?.id ? (
                       <div className="flex gap-1">
                         <button
                           type="button"
@@ -294,9 +388,41 @@ export default function StaffQueuePage() {
         </table>
       </div>
 
+      <div className="flex items-center justify-between gap-3 text-xs text-muted">
+        <span>
+          {pagination.total === 0
+            ? "No requests"
+            : `Page ${page} of ${pagination.totalPages} · ${pagination.total} requests`}
+        </span>
+        <div className="flex gap-2">
+          <button
+            type="button"
+            aria-label="Previous page"
+            onClick={() => setPage((current) => Math.max(1, current - 1))}
+            disabled={page <= 1 || loading}
+            className="inline-flex h-9 items-center gap-1 rounded-lg border border-line px-3 disabled:opacity-50"
+          >
+            <ChevronLeft className="size-4" />
+            Previous
+          </button>
+          <button
+            type="button"
+            aria-label="Next page"
+            onClick={() =>
+              setPage((current) => Math.min(pagination.totalPages, current + 1))
+            }
+            disabled={page >= pagination.totalPages || loading}
+            className="inline-flex h-9 items-center gap-1 rounded-lg border border-line px-3 disabled:opacity-50"
+          >
+            Next
+            <ChevronRight className="size-4" />
+          </button>
+        </div>
+      </div>
+
       <div className="mt-4 text-xs text-muted">
-        Staff members can only see masked inputs. Claims are atomic — once a
-        request is claimed, no other staff member can take it.
+        Staff members can view pending requests and their own assigned requests.
+        Inputs are masked and claims are atomic.
       </div>
     </div>
   );

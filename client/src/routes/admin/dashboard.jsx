@@ -18,6 +18,13 @@ export default function AdminDashboardPage() {
   const [users, setUsers] = useState([]);
   const [services, setServices] = useState([]);
   const [auditLogs, setAuditLogs] = useState([]);
+  const [queueStats, setQueueStats] = useState({
+    pending: 0,
+    processing: 0,
+    completed: 0,
+    rejected: 0,
+    pendingTooLong: 0,
+  });
 
   const loadAdminData = useCallback(async () => {
     if (!mockMode && !apiConfigured) {
@@ -27,15 +34,23 @@ export default function AdminDashboardPage() {
     setLoading(true);
     setError(null);
     try {
-      const [usersRes, servicesRes, auditRes] = await Promise.all([
+      const [usersRes, servicesRes, auditRes, queueStatsRes] = await Promise.all([
         get("/admin/users?limit=50"),
         get("/services"),
         get("/audit-logs?limit=50"),
+        get("/staff/queue/stats"),
       ]);
 
       setUsers(Array.isArray(usersRes) ? usersRes : usersRes?.users || []);
       setServices(Array.isArray(servicesRes) ? servicesRes : servicesRes?.services || []);
       setAuditLogs(Array.isArray(auditRes) ? auditRes : auditRes?.logs || []);
+      setQueueStats(queueStatsRes?.stats || {
+        pending: 0,
+        processing: 0,
+        completed: 0,
+        rejected: 0,
+        pendingTooLong: 0,
+      });
     } catch (err) {
       setError(err?.message || "Failed to load admin data.");
       toast.error(err?.message || "Failed to load admin data.");
@@ -136,6 +151,29 @@ export default function AdminDashboardPage() {
           {error}
         </div>
       )}
+
+      <div
+        aria-label="Queue status counters"
+        className="grid grid-cols-2 gap-3 sm:grid-cols-5"
+      >
+        {[
+          ["Pending", queueStats.pending],
+          ["Processing", queueStats.processing],
+          ["Completed", queueStats.completed],
+          ["Rejected", queueStats.rejected],
+        ].map(([label, count]) => (
+          <div key={label} className="rounded-xl border border-line bg-surface p-3">
+            <div className="text-xs text-muted">{label}</div>
+            <div className="mt-1 text-xl font-semibold text-ink">{count}</div>
+          </div>
+        ))}
+        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3">
+          <div className="text-xs text-rose-400">Pending too long</div>
+          <div className="mt-1 text-xl font-semibold text-rose-400">
+            {queueStats.pendingTooLong}
+          </div>
+        </div>
+      </div>
 
       <div className="flex gap-1 overflow-x-auto pb-2">
         {Object.entries(sectionLabels).map(([key, label]) => (

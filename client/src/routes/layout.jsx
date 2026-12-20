@@ -5,7 +5,6 @@ import { useMediaQuery } from "@uidotdev/usehooks";
 import { useClickOutside } from "@/hooks/use-click-outside";
 import { Sidebar } from "@/layouts/sidebar";
 import { Header } from "@/layouts/header";
-import { BottomNav } from "@/layouts/BottomNav";
 import Footer from "@/components/Footer";
 import { cn } from "@/utils/cn";
 
@@ -24,31 +23,47 @@ const Layout = () => {
     }
   });
 
+  const handleNavigate = () => {
+    if (!isDesktopDevice) {
+      setCollapsed(true);
+    }
+  };
+
   return (
-    <div className="min-h-screen bg-slate-100 transition-colors dark:bg-slate-950">
+    <div className="min-h-screen bg-app text-ink">
       <div
+        aria-hidden="true"
         className={cn(
-          "pointer-events-none fixed inset-0 -z-10 bg-black opacity-0 transition-opacity",
-          !collapsed && "max-md:pointer-events-auto max-md:z-50 max-md:opacity-30",
+          "fixed inset-0 z-40 bg-black/60 backdrop-blur-sm transition-opacity duration-300 md:hidden",
+          !collapsed
+            ? "pointer-events-auto opacity-100"
+            : "pointer-events-none opacity-0",
         )}
       />
 
-      <Sidebar ref={sidebarRef} collapsed={collapsed} />
+      <Sidebar
+        ref={sidebarRef}
+        collapsed={collapsed}
+        onNavigate={handleNavigate}
+      />
 
       <div
         className={cn(
-          "transition-[margin] duration-300",
-          collapsed ? "md:ml-[70px]" : "md:ml-[240px]",
+          "flex min-h-screen flex-col transition-[margin] duration-300",
+          collapsed ? "md:ml-[76px]" : "md:ml-[260px]",
         )}
       >
-        <Header collapsed={collapsed} setCollapsed={setCollapsed} />
-        <div className="h-[calc(100vh-60px)] overflow-y-auto overflow-x-hidden p-6 max-md:pb-28">
-          <Outlet />
-        </div>
+        <Header
+          collapsed={collapsed}
+          setCollapsed={setCollapsed}
+        />
+        <main className="flex-1 p-4 sm:p-6 lg:p-8">
+          <div className="mx-auto w-full max-w-7xl">
+            <Outlet />
+          </div>
+        </main>
         <Footer />
       </div>
-
-      <BottomNav />
     </div>
   );
 };

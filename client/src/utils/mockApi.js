@@ -123,6 +123,36 @@ const demoNotifications = [
   },
 ];
 
+export const DEMO_WALLET = Object.freeze({
+  balance: 48250,
+  currency: "NGN",
+  updatedAt: "2026-01-05T09:00:00.000Z",
+});
+
+const demoWalletTransactions = [
+  {
+    _id: "demo-tx-101",
+    title: "Data bundle — Demo 2GB",
+    amount: 1500,
+    status: "completed",
+    createdAt: "2026-01-05T08:30:00.000Z",
+  },
+  {
+    _id: "demo-tx-102",
+    title: "Airtime top-up — Sample",
+    amount: 500,
+    status: "pending",
+    createdAt: "2026-01-04T16:10:00.000Z",
+  },
+  {
+    _id: "demo-tx-103",
+    title: "Wallet funding — Fake deposit",
+    amount: 10000,
+    status: "completed",
+    createdAt: "2026-01-03T11:00:00.000Z",
+  },
+];
+
 const withQuery = (endpoint) => String(endpoint).split("?")[0];
 
 export async function mockRequest(endpoint, options = {}) {
@@ -184,6 +214,12 @@ export async function mockRequest(endpoint, options = {}) {
   }
   if (path === "/superadmin/transactions") {
     return demoTransactions.map((item) => ({ ...item }));
+  }
+  if (path === "/wallet") {
+    return { ...DEMO_WALLET };
+  }
+  if (path === "/wallet/transactions") {
+    return demoWalletTransactions.map((item) => ({ ...item }));
   }
   if (path.startsWith("/notifications/")) {
     return {

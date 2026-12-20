@@ -15,8 +15,28 @@ import ManagersListPage from "@/routes/managersList";
 import CreateManagerPage from "@/routes/create-manager-arena/page";
 import SavedPasswordsPage from "@/routes/saved-passwords/page";
 import TransactionsPage from "@/routes/transactions/page";
+import PlaceholderPage from "@/routes/placeholder/page";
 
 const ALL_ROLES = ["arena_owner", "arena_manager", "arena_staff", "superadmin"];
+const TEAM_ROLES = ["arena_owner", "arena_manager", "superadmin"];
+
+const verificationLinks = [
+  {
+    label: "NIN",
+    to: "/verification/nin",
+    description: "National Identity Number",
+  },
+  {
+    label: "BVN",
+    to: "/verification/bvn",
+    description: "Bank Verification Number",
+  },
+  {
+    label: "Phone",
+    to: "/verification/phone",
+    description: "Phone number verification",
+  },
+];
 
 function App() {
     const router = createBrowserRouter([
@@ -45,9 +65,117 @@ function App() {
                     ),
                 },
                 {
+                    path: "verification",
+                    element: (
+                        <ProtectedRoute allowedRoles={ALL_ROLES}>
+                            <PlaceholderPage
+                                title="Identity Verification"
+                                description="Verify your NIN, BVN and phone number."
+                                links={verificationLinks}
+                            />
+                        </ProtectedRoute>
+                    ),
+                },
+                {
+                    path: "verification/nin",
+                    element: (
+                        <ProtectedRoute allowedRoles={ALL_ROLES}>
+                            <PlaceholderPage
+                                title="NIN Verification"
+                                description="Placeholder for National Identity Number verification."
+                            />
+                        </ProtectedRoute>
+                    ),
+                },
+                {
+                    path: "verification/bvn",
+                    element: (
+                        <ProtectedRoute allowedRoles={ALL_ROLES}>
+                            <PlaceholderPage
+                                title="BVN Verification"
+                                description="Placeholder for Bank Verification Number verification."
+                            />
+                        </ProtectedRoute>
+                    ),
+                },
+                {
+                    path: "verification/phone",
+                    element: (
+                        <ProtectedRoute allowedRoles={ALL_ROLES}>
+                            <PlaceholderPage
+                                title="Phone Verification"
+                                description="Placeholder for phone number verification."
+                            />
+                        </ProtectedRoute>
+                    ),
+                },
+                {
+                    path: "data-bundles",
+                    element: (
+                        <ProtectedRoute allowedRoles={ALL_ROLES}>
+                            <PlaceholderPage
+                                title="Data Bundles"
+                                description="Buy data bundles for any network."
+                            />
+                        </ProtectedRoute>
+                    ),
+                },
+                {
+                    path: "airtime",
+                    element: (
+                        <ProtectedRoute allowedRoles={ALL_ROLES}>
+                            <PlaceholderPage
+                                title="Airtime"
+                                description="Top up airtime for any phone number."
+                            />
+                        </ProtectedRoute>
+                    ),
+                },
+                {
+                    path: "wallet",
+                    element: (
+                        <ProtectedRoute allowedRoles={ALL_ROLES}>
+                            <PlaceholderPage
+                                title="Wallet"
+                                description="Fund your wallet and view your balance."
+                            />
+                        </ProtectedRoute>
+                    ),
+                },
+                {
+                    path: "history",
+                    element: (
+                        <ProtectedRoute allowedRoles={ALL_ROLES}>
+                            <PlaceholderPage
+                                title="History"
+                                description="Re-download past jobs and view previous transactions."
+                            />
+                        </ProtectedRoute>
+                    ),
+                },
+                {
+                    path: "team",
+                    element: (
+                        <ProtectedRoute allowedRoles={TEAM_ROLES}>
+                            <UsersPage />
+                        </ProtectedRoute>
+                    ),
+                },
+                {
+                    path: "feedback",
+                    element: (
+                        <ProtectedRoute allowedRoles={ALL_ROLES}>
+                            <PlaceholderPage
+                                title="Feedback"
+                                description="Share suggestions or report a complaint."
+                            />
+                        </ProtectedRoute>
+                    ),
+                },
+                {
                     path: "reports",
                     element: (
-                        <ProtectedRoute allowedRoles={["arena_owner", "superadmin", "arena_manager"]}>
+                        <ProtectedRoute allowedRoles={TEAM_ROLES}>
                             <ReportsPage />
                         </ProtectedRoute>
                     ),
@@ -125,7 +253,10 @@ function App() {
     ]);
 
     return (
-        <ThemeProvider storageKey="theme">
+        <ThemeProvider
+            storageKey="theme"
+            defaultTheme="dark"
+        >
             <ToastContainer />
             <RouterProvider router={router} />
         </ThemeProvider>

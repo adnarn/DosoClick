@@ -20,6 +20,9 @@ export const filterNavbarLinks = (groups, user) =>
     }))
     .filter((group) => group.links.length > 0);
 
+export const filterLinks = (links, user) =>
+  (links || []).filter((link) => canAccessLink(link, user));
+
 export const getHeaderAccess = (user) => {
   const role = user?.role;
 

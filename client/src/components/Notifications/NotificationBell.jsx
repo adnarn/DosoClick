@@ -192,7 +192,7 @@ const NotificationBell = () => {
         aria-expanded={isOpen}
         aria-controls="notification-panel"
         aria-label="Notifications"
-        className="relative p-3 rounded-full text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white transition-colors touch-manipulation"
+        className="relative inline-flex size-10 items-center justify-center rounded-xl text-muted transition-colors hover:bg-surface-2 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface touch-manipulation"
       >
         {unreadCount > 0 ? (
           <BellRing className="w-6 h-6" />
@@ -214,8 +214,8 @@ const NotificationBell = () => {
           aria-modal={isMobileView}
           className={`${
             isMobileView
-              ? "fixed inset-0 p-4 z-50 bg-white dark:bg-gray-900 overflow-auto"
-              : "absolute right-0 mt-2 w-96 bg-white dark:bg-gray-800 rounded-lg shadow-lg border border-gray-200 dark:border-gray-700"
+              ? "fixed inset-0 p-4 z-50 bg-surface overflow-auto"
+              : "absolute right-0 mt-2 w-96 bg-surface rounded-2xl shadow-card border border-line"
           } max-h-96`}
         >
           <div className={`${isMobileView ? "mb-4" : "p-4 border-b border-gray-200 dark:border-gray-700"}`}>

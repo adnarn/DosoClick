@@ -1,110 +1,199 @@
-import { Activity, BarChart3, Database, Users } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
+import {
+  ArrowRight,
+  Lightbulb,
+  Plus,
+  Receipt,
+  Wallet as WalletIcon,
+} from "lucide-react";
+
 import { useAuth } from "@/contexts/AuthContext";
+import { useApi } from "@/contexts/ApiContext";
 import { formatNaira } from "@/utils/formatNaira";
+import { cn } from "@/utils/cn";
+import QuickActionsGrid from "./QuickActionsGrid";
+
+const statusClasses = {
+  completed: "bg-emerald-500/10 text-emerald-500",
+  pending: "bg-amber-500/10 text-amber-500",
+  failed: "bg-rose-500/10 text-rose-500",
+};
 
 const DashboardPage = () => {
   const { currentUser, mockMode } = useAuth();
+  const { get, apiConfigured } = useApi();
+  const [wallet, setWallet] = useState({ balance: 0, currency: "NGN" });
+  const [transactions, setTransactions] = useState([]);
 
-  const cards = [
-    {
-      title: "Demo Accounts",
-      value: mockMode ? "12 (fake)" : "Placeholder",
-      hint: "Replace with your account metric",
-      icon: Users,
-    },
-    {
-      title: "Demo Managers",
-      value: mockMode ? "3 (fake)" : "Placeholder",
-      hint: "Replace with your manager metric",
-      icon: Database,
-    },
-    {
-      title: "Demo Activity",
-      value: mockMode ? "21 (fake)" : "Placeholder",
-      hint: "Replace with your activity metric",
-      icon: Activity,
-    },
-    {
-      title: "Demo Revenue",
-      value: mockMode ? `${formatNaira(145000)} (fake)` : "Placeholder",
-      hint: "Replace with your revenue metric",
-      icon: BarChart3,
-    },
-  ];
+  useEffect(() => {
+    let cancelled = false;
+
+    if (!mockMode && !apiConfigured) {
+      setWallet({ balance: 0, currency: "NGN" });
+      setTransactions([]);
+      return undefined;
+    }
+
+    const loadDashboardData = async () => {
+      try {
+        const walletData = await get("/wallet");
+        if (!cancelled && walletData) {
+          setWallet(walletData);
+        }
+      } catch (error) {
+        if (!cancelled) console.error("Failed to load wallet:", error);
+      }
+
+      try {
+        const txData = await get("/wallet/transactions?limit=5");
+        if (!cancelled) {
+          setTransactions(
+            Array.isArray(txData) ? txData : txData?.transactions || [],
+          );
+        }
+      } catch (error) {
+        if (!cancelled) console.error("Failed to load transactions:", error);
+      }
+    };
+
+    loadDashboardData();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [apiConfigured, get, mockMode]);
+
+  const firstName = currentUser?.name?.split(/\s+/)[0];
 
   return (
-    <div className="flex flex-col gap-y-4">
-      <div>
-        <h1 className="title">DosaClick Dashboard</h1>
-        <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-          Minimal placeholder home. {" "}
-          {currentUser?.username
-            ? `Signed in as ${currentUser.username}.`
-            : "Sign in to get started."}
+    <div className="flex flex-col gap-4 sm:gap-5">
+      <div className="flex flex-col gap-1">
+        <h1 className="title">Dashboard</h1>
+        <p className="text-sm text-muted">
+          Welcome back{firstName ? `, ${firstName}` : ""}. Here is a quick
+          overview of your workspace.
         </p>
       </div>
 
-      {mockMode ? (
-        <div
-          role="status"
-          className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200"
-        >
-          Mock mode is on (<code>VITE_USE_MOCK=true</code>). Every value on this
-          page is obviously fake sample data. No backend is contacted.
-        </div>
-      ) : (
-        <div
-          role="status"
-          className="rounded-lg border border-slate-300 bg-white px-4 py-3 text-sm text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
-        >
-          This is a placeholder dashboard. Configure your backend with{" "}
-          <code>VITE_API_URL</code>, or enable mock mode with{" "}
-          <code>VITE_USE_MOCK=true</code> to explore the shell without a server.
-        </div>
-      )}
+      <Link
+        to="/feedback"
+        className="card-interactive group flex items-center gap-4 rounded-2xl border border-line bg-surface p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-app sm:p-5"
+      >
+        <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-accent/10 text-accent">
+          <Lightbulb size={22} />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block font-semibold text-ink">
+            Suggestions &amp; Complaints
+          </span>
+          <span className="block truncate text-sm text-muted">
+            Tell us what to improve or report an issue.
+          </span>
+        </span>
+        <ArrowRight className="size-5 shrink-0 text-muted transition-transform group-hover:translate-x-1 group-hover:text-accent" />
+      </Link>
 
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
-        {cards.map((card) => {
-          const Icon = card.icon;
-          return (
-            <div key={card.title} className="card">
-              <div className="card-header">
-                <div className="flex items-center gap-3">
-                  <div className="rounded-lg bg-blue-500/10 p-2 text-blue-600 dark:bg-blue-500/20 dark:text-blue-400">
-                    <Icon size={22} />
+      <section className="card-interactive flex flex-col gap-4 rounded-2xl border border-line bg-surface p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
+        <div className="flex items-center gap-4">
+          <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-accent/10 text-accent">
+            <WalletIcon size={22} />
+          </span>
+          <div>
+            <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-muted">
+              Wallet balance
+            </p>
+            <p className="mt-1 text-2xl font-bold text-ink sm:text-3xl">
+              {formatNaira(wallet.balance)}
+            </p>
+            {mockMode && (
+              <p className="mt-1 text-xs text-muted">
+                Mock data — not a real balance.
+              </p>
+            )}
+          </div>
+        </div>
+
+        <Link
+          to="/wallet"
+          className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-accent px-5 text-sm font-semibold text-white transition-colors hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-app"
+        >
+          <Plus size={18} />
+          Fund wallet
+        </Link>
+      </section>
+
+      <QuickActionsGrid user={currentUser} />
+
+      <section className="card-interactive rounded-2xl border border-line bg-surface">
+        <div className="flex items-center justify-between gap-3 border-b border-line p-4 sm:p-5">
+          <h2 className="font-semibold text-ink">Recent transactions</h2>
+          <Link
+            to="/history"
+            className="text-sm font-medium text-accent transition-colors hover:text-accent/80"
+          >
+            View all →
+          </Link>
+        </div>
+
+        {transactions.length === 0 ? (
+          <div className="p-8 text-center text-sm text-muted">
+            No transactions yet.
+          </div>
+        ) : (
+          <ul className="divide-y divide-line">
+            {transactions.map((transaction) => {
+              const status = String(
+                transaction.status || "pending",
+              ).toLowerCase();
+
+              return (
+                <li
+                  key={
+                    transaction._id ||
+                    transaction.id ||
+                    transaction.paymentId
+                  }
+                  className="flex items-center justify-between gap-4 p-4 sm:px-5"
+                >
+                  <div className="flex min-w-0 items-center gap-3">
+                    <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-surface-2 text-muted">
+                      <Receipt size={18} />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-medium text-ink">
+                        {transaction.title ||
+                          transaction.paymentId ||
+                          "Transaction"}
+                      </p>
+                      <p className="truncate text-xs text-muted">
+                        {transaction.createdAt
+                          ? new Date(transaction.createdAt).toLocaleString()
+                          : ""}
+                      </p>
+                    </div>
                   </div>
-                  <p className="text-sm font-medium text-slate-600 dark:text-slate-400">
-                    {card.title}
-                  </p>
-                </div>
-              </div>
-              <div className="card-body">
-                <p className="text-2xl font-bold text-slate-900 dark:text-slate-50">
-                  {card.value}
-                </p>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  {card.hint}
-                </p>
-              </div>
-            </div>
-          );
-        })}
-      </div>
 
-      <div className="card">
-        <div className="card-header">
-          <p className="text-sm font-medium text-slate-600 dark:text-slate-400">
-            Next steps
-          </p>
-        </div>
-        <div className="card-body text-sm text-slate-600 dark:text-slate-300">
-          <p>
-            Replace these placeholder cards with DosaClick metrics once the API
-            contract is ready. Navigation, auth guards, shared modals, toasts,
-            and formatting/CSV helpers are already wired up.
-          </p>
-        </div>
-      </div>
+                  <div className="text-right">
+                    <p className="text-sm font-semibold text-ink">
+                      {formatNaira(transaction.amount)}
+                    </p>
+                    <span
+                      className={cn(
+                        "mt-1 inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium capitalize",
+                        statusClasses[status] ||
+                          "bg-surface-2 text-muted",
+                      )}
+                    >
+                      {status}
+                    </span>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
     </div>
   );
 };

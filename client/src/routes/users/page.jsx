@@ -137,9 +137,9 @@ const UsersPage = () => {
     <div className="flex flex-col gap-y-4">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="title">Staff Management</h1>
+          <h1 className="title">Team Management</h1>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            Manage staff accounts and permissions.
+            Manage staff accounts and access.
           </p>
         </div>
         <button

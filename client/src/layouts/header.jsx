@@ -1,15 +1,27 @@
-import { useTheme } from "@/hooks/use-theme";
-import { useAuth } from "@/contexts/AuthContext";
-import { Link } from "react-router-dom";
-import { ChevronsLeft, Moon, Search, Sun, User, Settings } from "lucide-react";
-import NotificationBell from "@/components/Notifications/NotificationBell";
-import { getHeaderAccess } from "@/utils/access";
-import profileImg from "@/assets/accImage.jpg";
-import PropTypes from "prop-types";
 import { useState } from "react";
+import { Link } from "react-router-dom";
+import { PanelLeft, Settings, User } from "lucide-react";
+
+import { useAuth } from "@/contexts/AuthContext";
+import { getHeaderAccess } from "@/utils/access";
+import NotificationBell from "@/components/Notifications/NotificationBell";
+import ThemeToggle from "@/components/ThemeToggle";
+import { cn } from "@/utils/cn";
+import PropTypes from "prop-types";
+
+const getInitials = (name) => {
+    const parts = String(name || "Demo User")
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean);
+
+    if (parts.length === 0) return "DU";
+    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+
+    return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+};
 
 export const Header = ({ collapsed, setCollapsed }) => {
-    const { theme, setTheme } = useTheme();
     const { currentUser, mockMode } = useAuth();
     const [isDropdownOpen, setIsDropdownOpen] = useState(false);
     const { canAccessSettings } = getHeaderAccess(currentUser);
@@ -17,111 +29,89 @@ export const Header = ({ collapsed, setCollapsed }) => {
     const displayName =
         currentUser?.name || currentUser?.username || "Demo User";
     const displayEmail = currentUser?.email || "demo@dosaclick.local";
+    const initials = getInitials(displayName);
 
     return (
-        <header className="relative z-10 flex h-[60px] items-center justify-between bg-white px-4 shadow-md transition-colors dark:bg-slate-900">
-            <div className="flex items-center gap-x-3">
+        <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-3 border-b border-line bg-surface/80 px-4 backdrop-blur-xl sm:px-6">
+            <div className="flex min-w-0 items-center gap-2">
                 <button
                     type="button"
                     aria-label="Toggle sidebar"
-                    className="btn-ghost size-10"
+                    className="icon-btn"
                     onClick={() => setCollapsed(!collapsed)}
                 >
-                    <ChevronsLeft className={collapsed ? "rotate-180" : ""} />
+                    <PanelLeft size={20} />
                 </button>
-                <div className="input">
-                    <Search
-                        size={20}
-                        className="text-slate-300"
-                    />
-                    <input
-                        type="text"
-                        name="search"
-                        id="search"
-                        placeholder="Search..."
-                        className="w-full bg-transparent text-slate-900 outline-0 placeholder:text-slate-300 dark:text-slate-50"
-                    />
+                <div className="hidden min-w-0 sm:block">
+                    <p className="truncate text-sm font-semibold text-ink">
+                        Dashboard
+                    </p>
+                    <p className="truncate text-xs text-muted">
+                        Welcome back, {displayName}
+                    </p>
                 </div>
             </div>
 
-            <div className="flex items-center gap-x-3">
+            <div className="flex items-center gap-1.5 sm:gap-2">
                 {mockMode && (
-                    <span className="hidden rounded-full bg-amber-100 px-3 py-1 text-xs font-semibold text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 sm:inline-flex">
-                        Mock mode
+                    <span className="hidden rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] font-semibold text-amber-500 sm:inline-flex">
+                        Demo
                     </span>
                 )}
-                <button
-                    type="button"
-                    aria-label="Toggle color theme"
-                    className="btn-ghost size-10"
-                    onClick={() => setTheme(theme === "light" ? "dark" : "light")}
-                >
-                    <Sun
-                        size={20}
-                        className="dark:hidden"
-                    />
-                    <Moon
-                        size={20}
-                        className="hidden dark:block"
-                    />
-                </button>
+
                 <NotificationBell />
+                <ThemeToggle />
+
                 <div className="relative">
                     <button
                         type="button"
                         aria-label="Open account menu"
-                        className="flex items-center gap-2 focus:outline-none"
+                        aria-expanded={isDropdownOpen}
+                        className="flex items-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
                         onClick={() => setIsDropdownOpen(!isDropdownOpen)}
                     >
-                        <div className="size-10 overflow-hidden rounded-full border-2 border-slate-200 dark:border-slate-700">
-                            <img
-                                src={currentUser?.profilePicture || profileImg}
-                                alt="Profile"
-                                className="h-full w-full object-cover"
-                                onError={(e) => {
-                                    e.target.onerror = null;
-                                    e.target.src = profileImg;
-                                }}
-                            />
-                        </div>
+                        <span
+                            className={cn(
+                                "grid size-9 place-items-center rounded-full bg-gradient-to-br from-accent to-accent-2 text-xs font-bold text-white shadow-lg shadow-accent/25",
+                            )}
+                        >
+                            {initials}
+                        </span>
                     </button>
 
                     {isDropdownOpen && (
                         <div
-                            className="absolute right-0 mt-2 w-56 origin-top-right rounded-md bg-white shadow-lg ring-1 ring-black ring-opacity-5 focus:outline-none dark:bg-slate-800 dark:ring-slate-600 z-50"
+                            className="absolute right-0 z-50 mt-2 w-56 origin-top-right rounded-2xl border border-line bg-surface p-1 shadow-card"
                             onClick={(e) => e.stopPropagation()}
                         >
-                            <div className="py-1">
-                                <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-700">
-                                    <p className="text-sm font-medium text-slate-800 dark:text-white">
-                                        {displayName}
-                                    </p>
-                                    <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                                        {displayEmail}
-                                    </p>
-                                </div>
+                            <div className="border-b border-line px-4 py-3">
+                                <p className="truncate text-sm font-medium text-ink">
+                                    {displayName}
+                                </p>
+                                <p className="truncate text-xs text-muted">
+                                    {displayEmail}
+                                </p>
+                            </div>
 
+                            <Link
+                                to="/profile"
+                                className="mt-1 flex items-center rounded-xl px-3 py-2 text-sm text-muted transition-colors hover:bg-surface-2 hover:text-ink"
+                                onClick={() => setIsDropdownOpen(false)}
+                            >
+                                <User className="mr-3 h-4 w-4" />
+                                Profile
+                            </Link>
+
+                            {canAccessSettings && (
                                 <Link
-                                    to="/profile"
-                                    className="flex items-center px-4 py-2 text-sm text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-700"
+                                    to="/settings"
+                                    className="flex items-center rounded-xl px-3 py-2 text-sm text-muted transition-colors hover:bg-surface-2 hover:text-ink"
                                     onClick={() => setIsDropdownOpen(false)}
                                 >
-                                    <User className="mr-3 h-4 w-4" />
-                                    Profile
+                                    <Settings className="mr-3 h-4 w-4" />
+                                    Settings
                                 </Link>
-
-                                {canAccessSettings && (
-                                    <Link
-                                        to="/settings"
-                                        className="flex items-center px-4 py-2 text-sm text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-700"
-                                        onClick={() => setIsDropdownOpen(false)}
-                                    >
-                                        <Settings className="mr-3 h-4 w-4" />
-                                        Settings
-                                    </Link>
-                                )}
-
-                            </div>
+                            )}
                         </div>
                     )}
                 </div>

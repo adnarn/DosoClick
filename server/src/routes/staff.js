@@ -96,6 +96,12 @@ const completeSchema = z
         details: z.record(z.string()).optional(),
       })
       .strict(),
+    fileReference: z
+      .string()
+      .regex(
+        /^\/api\/downloads\/[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}\.(?:pdf|jpg|png)$/i,
+      )
+      .optional(),
     file: z.any().optional(), // Multer file object
   })
   .strict();
@@ -342,7 +348,16 @@ export const createStaffRouter = (deps) => {
         throw badRequest("INVALID_REQUEST_ID", "Invalid request ID.");
       }
 
-      const { result, fileReference } = req.body;
+      const { result } = req.body;
+      const fileReference = req.fileReference || req.body.fileReference || null;
+      const filename = fileReference?.match(/^\/api\/downloads\/(.+)$/)?.[1];
+      const filePath = filename ? resolveUploadPath(filename) : null;
+      if (fileReference && (!filePath || !fs.existsSync(filePath))) {
+        throw badRequest(
+          "INVALID_FILE_REFERENCE",
+          "The result file is missing or has an invalid reference.",
+        );
+      }
 
       const now = new Date();
       const updated = await db
@@ -357,7 +372,7 @@ export const createStaffRouter = (deps) => {
             $set: {
               status: "completed",
               result,
-              fileReference: fileReference || null,
+              fileReference,
               completedAt: now,
               updatedAt: now,
             },
@@ -387,7 +402,7 @@ export const createStaffRouter = (deps) => {
         metadata: {
           serviceId: updated.serviceId,
           amount: updated.amount,
-          fileReference: fileReference || null,
+          fileReference,
         },
       });
 

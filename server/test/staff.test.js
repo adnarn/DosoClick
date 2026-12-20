@@ -16,6 +16,12 @@ import { createDownloadSignature } from "../src/utils/downloadSignature.js";
 
 const uploadsDir = fileURLToPath(new URL("../uploads/", import.meta.url));
 
+const parseBuffer = (response, callback) => {
+  const chunks = [];
+  response.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+  response.on("end", () => callback(null, Buffer.concat(chunks)));
+};
+
 describe("staff manual fulfilment", () => {
   let ctx;
 
@@ -30,6 +36,153 @@ describe("staff manual fulfilment", () => {
     await ctx.cleanup();
     vi.restoreAllMocks();
   }, 60000);
+
+  it("tracks manual requests through completion, download, and one refund", async () => {
+    const staff = await createAndLogin(ctx, ctx.request, {
+      email: `staffflow_${Date.now()}@example.com`,
+      role: "staff",
+    });
+    const customer = await createAndLogin(ctx, ctx.request);
+    await fundWalletDirect(ctx, customer.user.id, 15000);
+
+    const serviceId = "nimc-nin-personalization";
+    const submitRequest = async (idempotencyKey, nin) =>
+      ctx.request
+        .post(`/api/services/${serviceId}`)
+        .set(customer.authHeader)
+        .set("Idempotency-Key", idempotencyKey)
+        .send({
+          inputs: {
+            nin,
+            firstName: "Test",
+            lastName: "Customer",
+            dateOfBirth: "1990-01-01",
+          },
+        });
+    const historyUrl = `/api/services/${serviceId}/requests`;
+
+    const firstSubmission = await submitRequest(
+      `staff-flow-complete-${Date.now()}`,
+      "12345678901",
+    );
+    expect(firstSubmission.status).toBe(200);
+    expect(firstSubmission.body.status).toBe("pending");
+    const completedRequestId = firstSubmission.body.requestId;
+
+    const pendingHistory = await ctx.request
+      .get(historyUrl)
+      .set(customer.authHeader);
+    expect(pendingHistory.status).toBe(200);
+    expect(pendingHistory.body.requests).toEqual(
+      expect.arrayContaining([expect.objectContaining({ status: "pending" })]),
+    );
+
+    const claimed = await ctx.request
+      .post(`/api/staff/queue/${completedRequestId}/claim`)
+      .set(staff.authHeader)
+      .send({});
+    expect(claimed.status).toBe(200);
+    expect(claimed.body.request.status).toBe("processing");
+
+    const filename = `${randomUUID()}.pdf`;
+    const filePath = path.join(uploadsDir, filename);
+    const fileContents = Buffer.from("manual service result file");
+    await fs.writeFile(filePath, fileContents);
+
+    try {
+      const completed = await ctx.request
+        .post(`/api/staff/queue/${completedRequestId}/complete`)
+        .set(staff.authHeader)
+        .send({
+          result: {
+            title: "Personalization complete",
+            message: "Your request is complete.",
+          },
+          fileReference: `/api/downloads/${filename}`,
+        });
+      expect(completed.status).toBe(200);
+      expect(completed.body.request.status).toBe("completed");
+      expect(completed.body.request.fileReference).toBe(
+        `/api/downloads/${filename}`,
+      );
+
+      const completedHistory = await ctx.request
+        .get(historyUrl)
+        .set(customer.authHeader);
+      expect(completedHistory.status).toBe(200);
+      expect(completedHistory.body.requests).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            status: "completed",
+            hasResult: true,
+            message: "Your request is complete.",
+          }),
+        ]),
+      );
+
+      const expiry = String(Date.now() + 60_000);
+      const signature = createDownloadSignature({
+        filename,
+        userId: customer.user.id,
+        expiry,
+        secret: ctx.config.jwt.accessSecret,
+      });
+      const download = await ctx.request
+        .get(
+          `/api/staff/downloads/${filename}?sig=${signature}&exp=${expiry}`,
+        )
+        .set(customer.authHeader)
+        .buffer(true)
+        .parse(parseBuffer);
+      expect(download.status).toBe(200);
+      expect(download.body).toEqual(fileContents);
+    } finally {
+      await fs.rm(filePath, { force: true });
+    }
+
+    const secondSubmission = await submitRequest(
+      `staff-flow-reject-${Date.now()}`,
+      "10987654321",
+    );
+    expect(secondSubmission.status).toBe(200);
+    expect(secondSubmission.body.status).toBe("pending");
+    const rejectedRequestId = secondSubmission.body.requestId;
+
+    const secondClaim = await ctx.request
+      .post(`/api/staff/queue/${rejectedRequestId}/claim`)
+      .set(staff.authHeader)
+      .send({});
+    expect(secondClaim.status).toBe(200);
+
+    const reason = "Documents incomplete";
+    const rejected = await ctx.request
+      .post(`/api/staff/queue/${rejectedRequestId}/reject`)
+      .set(staff.authHeader)
+      .send({ reason });
+    expect(rejected.status).toBe(200);
+    expect(rejected.body.request.status).toBe("rejected");
+
+    const failedHistory = await ctx.request
+      .get(`${historyUrl}?status=failed`)
+      .set(customer.authHeader);
+    expect(failedHistory.status).toBe(200);
+    expect(failedHistory.body.requests).toEqual([
+      expect.objectContaining({
+        status: "rejected",
+        message: reason,
+        refundReference: rejected.body.refundReference,
+      }),
+    ]);
+
+    const refundCount = await ctx.db.collection("transactions").countDocuments({
+      serviceRequestId: new ObjectId(rejectedRequestId),
+      type: "credit",
+      reason: "refund",
+    });
+    expect(refundCount).toBe(1);
+    const wallet = await ctx.request.get("/api/wallet").set(customer.authHeader);
+    expect(wallet.body.balance).toBe(10000);
+  });
 
   it("staff can claim a pending manual service request atomically", async () => {
     const staff = await createAndLogin(ctx, ctx.request, {

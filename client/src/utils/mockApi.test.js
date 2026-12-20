@@ -6,9 +6,9 @@ describe("mock dashboard data", () => {
     const wallet = await mockRequest("/wallet");
     expect(wallet.balance).toBe(DEMO_WALLET.balance);
 
-    const transactions = await mockRequest("/wallet/transactions?limit=5");
-    expect(Array.isArray(transactions)).toBe(true);
-    expect(transactions.length).toBeGreaterThan(0);
-    expect(transactions[0].title).toMatch(/demo|fake/i);
+    const txResponse = await mockRequest("/wallet/transactions?limit=5");
+    expect(Array.isArray(txResponse.transactions)).toBe(true);
+    expect(txResponse.transactions.length).toBeGreaterThan(0);
+    expect(txResponse.transactions[0].title).toMatch(/demo|fake/i);
   });
 });

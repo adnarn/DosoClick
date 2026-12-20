@@ -7,13 +7,14 @@ import { useApi } from "@/contexts/ApiContext";
 import { formatNaira } from "@/utils/formatNaira";
 
 const POLL_INTERVAL_MS = 30000;
+export const WALLET_UPDATED_EVENT = "dosaclick:wallet-updated";
 
 const WalletBalance = () => {
   const { currentUser } = useAuth();
   const { get, mockMode, apiConfigured } = useApi();
   const [balance, setBalance] = useState(0);
   const [loading, setLoading] = useState(true);
-  const userId = currentUser?._id;
+  const userId = currentUser?.id || currentUser?._id;
 
   useEffect(() => {
     if (!userId) {
@@ -52,12 +53,17 @@ const WalletBalance = () => {
     const handleVisibilityChange = () => {
       if (!document.hidden) loadWallet();
     };
+    const handleWalletUpdated = () => {
+      loadWallet();
+    };
     document.addEventListener("visibilitychange", handleVisibilityChange);
+    window.addEventListener(WALLET_UPDATED_EVENT, handleWalletUpdated);
 
     return () => {
       cancelled = true;
       if (intervalId) window.clearInterval(intervalId);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
+      window.removeEventListener(WALLET_UPDATED_EVENT, handleWalletUpdated);
     };
   }, [apiConfigured, get, mockMode, userId]);
 

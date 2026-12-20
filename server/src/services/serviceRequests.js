@@ -5,13 +5,46 @@ import {
   validateServiceInputs,
 } from "../config/serviceValidation.js";
 import { executeProviderOperation } from "../providers/index.js";
-import { badRequest, conflict, isDuplicateKeyError, AppError } from "../utils/errors.js";
+import {
+  AppError,
+  badRequest,
+  conflict,
+  isDuplicateKeyError,
+  unprocessable,
+} from "../utils/errors.js";
 import { hashServiceInputs } from "../utils/hash.js";
 import { toObjectId, toObjectIdString } from "../utils/ids.js";
 import { maskIdentifier, maskServiceInputs } from "../utils/mask.js";
 import { redactString } from "../utils/redact.js";
 import { logAudit } from "./audit.js";
 import { creditWallet, debitWallet } from "./ledger.js";
+
+export const listServiceHistory = async (db, userId, { limit = 50 } = {}) => {
+  const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 100);
+  const docs = await db
+    .collection("service_requests")
+    .find({ userId })
+    .sort({ createdAt: -1, _id: -1 })
+    .limit(safeLimit)
+    .toArray();
+
+  return docs.map((doc) => ({
+    id: toObjectIdString(doc._id),
+    serviceId: doc.serviceId,
+    serviceName: doc.serviceName,
+    category: doc.category || null,
+    amount: doc.amount,
+    currency: doc.currency || "NGN",
+    status: doc.status,
+    reference: doc.providerReference || null,
+    refundReference: doc.refundReference || null,
+    maskedInputs: doc.maskedInputs || {},
+    mock: Boolean(doc.result?.mock),
+    createdAt: doc.createdAt,
+    completedAt: doc.completedAt || null,
+    refundedAt: doc.refundedAt || null,
+  }));
+};
 
 export const buildCompletedResponse = (request, replay = false) => ({
   success: true,
@@ -267,7 +300,7 @@ export const executeServiceRequest = async ({
 
   const { errors, normalized } = validateServiceInputs(service.inputs, inputs);
   if (Object.keys(errors).length > 0) {
-    throw badRequest(
+    throw unprocessable(
       "VALIDATION_ERROR",
       "Please check the submitted details.",
       { fields: errors },

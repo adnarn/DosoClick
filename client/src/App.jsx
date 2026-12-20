@@ -3,6 +3,7 @@ import { ToastContainer } from "react-toastify";
 
 import { ThemeProvider } from "@/contexts/theme-context";
 import { ProtectedRoute } from "@/contexts/ProtectedRoute";
+import { ALL_ROLES as SERVICE_ALL_ROLES, TEAM_ROLES } from "@/config/services";
 import Layout from "@/routes/layout";
 import DashboardPage from "@/routes/dashboard/page";
 import ReportsPage from "@/routes/reports/page";
@@ -15,23 +16,23 @@ import ManagersListPage from "@/routes/managersList";
 import CreateManagerPage from "@/routes/create-manager-arena/page";
 import SavedPasswordsPage from "@/routes/saved-passwords/page";
 import TransactionsPage from "@/routes/transactions/page";
+import LoginPage from "@/routes/auth/Login";
 import {
     serviceRoutes,
     serviceUnavailableRoute,
 } from "@/routes/serviceRoutes";
 
-const ALL_ROLES = ["arena_owner", "arena_manager", "arena_staff", "superadmin"];
-const TEAM_ROLES = ["arena_owner", "arena_manager", "superadmin"];
+const ALL_ROLES = SERVICE_ALL_ROLES;
 
 function App() {
     const router = createBrowserRouter([
         {
             path: "/login",
-            element: <Navigate to="/" replace />,
+            element: <LoginPage />,
         },
         {
             path: "/forgot-password",
-            element: <Navigate to="/" replace />,
+            element: <Navigate to="/login" replace />,
         },
         {
             path: "/unauthorized",
@@ -82,7 +83,7 @@ function App() {
                 {
                     path: "settings",
                     element: (
-                        <ProtectedRoute allowedRoles={["arena_manager", "superadmin"]}>
+                        <ProtectedRoute allowedRoles={TEAM_ROLES}>
                             <SettingsPage />
                         </ProtectedRoute>
                     ),
@@ -90,7 +91,7 @@ function App() {
                 {
                     path: "users",
                     element: (
-                        <ProtectedRoute allowedRoles={["arena_manager"]} staffRoles={["manager"]}>
+                        <ProtectedRoute allowedRoles={TEAM_ROLES}>
                             <UsersPage />
                         </ProtectedRoute>
                     ),
@@ -106,7 +107,7 @@ function App() {
                 {
                     path: "managers-list",
                     element: (
-                        <ProtectedRoute allowedRoles={["superadmin"]}>
+                        <ProtectedRoute allowedRoles={["admin"]}>
                             <ManagersListPage />
                         </ProtectedRoute>
                     ),
@@ -114,7 +115,7 @@ function App() {
                 {
                     path: "create-manager-arena",
                     element: (
-                        <ProtectedRoute allowedRoles={["superadmin"]}>
+                        <ProtectedRoute allowedRoles={["admin"]}>
                             <CreateManagerPage />
                         </ProtectedRoute>
                     ),
@@ -122,7 +123,7 @@ function App() {
                 {
                     path: "saved-passwords",
                     element: (
-                        <ProtectedRoute allowedRoles={["superadmin"]}>
+                        <ProtectedRoute allowedRoles={["admin"]}>
                             <SavedPasswordsPage />
                         </ProtectedRoute>
                     ),
@@ -130,7 +131,7 @@ function App() {
                 {
                     path: "transactions",
                     element: (
-                        <ProtectedRoute allowedRoles={["superadmin"]}>
+                        <ProtectedRoute allowedRoles={["admin"]}>
                             <TransactionsPage />
                         </ProtectedRoute>
                     ),

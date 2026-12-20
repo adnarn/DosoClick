@@ -217,14 +217,10 @@ describe("service catalogue config", () => {
 
   it("applies role restrictions to services", () => {
     const teamService = getServiceById("team-management");
-    expect(canAccessService(teamService, { role: "superadmin" })).toBe(true);
-    expect(canAccessService(teamService, { role: "arena_owner" })).toBe(true);
-    expect(canAccessService(teamService, { role: "arena_manager" })).toBe(true);
-    expect(
-      canAccessService(teamService, { role: "arena_staff", staffRole: "manager" }),
-    ).toBe(false);
+    expect(canAccessService(teamService, { role: "admin" })).toBe(true);
+    expect(canAccessService(teamService, { role: "staff" })).toBe(true);
     expect(canAccessService(teamService, null)).toBe(false);
-    expect(canAccessService(teamService, { role: "arena_staff" })).toBe(false);
+    expect(canAccessService(teamService, { role: "user" })).toBe(false);
   });
 });
 

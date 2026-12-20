@@ -1,86 +1,158 @@
-"use client"
+import { createContext, useCallback, useContext, useEffect, useState } from "react";
+import PropTypes from "prop-types";
+import { toast } from "react-toastify";
 
-import { createContext, useContext, useState, useCallback } from "react"
-import { useApi } from "./ApiContext"
-import { DEMO_TOKEN, DEMO_USER } from "@/utils/mockApi"
-import { toast } from "react-toastify"
-import PropTypes from "prop-types"
+import { useApi } from "./ApiContext";
+import {
+  clearTokens,
+  getAccessToken,
+  getRefreshToken,
+  setTokens,
+  subscribeSessionExpired,
+} from "@/api/tokenStore";
 
-const AUTH_STORAGE_KEY = "dosaclick_user"
-
-// Login is temporarily disabled for dashboard preview. A demo superadmin is
-// always available so the shell and role-gated navigation can be reviewed.
-const PREVIEW_USER = { ...DEMO_USER, token: DEMO_TOKEN }
-
-export const AuthContext = createContext(null)
+export const AuthContext = createContext(null);
 
 export const useAuth = () => {
-  const context = useContext(AuthContext)
+  const context = useContext(AuthContext);
   if (!context) {
-    throw new Error("useAuth must be used within an AuthProvider")
+    throw new Error("useAuth must be used within an AuthProvider");
   }
-  return context
-}
+  return context;
+};
 
 export const AuthProvider = ({ children }) => {
-  const [currentUser, setCurrentUser] = useState(PREVIEW_USER)
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState(null)
-  const { post, mockMode } = useApi()
+  const [currentUser, setCurrentUser] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [initializing, setInitializing] = useState(true);
+  const [error, setError] = useState(null);
+  const { get, post, refreshTokens, mockMode } = useApi();
 
-  // Kept for restoring login once the auth backend is ready.
+  // Restore a session on page load using the persisted refresh token. The
+  // access token itself is only ever kept in memory by tokenStore.
+  // Calling apiClient.refreshTokens() deduplicates concurrent refreshes (e.g.
+  // under React StrictMode) so a rotating refresh token is only used once.
+  useEffect(() => {
+    let cancelled = false;
+
+    const restoreSession = async () => {
+      const refreshToken = getRefreshToken();
+      if (!refreshToken && !getAccessToken()) {
+        if (!cancelled) setInitializing(false);
+        return;
+      }
+
+      try {
+        let user = null;
+        if (getAccessToken()) {
+          const me = await get("/auth/me");
+          user = me?.user || null;
+        } else {
+          const response = await refreshTokens();
+          if (cancelled) return;
+          if (response?.accessToken) {
+            setTokens({
+              accessToken: response.accessToken,
+              refreshToken: response.refreshToken || refreshToken,
+            });
+          }
+          user = response?.user || null;
+          if (!user) {
+            const me = await get("/auth/me");
+            user = me?.user || null;
+          }
+        }
+        if (!cancelled) setCurrentUser(user);
+      } catch {
+        clearTokens();
+        if (!cancelled) setCurrentUser(null);
+      } finally {
+        if (!cancelled) setInitializing(false);
+      }
+    };
+
+    restoreSession();
+
+    const unsubscribe = subscribeSessionExpired(() => {
+      clearTokens();
+      if (!cancelled) setCurrentUser(null);
+    });
+
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [get, refreshTokens]);
+
   const login = useCallback(
     async (credentials) => {
-      setLoading(true)
-      setError(null)
+      setLoading(true);
+      setError(null);
       try {
-        const response = await post("/auth/login", credentials)
-        if (response.user && response.token) {
-          const userWithToken = { ...response.user, token: response.token }
-          setCurrentUser(userWithToken)
-          localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(userWithToken))
+        const response = await post("/auth/login", credentials, {
+          auth: false,
+        });
+        if (response?.accessToken && response?.user) {
+          setTokens({
+            accessToken: response.accessToken,
+            refreshToken: response.refreshToken,
+          });
+          setCurrentUser(response.user);
           toast.success(
             mockMode
               ? "Logged in with mock demo data. No backend was contacted."
               : "Login successful!",
-          )
-          return { success: true }
+          );
+          return { success: true };
         }
-        throw new Error(response.message || "Login failed.")
+        throw new Error(response?.message || "Login failed.");
       } catch (err) {
-        setError(err.message)
-        toast.error(err.message || "Login failed.")
-        return { success: false, message: err.message }
+        const message = err?.message || "Login failed.";
+        setError(message);
+        toast.error(message);
+        return { success: false, message };
       } finally {
-        setLoading(false)
+        setLoading(false);
       }
     },
     [mockMode, post],
-  )
+  );
 
-  // Sign out is disabled while login is paused for preview.
-  const logout = useCallback(() => {
-    toast.info("Sign out is disabled while login is paused for preview.")
-  }, [])
+  const logout = useCallback(async () => {
+    const refreshToken = getRefreshToken();
+    try {
+      if (refreshToken) {
+        await post("/auth/logout", { refreshToken });
+      }
+    } catch {
+      // Clear the local session even if the server could not revoke the token.
+    } finally {
+      clearTokens();
+      setCurrentUser(null);
+      toast.info("Signed out.");
+    }
+  }, [post]);
 
   const updateUser = useCallback((updatedUserData) => {
-    setCurrentUser(updatedUserData)
-    localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(updatedUserData))
-  }, [])
+    setCurrentUser(updatedUserData);
+  }, []);
 
   const value = {
     currentUser,
     loading,
+    initializing,
     error,
     mockMode,
     login,
     logout,
     updateUser,
-  }
+  };
 
-  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
-}
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+};
 
 AuthProvider.propTypes = {
   children: PropTypes.node.isRequired,
-}
+};
+
+export default AuthContext;

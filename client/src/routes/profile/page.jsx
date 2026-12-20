@@ -2,10 +2,9 @@ import { Mail, ShieldCheck, User } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 
 const ROLE_LABELS = {
-  superadmin: "Super Admin",
-  arena_owner: "Owner",
-  arena_manager: "Manager",
-  arena_staff: "Staff",
+  admin: "Admin",
+  staff: "Staff",
+  user: "User",
 };
 
 const ProfilePage = () => {

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   AlertTriangle,
@@ -7,6 +7,7 @@ import {
   Construction,
   Loader2,
   Lock,
+  RotateCcw,
   Wallet as WalletIcon,
 } from "lucide-react";
 import PropTypes from "prop-types";
@@ -14,6 +15,7 @@ import PropTypes from "prop-types";
 import { useAuth } from "@/contexts/AuthContext";
 import { useApi } from "@/contexts/ApiContext";
 import ConfirmModal from "@/components/ConfirmModal";
+import { WALLET_UPDATED_EVENT } from "@/components/WalletBalance";
 import {
   canAccessService,
   getCategoryById,
@@ -24,9 +26,8 @@ import {
   hasValidationErrors,
   validateServiceInputs,
 } from "@/config/serviceValidation";
-import { executeProviderOperation } from "@/services/providers";
 import { formatNaira } from "@/utils/formatNaira";
-import { maskFields, maskIdentifier } from "@/utils/mask";
+import { maskIdentifier } from "@/utils/mask";
 
 const getInitialValues = (inputs = []) =>
   (inputs || []).reduce((accumulator, field) => {
@@ -38,6 +39,106 @@ const optionValue = (option) =>
   typeof option === "string" ? option : option?.value;
 const optionLabel = (option) =>
   typeof option === "string" ? option : option?.label ?? option?.value;
+
+const createIdempotencyKey = () => {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  const rand = Math.random().toString(36).slice(2, 12);
+  return `req-${Date.now()}-${rand}`;
+};
+
+const emitWalletUpdated = () => {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(WALLET_UPDATED_EVENT));
+  }
+};
+
+const extractServerError = (error, fallbackPrice) => {
+  const status = error?.status ?? 0;
+  const code = error?.code || "";
+  const data = error?.data || {};
+  const details = error?.details || data?.error?.details || {};
+
+  if (status === 402 || code === "INSUFFICIENT_BALANCE") {
+    return {
+      kind: "insufficient_balance",
+      title: "Insufficient wallet balance",
+      message:
+        error?.message ||
+        "Your wallet balance is too low for this service. Please fund your wallet and try again.",
+    };
+  }
+
+  if (status === 403) {
+    if (code === "NIMC_LICENCE_REQUIRED") {
+      return {
+        kind: "nimc_licence",
+        title: "Requires NIMC licence",
+        message:
+          error?.message ||
+          "Requires NIMC licence. NIMC Services are disabled on this server.",
+      };
+    }
+    if (code === "SERVICE_DISABLED") {
+      return {
+        kind: "forbidden",
+        title: "Service disabled",
+        message:
+          error?.message || "This service is currently disabled on the server.",
+      };
+    }
+    return {
+      kind: "forbidden",
+      title: "Access denied",
+      message:
+        error?.message || "Your role does not have permission to use this service.",
+    };
+  }
+
+  if (status === 422 || code === "VALIDATION_ERROR") {
+    return {
+      kind: "validation",
+      title: "Please check your details",
+      message: error?.message || "Please check the submitted details.",
+      fields: details?.fields && typeof details.fields === "object" ? details.fields : {},
+    };
+  }
+
+  if (status === 502 || code === "PROVIDER_FAILED" || data?.refunded) {
+    return {
+      kind: "refunded",
+      title: "Provider failed — wallet refunded",
+      message:
+        error?.message ||
+        "The provider request failed. Your wallet has been automatically refunded.",
+      refundReference: data?.refundReference || null,
+      requestedAmount:
+        data?.requestedAmount !== undefined
+          ? Number(data.requestedAmount)
+          : fallbackPrice,
+      currency: data?.currency || "NGN",
+      balance: data?.balance !== undefined ? Number(data.balance) : null,
+      requestId: data?.requestId || null,
+    };
+  }
+
+  if (status === 409 || code === "REQUEST_IN_PROGRESS") {
+    return {
+      kind: "conflict",
+      title: "Request already in progress",
+      message:
+        error?.message ||
+        "A matching request is already being processed. Please wait a moment.",
+    };
+  }
+
+  return {
+    kind: "generic",
+    title: "Request failed",
+    message: error?.message || "Something went wrong. Please try again.",
+  };
+};
 
 const ServicePage = ({ service }) => {
   const { currentUser } = useAuth();
@@ -51,16 +152,21 @@ const ServicePage = ({ service }) => {
   const [errors, setErrors] = useState({});
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [submitError, setSubmitError] = useState("");
+  const [submitError, setSubmitError] = useState(null);
   const [result, setResult] = useState(null);
   const [walletBalance, setWalletBalance] = useState(null);
+  const [serverPrice, setServerPrice] = useState(null);
+
+  const inFlightRef = useRef(false);
 
   useEffect(() => {
     setValues(getInitialValues(inputs));
     setErrors({});
     setConfirmOpen(false);
-    setSubmitError("");
+    setSubmitError(null);
     setResult(null);
+    setServerPrice(null);
+    inFlightRef.current = false;
   }, [inputs, service?.id]);
 
   useEffect(() => {
@@ -87,7 +193,22 @@ const ServicePage = ({ service }) => {
       }
     };
 
+    const loadServicePrice = async () => {
+      try {
+        const data = await get("/services");
+        if (!cancelled && Array.isArray(data?.services)) {
+          const match = data.services.find((entry) => entry.id === service.id);
+          if (match && match.price !== undefined) {
+            setServerPrice(Number(match.price));
+          }
+        }
+      } catch {
+        // Price remains authoritative on the server during submission.
+      }
+    };
+
     loadWallet();
+    loadServicePrice();
 
     return () => {
       cancelled = true;
@@ -104,6 +225,9 @@ const ServicePage = ({ service }) => {
   ]);
 
   if (!service) return null;
+
+  const displayPrice =
+    serverPrice !== null ? serverPrice : Number(service.priceMock) || 0;
 
   if (!available) {
     return (
@@ -213,7 +337,8 @@ const ServicePage = ({ service }) => {
 
   const handleSubmit = (event) => {
     event.preventDefault();
-    setSubmitError("");
+    if (submitting || inFlightRef.current) return;
+    setSubmitError(null);
     const nextErrors = validateServiceInputs(inputs, values);
     setErrors(nextErrors);
     if (hasValidationErrors(nextErrors)) return;
@@ -221,72 +346,89 @@ const ServicePage = ({ service }) => {
   };
 
   const handleConfirm = async () => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     setSubmitting(true);
-    setSubmitError("");
+    setSubmitError(null);
 
-    const safeValues = maskFields(inputs, values);
+    const idempotencyKey = createIdempotencyKey();
 
     try {
-      const debit = await post("/wallet/debit", {
-        amount: service.priceMock,
-        serviceId: service.id,
-      });
-
-      if (debit?.success === false) {
-        throw new Error(debit.message || "Wallet debit failed.");
-      }
-
-      const providerResult = await executeProviderOperation(
-        service.providerKey,
-        values,
-        { mockMode },
+      const response = await post(
+        `/services/${encodeURIComponent(service.id)}`,
+        { inputs: values },
+        { idempotencyKey },
       );
 
-      if (providerResult?.success === false) {
-        throw new Error(providerResult.message || "Service request failed.");
+      if (response?.balance !== undefined) {
+        setWalletBalance(Number(response.balance));
+      }
+      emitWalletUpdated();
+
+      if (response?.refunded || response?.status === "refunded") {
+        setSubmitError({
+          kind: "refunded",
+          title: "Provider failed — wallet refunded",
+          message:
+            response?.error?.message ||
+            "The provider request failed. Your wallet has been automatically refunded.",
+          refundReference: response?.refundReference || null,
+          requestedAmount:
+            response?.requestedAmount !== undefined
+              ? Number(response.requestedAmount)
+              : displayPrice,
+          currency: response?.currency || "NGN",
+          balance:
+            response?.balance !== undefined ? Number(response.balance) : null,
+          requestId: response?.requestId || null,
+        });
+        setConfirmOpen(false);
+        return;
       }
 
-      const historyEntry = {
-        serviceId: service.id,
-        serviceName: service.name,
-        category: category?.label || service.category,
-        inputs: safeValues,
-        amount: service.priceMock,
-        status: providerResult.status || "completed",
-        reference:
-          providerResult.reference || debit?.reference || `REQ-${Date.now()}`,
-        mock: Boolean(providerResult.mock),
-        createdAt: new Date().toISOString(),
-      };
-
-      try {
-        await post("/service-history", historyEntry);
-      } catch (historyError) {
-        console.error(
-          "Failed to save service history entry:",
-          historyError?.message || "unknown error",
-        );
+      if (response?.success === false) {
+        setSubmitError({
+          kind: "generic",
+          title: "Request failed",
+          message:
+            response?.error?.message ||
+            response?.message ||
+            "Service request failed.",
+        });
+        setConfirmOpen(false);
+        return;
       }
 
+      const payload = response?.result || {};
       setResult({
-        ...providerResult,
-        serviceName: service.name,
-        amount: service.priceMock,
-        maskedInputs: safeValues,
+        ...payload,
+        serviceName: response?.serviceName || service.name,
+        amount:
+          response?.amount !== undefined ? Number(response.amount) : displayPrice,
+        status: response?.status || payload?.status || "completed",
+        reference: response?.reference || payload?.reference || null,
+        maskedInputs: response?.maskedInputs || {},
+        mock: Boolean(payload?.mock),
+        idempotentReplay: Boolean(response?.idempotentReplay),
       });
-
-      if (debit?.balance !== undefined) {
-        setWalletBalance(Number(debit.balance));
-      }
 
       setValues(getInitialValues(inputs));
       setConfirmOpen(false);
     } catch (error) {
-      setSubmitError(
-        error?.message || "Something went wrong. Please try again.",
-      );
+      const parsed = extractServerError(error, displayPrice);
+      if (parsed.kind === "validation" && parsed.fields) {
+        setErrors((previous) => ({ ...previous, ...parsed.fields }));
+      }
+      if (parsed.kind === "refunded") {
+        if (parsed.balance !== null && !Number.isNaN(parsed.balance)) {
+          setWalletBalance(parsed.balance);
+        }
+        emitWalletUpdated();
+      }
+      setSubmitError(parsed);
       setConfirmOpen(false);
     } finally {
+      inFlightRef.current = false;
       setSubmitting(false);
     }
   };
@@ -296,7 +438,7 @@ const ServicePage = ({ service }) => {
     const errorId = `${fieldId}-error`;
     const hasError = Boolean(errors[field.name]);
     const sharedClasses =
-      "mt-1.5 h-11 w-full rounded-xl border bg-app px-3 text-sm text-ink placeholder:text-muted/70 transition-colors focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/40";
+      "mt-1.5 h-11 w-full rounded-xl border bg-app px-3 text-sm text-ink placeholder:text-muted/70 transition-colors focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/40 disabled:cursor-not-allowed disabled:opacity-60";
 
     return (
       <div key={field.name}>
@@ -313,6 +455,7 @@ const ServicePage = ({ service }) => {
             name={field.name}
             value={values[field.name] ?? ""}
             onChange={(event) => handleChange(field, event.target.value)}
+            disabled={submitting}
             aria-invalid={hasError || undefined}
             aria-describedby={hasError ? errorId : undefined}
             className={`${sharedClasses} ${hasError ? "border-rose-500" : "border-line"}`}
@@ -338,6 +481,7 @@ const ServicePage = ({ service }) => {
             inputMode={field.inputMode}
             maxLength={field.maxLength}
             autoComplete={field.autoComplete || "off"}
+            disabled={submitting}
             aria-invalid={hasError || undefined}
             aria-describedby={hasError ? errorId : undefined}
             className={`${sharedClasses} ${hasError ? "border-rose-500" : "border-line"}`}
@@ -359,6 +503,77 @@ const ServicePage = ({ service }) => {
             {errors[field.name]}
           </p>
         )}
+      </div>
+    );
+  };
+
+  const renderSubmitAlert = () => {
+    if (!submitError) return null;
+
+    if (submitError.kind === "refunded") {
+      return (
+        <div
+          role="alert"
+          className="mb-5 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-200"
+        >
+          <div className="flex items-start gap-3">
+            <RotateCcw className="mt-0.5 size-5 flex-shrink-0 text-amber-400" />
+            <div className="min-w-0 flex-1 space-y-2">
+              <p className="font-semibold text-ink">{submitError.title}</p>
+              <p className="text-muted">{submitError.message}</p>
+              <dl className="grid gap-2 pt-1 text-xs sm:grid-cols-2">
+                {submitError.refundReference && (
+                  <div className="rounded-lg border border-line bg-app p-2.5">
+                    <dt className="text-muted">Refund reference</dt>
+                    <dd className="mt-0.5 break-all font-medium text-ink">
+                      {submitError.refundReference}
+                    </dd>
+                  </div>
+                )}
+                {submitError.requestedAmount !== null && (
+                  <div className="rounded-lg border border-line bg-app p-2.5">
+                    <dt className="text-muted">Amount refunded</dt>
+                    <dd className="mt-0.5 font-medium text-emerald-400">
+                      {formatNaira(submitError.requestedAmount)}
+                    </dd>
+                  </div>
+                )}
+                {submitError.balance !== null &&
+                  !Number.isNaN(submitError.balance) && (
+                    <div className="rounded-lg border border-line bg-app p-2.5">
+                      <dt className="text-muted">Updated balance</dt>
+                      <dd className="mt-0.5 font-medium text-ink">
+                        {formatNaira(submitError.balance)}
+                      </dd>
+                    </div>
+                  )}
+              </dl>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div
+        role="alert"
+        className="mb-5 flex items-start gap-3 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-sm text-rose-400"
+      >
+        <AlertTriangle className="mt-0.5 size-4 flex-shrink-0" />
+        <div className="space-y-1">
+          {submitError.title && (
+            <p className="font-semibold text-rose-300">{submitError.title}</p>
+          )}
+          <p>{submitError.message}</p>
+          {submitError.kind === "insufficient_balance" && (
+            <Link
+              to="/wallet"
+              className="inline-flex pt-1 text-xs font-semibold text-accent underline-offset-2 hover:underline"
+            >
+              Go to wallet →
+            </Link>
+          )}
+        </div>
       </div>
     );
   };
@@ -495,15 +710,7 @@ const ServicePage = ({ service }) => {
             </section>
           ) : (
             <section className="rounded-2xl border border-line bg-surface p-5 sm:p-6">
-              {submitError && (
-                <div
-                  role="alert"
-                  className="mb-5 flex items-start gap-3 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-sm text-rose-400"
-                >
-                  <AlertTriangle className="mt-0.5 size-4 flex-shrink-0" />
-                  <span>{submitError}</span>
-                </div>
-              )}
+              {renderSubmitAlert()}
 
               <form
                 onSubmit={handleSubmit}
@@ -536,7 +743,7 @@ const ServicePage = ({ service }) => {
             </div>
             <p className="mt-3 text-xs text-muted">Service price</p>
             <p className="text-2xl font-bold text-ink">
-              {formatNaira(service.priceMock)}
+              {formatNaira(displayPrice)}
             </p>
             <div className="mt-4 border-t border-line pt-3">
               <p className="text-xs text-muted">Wallet balance</p>
@@ -548,8 +755,7 @@ const ServicePage = ({ service }) => {
             </div>
             {mockMode && (
               <p className="mt-3 text-xs text-muted">
-                Mock mode is on. Wallet debits and results are clearly fake demo
-                data.
+                Mock mode is on. Results are clearly fake demo data.
               </p>
             )}
           </div>
@@ -578,7 +784,7 @@ const ServicePage = ({ service }) => {
         message={
           <div className="space-y-3">
             <p>
-              Confirm the details below before your wallet is debited.
+              Confirm the details below before submitting to the server.
             </p>
             <div className="space-y-1 rounded-xl border border-line bg-surface-2 p-3 text-sm">
               <div className="flex justify-between gap-4">
@@ -590,7 +796,7 @@ const ServicePage = ({ service }) => {
               <div className="flex justify-between gap-4">
                 <span>Price</span>
                 <span className="font-semibold text-ink">
-                  {formatNaira(service.priceMock)}
+                  {formatNaira(displayPrice)}
                 </span>
               </div>
               {walletBalance !== null && (

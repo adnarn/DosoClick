@@ -22,8 +22,8 @@ const renderGrid = (user) => {
 };
 
 describe("QuickActionsGrid", () => {
-  it("renders enabled services for a superadmin grouped by category", () => {
-    renderGrid({ role: "superadmin" });
+  it("renders enabled services for an admin grouped by category", () => {
+    renderGrid({ role: "admin" });
 
     expect(
       screen.getByRole("heading", { name: "Quick actions" }),
@@ -52,7 +52,7 @@ describe("QuickActionsGrid", () => {
   });
 
   it("uses the responsive 2/3/5 column grid layout", () => {
-    renderGrid({ role: "superadmin" });
+    renderGrid({ role: "admin" });
 
     const grid = screen
       .getByRole("link", { name: "NIN Verification" })
@@ -65,7 +65,7 @@ describe("QuickActionsGrid", () => {
 
   it("shows NIMC services when the flag is enabled", () => {
     vi.stubEnv("VITE_ENABLE_NIMC_SERVICES", "true");
-    renderGrid({ role: "superadmin" });
+    renderGrid({ role: "admin" });
 
     expect(
       screen.getByRole("heading", { name: "NIMC Services" }),
@@ -75,8 +75,8 @@ describe("QuickActionsGrid", () => {
     ).toBeTruthy();
   });
 
-  it("hides Team Management from staff roles", () => {
-    renderGrid({ role: "arena_staff", staffRole: "staff" });
+  it("hides Team Management from user roles", () => {
+    renderGrid({ role: "user" });
 
     expect(screen.getByRole("link", { name: "NIN Verification" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "Wallet" })).toBeTruthy();
@@ -85,14 +85,14 @@ describe("QuickActionsGrid", () => {
     ).toBeNull();
   });
 
-  it("keeps Team Management visible for managers and owners", () => {
-    renderGrid({ role: "arena_manager" });
+  it("keeps Team Management visible for staff and admins", () => {
+    renderGrid({ role: "staff" });
     expect(
       screen.getByRole("link", { name: "Team Management" }),
     ).toBeTruthy();
 
     cleanup();
-    renderGrid({ role: "arena_owner" });
+    renderGrid({ role: "admin" });
     expect(
       screen.getByRole("link", { name: "Team Management" }),
     ).toBeTruthy();

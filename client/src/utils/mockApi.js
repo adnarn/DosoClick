@@ -1,26 +1,32 @@
 /**
- * Obviously fake data used only when VITE_USE_MOCK=true.
- * Nothing in this file is real customer, account, or financial data.
+ * Obviously fake data used only when VITE_USE_MOCK=true for pure-frontend demos.
+ * Mirrors the real backend API contract. Nothing in this file is real customer,
+ * account, or financial data.
  */
 
-export const DEMO_TOKEN = "demo-token-not-a-real-credential";
+import { getServiceById, isNimcService, isServiceAvailable, services } from "@/config/services";
+import { validateServiceInputs, hasValidationErrors } from "@/config/serviceValidation";
+import { executeProviderOperation } from "@/services/providers";
+import { ApiError } from "@/api/errors";
+import { maskFields } from "@/utils/mask";
+
+export const DEMO_TOKEN = "demo-access-token-not-a-real-credential";
+export const DEMO_REFRESH_TOKEN = "demo-refresh-token-not-a-real-credential";
 
 export const DEMO_USER = Object.freeze({
-  _id: "demo-user-001",
+  id: "demo-user-001",
   name: "Demo Admin",
-  username: "demo-admin",
   email: "demo@dosaclick.local",
-  role: "superadmin",
-  isFirstLogin: false,
-  notifications: true,
+  role: "admin",
+  createdAt: "2026-01-01T09:00:00.000Z",
 });
 
 const demoTeam = [
   {
     _id: "demo-staff-001",
-    username: "demo-manager",
-    email: "demo.manager@dosaclick.local",
-    role: "arena_manager",
+    username: "demo-staff-lead",
+    email: "demo.lead@dosaclick.local",
+    role: "staff",
     staffRole: "manager",
     createdAt: "2026-01-01T09:00:00.000Z",
   },
@@ -28,7 +34,7 @@ const demoTeam = [
     _id: "demo-staff-002",
     username: "demo-coordinator",
     email: "demo.coordinator@dosaclick.local",
-    role: "arena_staff",
+    role: "staff",
     staffRole: "staff",
     createdAt: "2026-01-02T10:00:00.000Z",
   },
@@ -129,33 +135,58 @@ export const DEMO_WALLET = Object.freeze({
   updatedAt: "2026-01-05T09:00:00.000Z",
 });
 
-export const SERVICE_HISTORY_STORAGE_KEY = "dosaclick_service_history";
+const INITIAL_DEMO_TRANSACTIONS = [
+  {
+    id: "demo-tx-101",
+    type: "debit",
+    reason: "service_purchase",
+    title: "Data bundle — Demo 2GB",
+    amount: 1500,
+    currency: "NGN",
+    balanceBefore: 49750,
+    balanceAfter: 48250,
+    status: "completed",
+    reference: "MOCK-DEBIT-101",
+    createdAt: "2026-01-05T08:30:00.000Z",
+  },
+  {
+    id: "demo-tx-102",
+    type: "debit",
+    reason: "service_purchase",
+    title: "Phone verification — Sample",
+    amount: 500,
+    currency: "NGN",
+    balanceBefore: 50250,
+    balanceAfter: 49750,
+    status: "completed",
+    reference: "MOCK-DEBIT-102",
+    createdAt: "2026-01-04T16:10:00.000Z",
+  },
+  {
+    id: "demo-tx-103",
+    type: "credit",
+    reason: "wallet_funding",
+    title: "Wallet funding — Fake deposit",
+    amount: 50250,
+    currency: "NGN",
+    balanceBefore: 0,
+    balanceAfter: 50250,
+    status: "completed",
+    reference: "MOCK-FUND-103",
+    createdAt: "2026-01-03T11:00:00.000Z",
+  },
+];
 
 let mockWalletBalance = DEMO_WALLET.balance;
-
-const readServiceHistory = () => {
-  try {
-    if (typeof localStorage === "undefined") return [];
-    const raw = localStorage.getItem(SERVICE_HISTORY_STORAGE_KEY);
-    const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-};
-
-const writeServiceHistory = (entries) => {
-  try {
-    if (typeof localStorage === "undefined") return;
-    localStorage.setItem(SERVICE_HISTORY_STORAGE_KEY, JSON.stringify(entries));
-  } catch {
-    // Storage is unavailable; mock history stays in memory only.
-  }
-};
+let mockTransactions = [...INITIAL_DEMO_TRANSACTIONS];
+let mockHistory = [];
+const mockIdempotency = new Map();
 
 export const resetMockState = () => {
   mockWalletBalance = DEMO_WALLET.balance;
-  writeServiceHistory([]);
+  mockTransactions = [...INITIAL_DEMO_TRANSACTIONS];
+  mockHistory = [];
+  mockIdempotency.clear();
 };
 
 const parseRequestBody = (body) => {
@@ -172,30 +203,6 @@ const parseRequestBody = (body) => {
   return {};
 };
 
-const demoWalletTransactions = [
-  {
-    _id: "demo-tx-101",
-    title: "Data bundle — Demo 2GB",
-    amount: 1500,
-    status: "completed",
-    createdAt: "2026-01-05T08:30:00.000Z",
-  },
-  {
-    _id: "demo-tx-102",
-    title: "Airtime top-up — Sample",
-    amount: 500,
-    status: "pending",
-    createdAt: "2026-01-04T16:10:00.000Z",
-  },
-  {
-    _id: "demo-tx-103",
-    title: "Wallet funding — Fake deposit",
-    amount: 10000,
-    status: "completed",
-    createdAt: "2026-01-03T11:00:00.000Z",
-  },
-];
-
 const withQuery = (endpoint) => String(endpoint).split("?")[0];
 
 export async function mockRequest(endpoint, options = {}) {
@@ -203,7 +210,33 @@ export async function mockRequest(endpoint, options = {}) {
   const method = (options.method || "GET").toUpperCase();
 
   if (path === "/auth/login" && method === "POST") {
-    return { user: { ...DEMO_USER }, token: DEMO_TOKEN };
+    return {
+      success: true,
+      user: { ...DEMO_USER },
+      tokenType: "Bearer",
+      accessToken: DEMO_TOKEN,
+      refreshToken: DEMO_REFRESH_TOKEN,
+      expiresIn: "15m",
+    };
+  }
+
+  if (path === "/auth/refresh" && method === "POST") {
+    return {
+      success: true,
+      user: { ...DEMO_USER },
+      tokenType: "Bearer",
+      accessToken: DEMO_TOKEN,
+      refreshToken: DEMO_REFRESH_TOKEN,
+      expiresIn: "15m",
+    };
+  }
+
+  if (path === "/auth/logout" && method === "POST") {
+    return { success: true };
+  }
+
+  if (path === "/auth/me" && method === "GET") {
+    return { success: true, user: { ...DEMO_USER } };
   }
 
   if (path === "/auth/forgot-password") {
@@ -213,37 +246,162 @@ export async function mockRequest(endpoint, options = {}) {
     };
   }
 
-  if (method !== "GET") {
-    if (path === "/wallet/debit" && method === "POST") {
-      const payload = parseRequestBody(options.body);
-      const amount = Number(payload.amount);
-      if (!Number.isFinite(amount) || amount <= 0) {
-        return { success: false, message: "Invalid debit amount." };
-      }
-      if (amount > mockWalletBalance) {
-        return { success: false, message: "Insufficient wallet balance." };
-      }
-      mockWalletBalance -= amount;
+  if (path === "/services" && method === "GET") {
+    return {
+      success: true,
+      services: services.map((entry) => ({
+        id: entry.id,
+        name: entry.name,
+        category: entry.category,
+        description: entry.description,
+        price: entry.priceMock,
+        currency: "NGN",
+        enabled: isServiceAvailable(entry),
+        nimc: isNimcService(entry),
+        available: isServiceAvailable(entry),
+        requiredRoles: Array.isArray(entry.requiredRole)
+          ? entry.requiredRole
+          : ["user", "staff", "admin"],
+        requestable: !entry.placeholder && !entry.page,
+      })),
+    };
+  }
+
+  if (path === "/services/history" && method === "GET") {
+    return {
+      success: true,
+      entries: mockHistory.map((item) => ({ ...item })),
+    };
+  }
+
+  if (path.startsWith("/services/") && method === "POST") {
+    const serviceId = path.slice("/services/".length);
+    const service = getServiceById(serviceId);
+    if (!service) {
+      throw new ApiError({
+        status: 404,
+        code: "SERVICE_NOT_FOUND",
+        message: "Service not found.",
+      });
+    }
+
+    if (isNimcService(service) && !isServiceAvailable(service)) {
+      throw new ApiError({
+        status: 403,
+        code: "NIMC_LICENCE_REQUIRED",
+        message: "Requires NIMC licence. NIMC Services are disabled.",
+      });
+    }
+
+    const idempotencyKey =
+      options.idempotencyKey ||
+      options.headers?.["Idempotency-Key"] ||
+      options.headers?.["idempotency-key"];
+
+    if (!idempotencyKey) {
+      throw new ApiError({
+        status: 400,
+        code: "IDEMPOTENCY_KEY_REQUIRED",
+        message: "Idempotency-Key header is required for service requests.",
+      });
+    }
+
+    if (mockIdempotency.has(idempotencyKey)) {
       return {
-        success: true,
+        ...mockIdempotency.get(idempotencyKey),
+        idempotentReplay: true,
+      };
+    }
+
+    const payload = parseRequestBody(options.body);
+    const inputs = payload.inputs || {};
+    const validationErrors = validateServiceInputs(service.inputs, inputs);
+    if (hasValidationErrors(validationErrors)) {
+      throw new ApiError({
+        status: 422,
+        code: "VALIDATION_ERROR",
+        message: "Please check the submitted details.",
+        details: { fields: validationErrors },
+      });
+    }
+
+    const amount = Number(service.priceMock) || 0;
+    if (amount > mockWalletBalance) {
+      throw new ApiError({
+        status: 402,
+        code: "INSUFFICIENT_BALANCE",
+        message: "Insufficient wallet balance.",
+      });
+    }
+
+    const balanceBefore = mockWalletBalance;
+    mockWalletBalance -= amount;
+    const balanceAfter = mockWalletBalance;
+    const maskedInputs = maskFields(service.inputs, inputs);
+    const providerResult = await executeProviderOperation(
+      service.providerKey,
+      inputs,
+      { mockMode: true },
+    );
+    const now = new Date().toISOString();
+    const requestId = `mock-req-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+    const response = {
+      success: true,
+      requestId,
+      serviceId: service.id,
+      serviceName: service.name,
+      status: "completed",
+      amount,
+      currency: "NGN",
+      balance: balanceAfter,
+      reference: providerResult.reference,
+      maskedInputs,
+      result: providerResult,
+    };
+
+    mockHistory = [
+      {
+        id: requestId,
+        serviceId: service.id,
+        serviceName: service.name,
+        category: service.category,
+        amount,
+        currency: "NGN",
+        status: "completed",
+        reference: providerResult.reference,
+        refundReference: null,
+        maskedInputs,
         mock: true,
-        debited: amount,
-        balance: mockWalletBalance,
-        reference: `MOCK-DEBIT-${Date.now()}`,
-        message: "Mock mode: fake wallet debit only.",
-      };
-    }
-    if (path === "/service-history" && method === "POST") {
-      const payload = parseRequestBody(options.body);
-      const entry = {
-        ...payload,
-        _id: `mock-history-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-        createdAt: payload.createdAt || new Date().toISOString(),
-      };
-      const existing = readServiceHistory();
-      writeServiceHistory([entry, ...existing]);
-      return { success: true, mock: true, entry };
-    }
+        createdAt: now,
+        completedAt: now,
+        refundedAt: null,
+      },
+      ...mockHistory,
+    ];
+
+    mockTransactions = [
+      {
+        id: `mock-tx-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        type: "debit",
+        reason: "service_purchase",
+        amount,
+        currency: "NGN",
+        balanceBefore,
+        balanceAfter,
+        status: "completed",
+        reference: `MOCK-DEBIT-${requestId}`,
+        serviceRequestId: requestId,
+        createdAt: now,
+      },
+      ...mockTransactions,
+    ];
+
+    mockIdempotency.set(idempotencyKey, response);
+    return response;
+  }
+
+  if (method !== "GET") {
     if (path.includes("/transactions/") && path.endsWith("/approve")) {
       return {
         success: true,
@@ -289,13 +447,23 @@ export async function mockRequest(endpoint, options = {}) {
     return demoTransactions.map((item) => ({ ...item }));
   }
   if (path === "/wallet") {
-    return { ...DEMO_WALLET, balance: mockWalletBalance };
+    return {
+      success: true,
+      wallet: {
+        balance: mockWalletBalance,
+        currency: "NGN",
+        updatedAt: DEMO_WALLET.updatedAt,
+      },
+      balance: mockWalletBalance,
+      currency: "NGN",
+      updatedAt: DEMO_WALLET.updatedAt,
+    };
   }
   if (path === "/wallet/transactions") {
-    return demoWalletTransactions.map((item) => ({ ...item }));
-  }
-  if (path === "/service-history") {
-    return readServiceHistory().map((item) => ({ ...item }));
+    return {
+      success: true,
+      transactions: mockTransactions.map((item) => ({ ...item })),
+    };
   }
   if (path.startsWith("/notifications/")) {
     return {

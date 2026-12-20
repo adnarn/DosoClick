@@ -118,6 +118,23 @@ describe("services endpoint", () => {
 
     expect(await dumpDatabase(ctx.db)).not.toContain(rawNin);
     expect(ctx.logs.join("")).not.toContain(rawNin);
+
+    const history = await ctx.request
+      .get("/api/services/history")
+      .set(user.authHeader);
+    expect(history.status).toBe(200);
+    expect(history.body.entries).toHaveLength(1);
+    expect(history.body.entries[0]).toMatchObject({
+      serviceId: "nin-verification",
+      serviceName: "NIN Verification",
+      amount: 1000,
+      currency: "NGN",
+      status: "completed",
+      maskedInputs: { nin: "12*******01" },
+      mock: true,
+    });
+    expect(history.body.entries[0]).not.toHaveProperty("sensitiveHashes");
+    expect(JSON.stringify(history.body)).not.toContain(rawNin);
   });
 
   it("produces the same salted hash for duplicate detection and a different hash for another value", async () => {
@@ -166,7 +183,7 @@ describe("services endpoint", () => {
       .set(user.authHeader)
       .set("Idempotency-Key", `invalid-${Date.now()}`)
       .send({ inputs: { nin: "12345" } });
-    expect(invalid.status).toBe(400);
+    expect(invalid.status).toBe(422);
     expect(invalid.body.error.code).toBe("VALIDATION_ERROR");
     expect(invalid.body.error.details.fields.nin).toMatch(/11-digit/);
     expect(JSON.stringify(invalid.body)).not.toContain("12345");
@@ -183,7 +200,8 @@ describe("services endpoint", () => {
       .set(user.authHeader)
       .set("Idempotency-Key", `no-inputs-${Date.now()}`)
       .send({});
-    expect(missingInputs.status).toBe(400);
+    expect(missingInputs.status).toBe(422);
+    expect(missingInputs.body.error.code).toBe("VALIDATION_ERROR");
 
     const wallet = await ctx.db
       .collection("wallets")
@@ -270,6 +288,10 @@ describe("services endpoint", () => {
       .collection("wallets")
       .findOne({ userId: user.user._id });
     expect(wallet.balance).toBe(4000);
+    const history = await built.request
+      .get("/api/services/history")
+      .set(user.authHeader);
+    expect(history.body.entries).toHaveLength(1);
   });
 
   it("prevents double debits under concurrent requests with the same Idempotency-Key", async () => {

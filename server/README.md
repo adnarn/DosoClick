@@ -87,6 +87,7 @@ Register/login/refresh return `{ user, tokenType, accessToken, refreshToken, exp
 | Method | Path | Auth | Description |
 | --- | --- | --- | --- |
 | `GET` | `/api/services` | Bearer | Sanitized server catalogue (no provider details) |
+| `GET` | `/api/services/history?limit=50` | Bearer | Current user's service request history (masked inputs only) |
 | `POST` | `/api/services/:serviceId` | Bearer | Run a service request |
 
 `POST /api/services/:serviceId` requires:
@@ -121,7 +122,7 @@ Replaying the same `Idempotency-Key` returns the stored result with `idempotentR
 - `wallets` holds the atomically updated balance; `transactions` is append-only with `type: "credit" | "debit"`, `reason`, `balanceBefore`, `balanceAfter`, and a unique `{ userId, idempotencyKey }` index.
 - Service reservation runs in a MongoDB transaction: it inserts the `service_requests` document, conditionally debits the wallet (`balance >= amount`), appends the debit ledger entry, and writes an audit log together.
 - If the provider fails, a second transaction marks the request `refunded`, appends a `credit` ledger entry with `reason: "refund"` and idempotency key `refund:<requestId>`, restores the balance, and writes a `service.refunded` audit log. The API returns `502` with `refunded: true` and `refundReference`; replaying the same key returns the same refunded state without another debit/refund.
-- Errors: `402 INSUFFICIENT_BALANCE`, `403 FORBIDDEN` / `SERVICE_DISABLED` / `NIMC_LICENCE_REQUIRED`, `400 VALIDATION_ERROR`, `404 SERVICE_NOT_FOUND`.
+- Errors: `402 INSUFFICIENT_BALANCE`, `403 FORBIDDEN` / `SERVICE_DISABLED` / `NIMC_LICENCE_REQUIRED`, `422 VALIDATION_ERROR`, `404 SERVICE_NOT_FOUND`, `502 PROVIDER_FAILED` (with automatic refund).
 
 ### Wallet funding webhook (placeholder provider)
 
@@ -163,11 +164,22 @@ The event is stored in `webhook_events` with a unique `eventId` and credited in 
 - `PROVIDER_MODE=unconfigured` uses the unconfigured adapter, which throws a clear `PROVIDER_NOT_CONFIGURED` error (leading to an automatic refund).
 - Real adapters should read credentials only from environment variables and implement the same interface via `createProviderAdapter`.
 
-## Tests
+## Tests & Smoke Script
 
 ```bash
-npm test
+npm test    # run Vitest integration/security tests
+npm run smoke   # end-to-end smoke test: server (test mode) + client API layer
 ```
+
+`npm run smoke` starts the Express server in test mode with an in-memory MongoDB replica set, loads `../client/src/api/client.js`, and verifies:
+
+1. Register (`POST /api/auth/register`)
+2. Login (`POST /api/auth/login`) with access token stored in memory
+3. Fund wallet via signed test webhook (`POST /api/webhooks/wallet-funding`)
+4. Run a mock NIN verification (`POST /api/services/nin-verification`) with `Idempotency-Key`
+5. Confirm balance dropped once and history has exactly one entry (masked NIN only)
+6. Replay the same `Idempotency-Key` and confirm no second debit
+7. Rotate refresh token and revoke it via `POST /api/auth/logout`
 
 Tests spin up an in-memory MongoDB replica set (`mongodb-memory-server`) so MongoDB transactions are exercised for real. Coverage includes:
 

@@ -1,15 +1,21 @@
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import { render, screen, waitFor, cleanup } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import { ApiProvider } from "@/contexts/ApiContext";
 import { AuthContext } from "@/contexts/AuthContext";
-import { DEMO_USER, DEMO_WALLET } from "@/utils/mockApi";
+import { DEMO_USER, DEMO_WALLET, resetMockState } from "@/utils/mockApi";
 import { formatNaira } from "@/utils/formatNaira";
 import WalletBalance from "@/components/WalletBalance";
 
+beforeEach(() => {
+  vi.stubEnv("VITE_USE_MOCK", "true");
+  resetMockState();
+});
+
 afterEach(() => {
   cleanup();
+  vi.unstubAllEnvs();
 });
 
 const renderWalletBalance = (user = DEMO_USER) =>

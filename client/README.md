@@ -1,55 +1,71 @@
 # DosaClick Client
 
-Standalone React + Vite dashboard shell for DosaClick.
+React + Vite dashboard integrated with the DosaClick Express + MongoDB backend (`../server`).
 
 ## Setup
 
 ```bash
 cd client
 npm install
+Copy-Item .env.example .env   # PowerShell (or: cp .env.example .env)
 ```
 
-### Preview the dashboard (login temporarily disabled)
+### Run against the backend (default)
 
-No login is required right now. Mock mode is enabled by default, so you can start the dev server directly:
+1. Start the backend server from `../server` (see [`../server/README.md`](../server/README.md)).
+2. Configure `client/.env`:
+
+```env
+VITE_USE_MOCK=false
+VITE_API_URL=http://127.0.0.1:4000/api
+VITE_ENABLE_NIMC_SERVICES=false
+```
+
+3. Start the Vite dev server:
 
 ```bash
 npm run dev
 ```
 
-Open the printed local URL, for example `http://localhost:3001`. The dashboard opens immediately using a demo superadmin preview user and obviously fake sample data; `/login` and `/forgot-password` redirect to the dashboard. The login page files are kept for when the auth backend is added later. (DosaClick uses port 3001 so it does not collide with other local dev servers on port 3000.)
+Open `http://127.0.0.1:3001`. Unauthenticated visitors are redirected to `/login`.
 
-To use a `.env` file, copy `.env.example` to `.env` (for example `Copy-Item .env.example .env` in PowerShell). Keep `VITE_USE_MOCK=true` for preview data.
+- Access tokens are kept **in memory only** (`src/api/tokenStore.js`).
+- Refresh tokens rotate via `POST /api/auth/refresh` on page reload or `401`.
+- Logout calls `POST /api/auth/logout` to revoke the refresh token server-side.
+- All wallet balances, debits, refunds, and service history come strictly from the server.
+- Service submissions call `POST /api/services/:serviceId` with a fresh `Idempotency-Key` per submit and surface clear errors for `402` (insufficient balance), `403` (NIMC licence or role), `422` (validation), and `502` (provider failure with automatic refund).
+- The Wallet page displays server balance and ledger entries; Fund Wallet stays a placeholder until a payment provider is selected.
+- The History page reads `GET /api/services/history` and renders masked inputs only.
 
-### Run against a real backend (later)
+### Pure-frontend demo mode (dev only)
 
-In `client/.env`, set:
+For local UI demos without a running backend, set `VITE_USE_MOCK=true` in `client/.env`:
 
 ```env
-VITE_USE_MOCK=false
-VITE_API_URL=https://your-api.example.com/api
-VITE_SOCKET_URL=https://your-api.example.com
+VITE_USE_MOCK=true
 ```
 
-When `VITE_API_URL` is unset and mock mode is off, API calls fail with a clear configuration message. There is no built-in third-party fallback URL.
+> **Production safeguard:** `npm run build` (`vite build` in production mode) intentionally fails if `VITE_USE_MOCK=true` is set in `.env` or the shell environment. Set `VITE_USE_MOCK=false` and configure `VITE_API_URL` for production builds.
 
 ### Service catalogue and NIMC flag
 
-The sidebar, dashboard quick actions, route table, and service search are all generated from `src/config/services.js`.
+The sidebar, dashboard quick actions, route table, and service search are generated from `src/config/services.js`.
 
-- `VITE_ENABLE_NIMC_SERVICES=false` (default): NIMC Services appear disabled with a "Requires NIMC licence" badge, their routes redirect to a notice page, and no API requests are made for them.
-- Provider settings are placeholders in `client/.env.example`; the mock adapter is used when `VITE_USE_MOCK=true`, and no real provider keys or URLs are included in the code.
+- `VITE_ENABLE_NIMC_SERVICES=false` (default): NIMC Services appear disabled with a "Requires NIMC licence" badge, routes redirect to a notice page, and no API requests are sent for them.
+- Server roles are `user`, `staff`, and `admin`.
 
 ## Scripts
 
 ```bash
-npm run dev      # start Vite dev server
-npm test         # run Vitest (52 tests)
-npm run build    # production build
+npm run dev      # start Vite dev server on port 3001
+npm test         # run Vitest unit/component tests
+npm run lint     # run ESLint
+npm run build    # production build (fails if VITE_USE_MOCK=true)
 npm run preview  # preview production build
 ```
 
 ## Notes
 
 - `.env` files are ignored by git; only `.env.example` is committed.
+- End-to-end integration smoke script lives in `../server/scripts/smoke.mjs` (`npm run smoke` from `server/`).
 - Removed modules and follow-up notes are in [`TODO.md`](./TODO.md).

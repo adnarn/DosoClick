@@ -1,11 +1,12 @@
 import { useState, useEffect } from "react"
 import { useAuth } from "../../contexts/AuthContext"
-import { useNavigate, useSearchParams } from "react-router-dom"
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom"
 import { toast } from "react-toastify"
 
 export default function LoginPage() {
   const { login, loading, mockMode } = useAuth()
   const navigate = useNavigate()
+  const location = useLocation()
   const [searchParams] = useSearchParams()
 
   const [formData, setFormData] = useState({
@@ -13,6 +14,8 @@ export default function LoginPage() {
     password: "",
   })
   const [error, setError] = useState(null)
+
+  const redirectTo = location.state?.from?.pathname || "/"
 
   // Handle session expired message
   useEffect(() => {
@@ -31,7 +34,7 @@ export default function LoginPage() {
     setError(null)
     const result = await login(formData)
     if (result.success) {
-      navigate("/")
+      navigate(redirectTo, { replace: true })
     } else {
       setError(result.message || "Login failed.")
     }

@@ -43,12 +43,12 @@ export const BottomNav = () => {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, []);
 
-  const role = currentUser?.role || "arena_staff";
+  const role = currentUser?.role || "user";
 
   let primaryLinks = [];
   let moreLinks = [];
 
-  if (role === "superadmin") {
+  if (role === "admin") {
     primaryLinks = [
       { to: "/", label: "Home", icon: LayoutDashboard, exact: true },
       { to: "/reports", label: "Reports", icon: BarChart3 },
@@ -61,7 +61,7 @@ export const BottomNav = () => {
         to: "/notifications",
         label: "Notifications",
         icon: Bell,
-        description: "View sample notifications",
+        description: "View notifications",
         color: "text-blue-500 bg-blue-50 dark:bg-blue-950/50",
       },
       {
@@ -93,14 +93,12 @@ export const BottomNav = () => {
         color: "text-purple-500 bg-purple-50 dark:bg-purple-950/50",
       },
     ];
-  } else if (role === "arena_owner" || role === "arena_manager") {
+  } else if (role === "staff") {
     primaryLinks = [
       { to: "/", label: "Home", icon: LayoutDashboard, exact: true },
       { to: "/reports", label: "Reports", icon: BarChart3 },
+      { to: "/users", label: "Staff", icon: Users },
       { to: "/profile", label: "Profile", icon: User },
-      ...(role === "arena_manager"
-        ? [{ to: "/users", label: "Staff", icon: Users }]
-        : []),
     ];
 
     moreLinks = [
@@ -108,20 +106,16 @@ export const BottomNav = () => {
         to: "/notifications",
         label: "Notifications",
         icon: Bell,
-        description: "View sample notifications",
+        description: "View notifications",
         color: "text-blue-500 bg-blue-50 dark:bg-blue-950/50",
       },
-      ...(role === "arena_manager"
-        ? [
-            {
-              to: "/settings",
-              label: "Settings",
-              icon: Settings,
-              description: "Dashboard preferences",
-              color: "text-slate-500 bg-slate-100 dark:bg-slate-800",
-            },
-          ]
-        : []),
+      {
+        to: "/settings",
+        label: "Settings",
+        icon: Settings,
+        description: "Dashboard preferences",
+        color: "text-slate-500 bg-slate-100 dark:bg-slate-800",
+      },
       {
         to: "/profile",
         label: "My Profile",
@@ -141,7 +135,7 @@ export const BottomNav = () => {
         to: "/notifications",
         label: "Notifications",
         icon: Bell,
-        description: "View sample notifications",
+        description: "View notifications",
         color: "text-blue-500 bg-blue-50 dark:bg-blue-950/50",
       },
     ];
@@ -306,10 +300,9 @@ export const BottomNav = () => {
                       <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-medium bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-300">
                         <ShieldCheck className="w-3 h-3 mr-0.5" />
                         {{
-                          superadmin: "Super Admin",
-                          arena_owner: "Owner",
-                          arena_manager: "Manager",
-                          arena_staff: "Staff",
+                          admin: "Admin",
+                          staff: "Staff",
+                          user: "User",
                         }[role] || "User"}
                       </span>
                     </div>

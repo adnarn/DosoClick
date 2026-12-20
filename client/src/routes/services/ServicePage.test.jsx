@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
   cleanup,
   fireEvent,
@@ -9,9 +9,9 @@ import {
 } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
-import ApiContext from "@/contexts/ApiContext";
-import { ApiProvider } from "@/contexts/ApiContext";
+import ApiContext, { ApiProvider } from "@/contexts/ApiContext";
 import { AuthContext } from "@/contexts/AuthContext";
+import { ApiError } from "@/api/errors";
 import { getServiceById } from "@/config/services";
 import ServicePage from "@/routes/services/ServicePage";
 import {
@@ -21,16 +21,41 @@ import {
 } from "@/utils/mockApi";
 import { formatNaira } from "@/utils/formatNaira";
 
+beforeEach(() => {
+  vi.stubEnv("VITE_USE_MOCK", "true");
+  resetMockState();
+});
+
 afterEach(() => {
   cleanup();
   localStorage.clear();
   resetMockState();
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
+
+const makeApi = (overrides = {}) => ({
+  loading: false,
+  error: null,
+  mockMode: false,
+  apiConfigured: true,
+  apiBaseUrl: "http://127.0.0.1:4000/api",
+  get: vi.fn((path) => {
+    if (path === "/wallet") return Promise.resolve({ balance: 50000 });
+    if (path === "/services") return Promise.resolve({ services: [] });
+    return Promise.resolve({});
+  }),
+  post: vi.fn(),
+  put: vi.fn(),
+  patch: vi.fn(),
+  del: vi.fn(),
+  refreshTokens: vi.fn(),
+  ...overrides,
 });
 
 const renderService = (serviceId, apiOverride) => {
   const service = getServiceById(serviceId);
-  const user = { role: "superadmin" };
+  const user = { id: "user-1", role: "admin" };
 
   const ui = (
     <AuthContext.Provider
@@ -43,7 +68,9 @@ const renderService = (serviceId, apiOverride) => {
   );
 
   if (apiOverride) {
-    return render(<ApiContext.Provider value={apiOverride}>{ui}</ApiContext.Provider>);
+    return render(
+      <ApiContext.Provider value={apiOverride}>{ui}</ApiContext.Provider>,
+    );
   }
 
   return render(<ApiProvider>{ui}</ApiProvider>);
@@ -66,7 +93,7 @@ describe("Generic ServicePage form", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("confirms price, debits the mock wallet, returns a fake masked result and records history", async () => {
+  it("submits through POST /services/:serviceId, displays masked result and server history", async () => {
     const consoleSpy = vi.spyOn(console, "log");
     const errorSpy = vi.spyOn(console, "error");
     const service = getServiceById("nin-verification");
@@ -103,10 +130,10 @@ describe("Generic ServicePage form", () => {
     expect(document.body.textContent).toContain("12*******01");
     expect(document.body.textContent).not.toContain(rawNin);
 
-    const history = await mockRequest("/service-history");
-    expect(history).toHaveLength(1);
-    expect(history[0].serviceId).toBe("nin-verification");
-    expect(history[0].inputs.nin).toBe("12*******01");
+    const history = await mockRequest("/services/history");
+    expect(history.entries).toHaveLength(1);
+    expect(history.entries[0].serviceId).toBe("nin-verification");
+    expect(history.entries[0].maskedInputs.nin).toBe("12*******01");
     expect(JSON.stringify(history)).not.toContain(rawNin);
 
     const wallet = await mockRequest("/wallet");
@@ -118,18 +145,16 @@ describe("Generic ServicePage form", () => {
     expect(loggedOutput).not.toContain(rawNin);
   });
 
-  it("shows an error state when the wallet debit fails", async () => {
-    const api = {
-      loading: false,
-      error: null,
-      mockMode: true,
-      apiConfigured: false,
-      get: vi.fn().mockResolvedValue({ balance: 50000 }),
-      post: vi.fn().mockRejectedValue(new Error("Wallet debit failed.")),
-      put: vi.fn(),
-      patch: vi.fn(),
-      del: vi.fn(),
-    };
+  it("sends a fresh Idempotency-Key per submit and handles 402 insufficient balance", async () => {
+    const api = makeApi({
+      post: vi.fn().mockRejectedValue(
+        new ApiError({
+          status: 402,
+          code: "INSUFFICIENT_BALANCE",
+          message: "Insufficient wallet balance.",
+        }),
+      ),
+    });
 
     renderService("bvn-verification", api);
 
@@ -146,11 +171,145 @@ describe("Generic ServicePage form", () => {
     );
 
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("Wallet debit failed.");
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(api.post).toHaveBeenCalledWith("/wallet/debit", {
-      amount: getServiceById("bvn-verification").priceMock,
-      serviceId: "bvn-verification",
+    expect(alert.textContent).toContain("Insufficient wallet balance");
+    expect(screen.getByRole("link", { name: /go to wallet/i }).getAttribute("href")).toBe("/wallet");
+    expect(api.post).toHaveBeenCalledWith(
+      "/services/bvn-verification",
+      { inputs: { bvn: "12345678901" } },
+      expect.objectContaining({ idempotencyKey: expect.any(String) }),
+    );
+
+    const firstKey = api.post.mock.calls[0][2].idempotencyKey;
+    expect(firstKey.length).toBeGreaterThan(5);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Continue to payment" }),
+    );
+    const secondDialog = await screen.findByRole("dialog");
+    fireEvent.click(
+      within(secondDialog).getByRole("button", { name: "Pay & continue" }),
+    );
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+    expect(api.post.mock.calls[1][2].idempotencyKey).not.toBe(firstKey);
+  });
+
+  it("handles 403 licence/role errors clearly", async () => {
+    const api = makeApi({
+      post: vi.fn().mockRejectedValue(
+        new ApiError({
+          status: 403,
+          code: "NIMC_LICENCE_REQUIRED",
+          message: "Requires NIMC licence. NIMC Services are disabled.",
+        }),
+      ),
+    });
+
+    renderService("nin-verification", api);
+    fireEvent.change(screen.getByLabelText("NIN"), {
+      target: { value: "12345678901" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Continue to payment" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Pay & continue" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Requires NIMC licence");
+  });
+
+  it("maps 422 server validation errors back onto the form fields", async () => {
+    const api = makeApi({
+      post: vi.fn().mockRejectedValue(
+        new ApiError({
+          status: 422,
+          code: "VALIDATION_ERROR",
+          message: "Please check the submitted details.",
+          details: { fields: { nin: "Server rejected this NIN format." } },
+        }),
+      ),
+    });
+
+    renderService("nin-verification", api);
+    fireEvent.change(screen.getByLabelText("NIN"), {
+      target: { value: "12345678901" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Continue to payment" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Pay & continue" }));
+
+    expect(
+      await screen.findByText("Server rejected this NIN format."),
+    ).toBeTruthy();
+  });
+
+  it("shows automatic refund notice when the provider fails (502)", async () => {
+    const api = makeApi({
+      post: vi.fn().mockRejectedValue(
+        new ApiError({
+          status: 502,
+          code: "PROVIDER_FAILED",
+          message: "Provider request failed. Your wallet has been refunded.",
+          data: {
+            refunded: true,
+            refundReference: "REFUND-abc123",
+            requestedAmount: 1000,
+            balance: 50000,
+          },
+        }),
+      ),
+    });
+
+    renderService("nin-verification", api);
+    fireEvent.change(screen.getByLabelText("NIN"), {
+      target: { value: "12345678901" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Continue to payment" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Pay & continue" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Provider failed — wallet refunded");
+    expect(alert.textContent).toContain("REFUND-abc123");
+    expect(alert.textContent).toContain(formatNaira(1000));
+  });
+
+  it("disables submit button while request is pending to prevent double clicks", async () => {
+    let resolvePost;
+    const postPromise = new Promise((resolve) => {
+      resolvePost = resolve;
+    });
+    const api = makeApi({ post: vi.fn().mockReturnValue(postPromise) });
+
+    renderService("nin-verification", api);
+    fireEvent.change(screen.getByLabelText("NIN"), {
+      target: { value: "12345678901" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Continue to payment" }));
+
+    const dialog = await screen.findByRole("dialog");
+    const payButton = within(dialog).getByRole("button", {
+      name: "Pay & continue",
+    });
+    fireEvent.click(payButton);
+    fireEvent.click(payButton);
+
+    expect(api.post).toHaveBeenCalledTimes(1);
+    expect(payButton.disabled).toBe(true);
+
+    resolvePost({
+      success: true,
+      serviceName: "NIN Verification",
+      status: "completed",
+      amount: 1000,
+      balance: 49000,
+      reference: "MOCK-NIN-0001",
+      maskedInputs: { nin: "12*******01" },
+      result: { mock: true, title: "Mock NIN verification result", message: "Mock only." },
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { name: "Mock NIN verification result" }),
+      ).toBeTruthy();
     });
   });
 

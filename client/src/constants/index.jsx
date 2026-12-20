@@ -17,8 +17,8 @@ import {
     Wallet,
 } from "lucide-react";
 
-const ALL_ROLES = ["arena_owner", "arena_manager", "arena_staff", "superadmin"];
-const TEAM_ROLES = ["arena_owner", "arena_manager", "superadmin"];
+const ALL_ROLES = ["user", "staff", "admin"];
+const TEAM_ROLES = ["staff", "admin"];
 
 /**
  * Primary workspace navigation used by the restyled sidebar.
@@ -154,7 +154,7 @@ export const navbarLinks = [
                 label: "Reports",
                 icon: BarChart3,
                 path: "/reports",
-                roles: ["arena_owner", "superadmin", "arena_manager"],
+                roles: ["staff", "admin"],
             },
             {
                 label: "Notifications",
@@ -171,25 +171,25 @@ export const navbarLinks = [
                 label: "Create Manager",
                 icon: UserPlus,
                 path: "/create-manager-arena",
-                roles: ["superadmin"],
+                roles: ["admin"],
             },
             {
                 label: "Managers",
                 icon: Users,
                 path: "/managers-list",
-                roles: ["superadmin"],
+                roles: ["admin"],
             },
             {
                 label: "Saved Passwords",
                 icon: Key,
                 path: "/saved-passwords",
-                roles: ["superadmin"],
+                roles: ["admin"],
             },
             {
                 label: "Transactions",
                 icon: FileText,
                 path: "/transactions",
-                roles: ["superadmin"],
+                roles: ["admin"],
             },
         ],
     },
@@ -200,8 +200,7 @@ export const navbarLinks = [
                 label: "Staff Management",
                 icon: Users,
                 path: "/users",
-                roles: ["arena_manager"],
-                staffRoles: ["manager"],
+                roles: ["staff", "admin"],
             },
         ],
     },
@@ -223,7 +222,7 @@ export const navbarLinks = [
                 label: "Settings",
                 icon: Settings,
                 path: "/settings",
-                roles: ["arena_manager", "superadmin"],
+                roles: ["staff", "admin"],
             },
         ],
     },

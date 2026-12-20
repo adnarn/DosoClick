@@ -18,6 +18,22 @@ const statusClasses = {
   completed: "bg-emerald-500/10 text-emerald-500",
   pending: "bg-amber-500/10 text-amber-500",
   failed: "bg-rose-500/10 text-rose-500",
+  refunded: "bg-amber-500/10 text-amber-500",
+};
+
+const formatTransactionTitle = (tx) => {
+  if (tx.title) return tx.title;
+  const reasonMap = {
+    wallet_funding: "Wallet funding",
+    service_purchase: "Service purchase",
+    refund: "Automatic refund",
+    test_funding: "Test funding",
+  };
+  if (tx.reason && reasonMap[tx.reason]) return reasonMap[tx.reason];
+  if (tx.reason) return String(tx.reason).replace(/_/g, " ");
+  if (tx.type === "credit") return "Wallet credit";
+  if (tx.type === "debit") return "Wallet debit";
+  return tx.reference || tx.paymentId || "Transaction";
 };
 
 const DashboardPage = () => {
@@ -129,7 +145,7 @@ const DashboardPage = () => {
         <div className="flex items-center justify-between gap-3 border-b border-line p-4 sm:p-5">
           <h2 className="font-semibold text-ink">Recent transactions</h2>
           <Link
-            to="/history"
+            to="/wallet"
             className="text-sm font-medium text-accent transition-colors hover:text-accent/80"
           >
             View all →
@@ -146,12 +162,15 @@ const DashboardPage = () => {
               const status = String(
                 transaction.status || "pending",
               ).toLowerCase();
+              const isCredit = transaction.type === "credit";
+              const isDebit = transaction.type === "debit";
 
               return (
                 <li
                   key={
-                    transaction._id ||
                     transaction.id ||
+                    transaction._id ||
+                    transaction.reference ||
                     transaction.paymentId
                   }
                   className="flex items-center justify-between gap-4 p-4 sm:px-5"
@@ -162,11 +181,10 @@ const DashboardPage = () => {
                     </span>
                     <div className="min-w-0">
                       <p className="truncate text-sm font-medium text-ink">
-                        {transaction.title ||
-                          transaction.paymentId ||
-                          "Transaction"}
+                        {formatTransactionTitle(transaction)}
                       </p>
                       <p className="truncate text-xs text-muted">
+                        {transaction.reference ? `${transaction.reference} · ` : ""}
                         {transaction.createdAt
                           ? new Date(transaction.createdAt).toLocaleString()
                           : ""}
@@ -175,7 +193,17 @@ const DashboardPage = () => {
                   </div>
 
                   <div className="text-right">
-                    <p className="text-sm font-semibold text-ink">
+                    <p
+                      className={cn(
+                        "text-sm font-semibold tabular-nums",
+                        isCredit
+                          ? "text-emerald-500"
+                          : isDebit
+                            ? "text-ink"
+                            : "text-ink",
+                      )}
+                    >
+                      {isCredit ? "+" : isDebit ? "-" : ""}
                       {formatNaira(transaction.amount)}
                     </p>
                     <span

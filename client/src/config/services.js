@@ -33,13 +33,8 @@ import {
  * registered in `src/services/providers/index.js`.
  */
 
-export const ALL_ROLES = [
-  "arena_owner",
-  "arena_manager",
-  "arena_staff",
-  "superadmin",
-];
-export const TEAM_ROLES = ["arena_owner", "arena_manager", "superadmin"];
+export const ALL_ROLES = ["user", "staff", "admin"];
+export const TEAM_ROLES = ["staff", "admin"];
 
 export const NIMC_CATEGORY_ID = "nimc";
 export const NIMC_DISABLED_REASON = "Requires NIMC licence";

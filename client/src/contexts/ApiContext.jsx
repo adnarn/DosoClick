@@ -1,155 +1,132 @@
-import { createContext, useContext, useState, useCallback } from "react"
-import { mockRequest } from "@/utils/mockApi"
+import { createContext, useCallback, useContext, useMemo, useState } from "react";
+import PropTypes from "prop-types";
 
-const ApiContext = createContext()
+import { createApiClient } from "@/api/client";
+import { ApiError } from "@/api/errors";
+import { mockRequest } from "@/utils/mockApi";
 
-// Preview mode is the default until a login/backend is configured. Explicitly
-// set VITE_USE_MOCK=false to connect a real API.
-const USE_MOCK = import.meta.env.VITE_USE_MOCK !== "false"
-const API_BASE_URL = (import.meta.env.VITE_API_URL || "").replace(/\/+$/, "")
-const AUTH_STORAGE_KEY = "dosaclick_user"
+const ApiContext = createContext();
+
+const isMockMode = () =>
+  String(import.meta.env?.VITE_USE_MOCK ?? "false").trim().toLowerCase() ===
+  "true";
+
+const getApiBaseUrl = () =>
+  String(import.meta.env?.VITE_API_URL || "")
+    .trim()
+    .replace(/\/+$/, "");
 
 export const useApi = () => {
-  const context = useContext(ApiContext)
+  const context = useContext(ApiContext);
   if (!context) {
-    throw new Error("useApi must be used within an ApiProvider")
+    throw new Error("useApi must be used within an ApiProvider");
   }
-  return context
-}
+  return context;
+};
 
 export const ApiProvider = ({ children }) => {
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState(null)
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(null);
+  const mockMode = isMockMode();
+  const apiBaseUrl = getApiBaseUrl();
+  const apiClient = useMemo(
+    () => createApiClient({ baseUrl: apiBaseUrl }),
+    [apiBaseUrl],
+  );
 
   const fetchData = useCallback(
     async (endpoint, options = {}) => {
-      setLoading(true)
-      setError(null)
+      setLoading(true);
+      setError(null);
       try {
-        if (USE_MOCK) {
-          return await mockRequest(endpoint, options)
+        if (mockMode) {
+          return await mockRequest(endpoint, options);
         }
 
-        if (!API_BASE_URL) {
-          throw new Error(
-            "API is not configured. Set VITE_API_URL in client/.env or enable mock mode with VITE_USE_MOCK=true.",
-          )
+        if (!apiBaseUrl) {
+          throw new ApiError({
+            status: 0,
+            code: "API_NOT_CONFIGURED",
+            message:
+              "API is not configured. Set VITE_API_URL in client/.env or enable mock mode with VITE_USE_MOCK=true.",
+          });
         }
 
-        const headers = {
-          "Content-Type": "application/json",
-          ...options.headers,
-        }
-
-        // Retrieve token directly from localStorage here
-        let token = null
-        try {
-          const storedUser = localStorage.getItem(AUTH_STORAGE_KEY)
-          if (storedUser) {
-            const user = JSON.parse(storedUser)
-            token = user.token
-          }
-        } catch (err) {
-          console.error("Failed to read user from local storage in ApiContext:", err)
-        }
-
-        if (token) {
-          headers["Authorization"] = `Bearer ${token}`
-        }
-
-        // If sending FormData, let the browser set the Content-Type (with boundary)
-        if (options.body && typeof FormData !== "undefined" && options.body instanceof FormData) {
-          delete headers["Content-Type"]
-        }
-
-        const response = await fetch(`${API_BASE_URL}${endpoint}`, {
-          headers,
-          ...options,
-        })
-
-        if (!response.ok) {
-          const errorData = await response.json().catch(() => ({}))
-
-          if (response.status === 401 && errorData.code === "TOKEN_EXPIRED") {
-            localStorage.removeItem(AUTH_STORAGE_KEY)
-
-            if (typeof window !== "undefined") {
-              console.error("Session expired. Redirecting to login...")
-              const currentPath = window.location.pathname
-              if (!currentPath.includes("/login")) {
-                window.location.href = "/login?message=session_expired"
-              }
-            }
-          }
-
-          throw new Error(errorData.message || `HTTP error! status: ${response.status}`)
-        }
-
-        return await response.json()
+        return await apiClient.request(endpoint, options);
       } catch (err) {
-        if (err?.name === "AbortError") throw err
-        setError(err.message)
-        console.error("API Error:", err)
-        throw err
+        if (err?.name === "AbortError") throw err;
+        setError(err?.message || "Request failed.");
+        throw err;
       } finally {
-        setLoading(false)
+        setLoading(false);
       }
     },
-    [],
-  )
+    [apiBaseUrl, apiClient, mockMode],
+  );
 
   const get = useCallback(
-    (endpoint, options = {}) => fetchData(endpoint, { method: "GET", ...options }),
+    (endpoint, options = {}) =>
+      fetchData(endpoint, { ...options, method: "GET" }),
     [fetchData],
-  )
+  );
   const post = useCallback(
-    (endpoint, body) =>
-      fetchData(endpoint, {
-        method: "POST",
-        body:
-          body && typeof FormData !== "undefined" && body instanceof FormData
-            ? body
-            : JSON.stringify(body),
-      }),
+    (endpoint, body, options = {}) =>
+      fetchData(endpoint, { ...options, method: "POST", body }),
     [fetchData],
-  )
+  );
   const put = useCallback(
-    (endpoint, body) =>
-      fetchData(endpoint, {
-        method: "PUT",
-        body:
-          body && typeof FormData !== "undefined" && body instanceof FormData
-            ? body
-            : JSON.stringify(body),
-      }),
+    (endpoint, body, options = {}) =>
+      fetchData(endpoint, { ...options, method: "PUT", body }),
     [fetchData],
-  )
+  );
   const patch = useCallback(
-    (endpoint, body) =>
-      fetchData(endpoint, {
-        method: "PATCH",
-        body:
-          body && typeof FormData !== "undefined" && body instanceof FormData
-            ? body
-            : JSON.stringify(body),
-      }),
+    (endpoint, body, options = {}) =>
+      fetchData(endpoint, { ...options, method: "PATCH", body }),
     [fetchData],
-  )
-  const del = useCallback((endpoint) => fetchData(endpoint, { method: "DELETE" }), [fetchData])
+  );
+  const del = useCallback(
+    (endpoint, options = {}) =>
+      fetchData(endpoint, { ...options, method: "DELETE" }),
+    [fetchData],
+  );
 
-  const value = {
-    loading,
-    error,
-    mockMode: USE_MOCK,
-    apiConfigured: Boolean(API_BASE_URL),
-    get,
-    post,
-    put,
-    patch,
-    del,
-  }
+  const refreshTokens = useCallback(async () => {
+    if (mockMode) {
+      return mockRequest("/auth/refresh", { method: "POST" });
+    }
+    if (!apiBaseUrl) {
+      throw new ApiError({
+        status: 0,
+        code: "API_NOT_CONFIGURED",
+        message:
+          "API is not configured. Set VITE_API_URL in client/.env or enable mock mode with VITE_USE_MOCK=true.",
+      });
+    }
+    return apiClient.refreshTokens();
+  }, [apiBaseUrl, apiClient, mockMode]);
 
-  return <ApiContext.Provider value={value}>{children}</ApiContext.Provider>
-}
+  const value = useMemo(
+    () => ({
+      loading,
+      error,
+      mockMode,
+      apiConfigured: Boolean(apiBaseUrl),
+      apiBaseUrl,
+      get,
+      post,
+      put,
+      patch,
+      del,
+      refreshTokens,
+    }),
+    [apiBaseUrl, del, error, get, loading, mockMode, patch, post, put, refreshTokens],
+  );
 
-export default ApiContext
+  return <ApiContext.Provider value={value}>{children}</ApiContext.Provider>;
+};
+
+ApiProvider.propTypes = {
+  children: PropTypes.node.isRequired,
+};
+
+export default ApiContext;

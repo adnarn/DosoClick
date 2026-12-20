@@ -36,7 +36,7 @@ const renderWithContexts = (api, ui, initialEntries = ["/"]) =>
     <ApiContext.Provider value={api}>
       <AuthContext.Provider
         value={{
-          currentUser: { role: "superadmin" },
+          currentUser: { role: "admin" },
           logout: vi.fn(),
           mockMode: true,
         }}

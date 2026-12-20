@@ -26,6 +26,9 @@ export const notFound = (code, message) =>
 export const conflict = (code, message, details) =>
   new AppError(409, code, message, details);
 
+export const unprocessable = (code, message, details) =>
+  new AppError(422, code, message, details);
+
 export const isDuplicateKeyError = (error) => {
   if (!error) return false;
   if (error.code === 11000 || error.code === 11001) return true;

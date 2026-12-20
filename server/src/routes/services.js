@@ -6,8 +6,10 @@ import {
   buildCompletedResponse,
   buildRefundResponse,
   executeServiceRequest,
+  listServiceHistory,
 } from "../services/serviceRequests.js";
-import { badRequest, forbidden, notFound } from "../utils/errors.js";
+import { badRequest, forbidden, notFound, unprocessable } from "../utils/errors.js";
+import { toObjectId } from "../utils/ids.js";
 
 const IDEMPOTENCY_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
 
@@ -52,6 +54,18 @@ export const createServicesRouter = (deps) => {
         };
       });
       res.status(200).json({ success: true, services: list });
+    }),
+  );
+
+  router.get(
+    "/history",
+    asyncHandler(async (req, res) => {
+      const userId = toObjectId(req.user.id);
+      if (!userId) throw badRequest("INVALID_USER", "Invalid authenticated user.");
+      const entries = await listServiceHistory(db, userId, {
+        limit: req.query.limit,
+      });
+      res.status(200).json({ success: true, entries });
     }),
   );
 
@@ -117,7 +131,7 @@ export const createServicesRouter = (deps) => {
 
       const inputs = req.body?.inputs;
       if (!inputs || typeof inputs !== "object" || Array.isArray(inputs)) {
-        throw badRequest(
+        throw unprocessable(
           "VALIDATION_ERROR",
           "Please check the submitted details.",
           { fields: { inputs: "Inputs must be an object." } },

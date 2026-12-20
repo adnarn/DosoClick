@@ -11,18 +11,14 @@ import {
 import ServicePage from "@/routes/services/ServicePage";
 import ServiceUnavailablePage from "@/routes/services/ServiceUnavailablePage";
 import HistoryPage from "@/routes/history/page";
+import WalletPage from "@/routes/wallet/page";
 import UsersPage from "@/routes/users/page";
 import PlaceholderPage from "@/routes/placeholder/page";
 
 const renderCustomPage = (page) => {
   switch (page) {
     case "wallet":
-      return (
-        <PlaceholderPage
-          title="Wallet"
-          description="Fund your wallet and view your balance."
-        />
-      );
+      return <WalletPage />;
     case "history":
       return <HistoryPage />;
     case "team":

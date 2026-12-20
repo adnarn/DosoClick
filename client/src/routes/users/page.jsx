@@ -13,10 +13,9 @@ import {
 } from "lucide-react";
 
 const ROLE_LABELS = {
-  superadmin: "Super Admin",
-  arena_owner: "Owner",
-  arena_manager: "Manager",
-  arena_staff: "Staff",
+  admin: "Admin",
+  staff: "Staff",
+  user: "User",
 };
 
 const EMPTY_FORM = {
@@ -103,7 +102,7 @@ const UsersPage = () => {
       } else {
         await post("/users/add-staff", {
           ...formData,
-          role: "arena_staff",
+          role: "staff",
         });
         toast.success("Staff member added successfully");
       }

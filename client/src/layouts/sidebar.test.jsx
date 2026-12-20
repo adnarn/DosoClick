@@ -38,7 +38,7 @@ const renderSidebar = (
 
 describe("Sidebar", () => {
   it("shows uppercase category labels and expandable service groups", () => {
-    renderSidebar({ role: "superadmin" });
+    renderSidebar({ role: "admin" });
 
     expect(screen.getByText("Workspace")).toBeTruthy();
     expect(screen.getByRole("link", { name: "Dashboard" })).toBeTruthy();
@@ -87,7 +87,7 @@ describe("Sidebar", () => {
 
   it("auto-expands the active group and marks the active item", () => {
     renderSidebar(
-      { role: "superadmin" },
+      { role: "admin" },
       { initialEntry: "/waec/result-check" },
     );
 
@@ -100,7 +100,7 @@ describe("Sidebar", () => {
   });
 
   it("remembers which categories were left open", () => {
-    renderSidebar({ role: "superadmin" });
+    renderSidebar({ role: "admin" });
 
     fireEvent.click(screen.getByRole("button", { name: "WAEC" }));
     expect(
@@ -111,7 +111,7 @@ describe("Sidebar", () => {
     );
 
     cleanup();
-    renderSidebar({ role: "superadmin" });
+    renderSidebar({ role: "admin" });
 
     expect(
       screen.getByRole("link", { name: "Result Check" }),
@@ -124,7 +124,7 @@ describe("Sidebar", () => {
   });
 
   it("filters services from the search box", () => {
-    renderSidebar({ role: "superadmin" });
+    renderSidebar({ role: "admin" });
 
     const search = screen.getByLabelText("Search services");
     fireEvent.change(search, { target: { value: "waec" } });
@@ -144,7 +144,7 @@ describe("Sidebar", () => {
   });
 
   it("renders NIMC services disabled with a licence badge when the flag is off", () => {
-    renderSidebar({ role: "superadmin" });
+    renderSidebar({ role: "admin" });
 
     fireEvent.click(
       screen.getByRole("button", { name: "NIMC Services" }),
@@ -162,7 +162,7 @@ describe("Sidebar", () => {
   });
 
   it("hides Team Management from roles that cannot manage a team", () => {
-    renderSidebar({ role: "arena_staff", staffRole: "staff" });
+    renderSidebar({ role: "user" });
 
     expect(screen.getByRole("link", { name: "Dashboard" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Account" }));
@@ -176,7 +176,7 @@ describe("Sidebar", () => {
   });
 
   it("shows tooltips on the collapsed rail", () => {
-    renderSidebar({ role: "superadmin" }, { collapsed: true });
+    renderSidebar({ role: "admin" }, { collapsed: true });
 
     const dashboard = screen.getByRole("link", { name: "Dashboard" });
     expect(dashboard.getAttribute("title")).toBe("Dashboard");
@@ -196,7 +196,7 @@ describe("Sidebar", () => {
   });
 
   it("pins a Sign out button that calls logout", () => {
-    const { logout } = renderSidebar({ role: "superadmin" });
+    const { logout } = renderSidebar({ role: "admin" });
 
     fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
     expect(logout).toHaveBeenCalledTimes(1);

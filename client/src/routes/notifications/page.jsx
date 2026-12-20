@@ -11,8 +11,10 @@ const NotificationsPage = () => {
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState("all");
 
+  const userId = currentUser?.id || currentUser?._id;
+
   const fetchNotifications = useCallback(async () => {
-    if (!currentUser?._id) {
+    if (!userId || !mockMode) {
       setNotifications([]);
       setLoading(false);
       return;
@@ -22,7 +24,7 @@ const NotificationsPage = () => {
       setLoading(true);
       const filterQuery = filter !== "all" ? `&type=${filter}` : "";
       const response = await get(
-        `/notifications/${currentUser._id}?page=1&limit=20${filterQuery}`,
+        `/notifications/${userId}?page=1&limit=20${filterQuery}`,
       );
       setNotifications(response.notifications || []);
     } catch (error) {
@@ -31,7 +33,7 @@ const NotificationsPage = () => {
     } finally {
       setLoading(false);
     }
-  }, [currentUser?._id, filter, get]);
+  }, [userId, filter, get, mockMode]);
 
   useEffect(() => {
     fetchNotifications();

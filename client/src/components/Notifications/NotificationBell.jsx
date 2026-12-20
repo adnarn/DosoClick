@@ -3,10 +3,6 @@ import { Bell, BellRing, X, Check, Info, Calendar } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { useApi } from "../../contexts/ApiContext";
 import { useAuth } from "@/contexts/AuthContext";
-import { io } from "socket.io-client";
-
-const SOCKET_URL = import.meta.env.VITE_SOCKET_URL || "";
-const MOCK_MODE = import.meta.env.VITE_USE_MOCK !== "false";
 
 const NotificationBell = () => {
   const [notifications, setNotifications] = useState([]);
@@ -14,70 +10,18 @@ const NotificationBell = () => {
   const [isOpen, setIsOpen] = useState(false);
   const [isMobileView, setIsMobileView] = useState(false);
   const navigate = useNavigate();
-  const { get, del, put } = useApi();
+  const { get, del, put, mockMode } = useApi();
   const { currentUser } = useAuth();
-  const userId = currentUser?._id;
+  const userId = currentUser?.id || currentUser?._id;
   const userRole = currentUser?.role;
 
-  // Initialize WebSocket connection only when a Socket URL is configured.
-  useEffect(() => {
-    if (!userId || MOCK_MODE || !SOCKET_URL) {
-      return undefined;
-    }
-
-    const newSocket = io(SOCKET_URL, {
-      transports: ["polling", "websocket"],
-      timeout: 20000,
-      forceNew: true,
-    });
-
-    newSocket.on("connect", () => {
-      newSocket.emit("join-user-room", userId);
-    });
-
-    newSocket.on("notification", (notification) => {
-      setNotifications((prev) => [notification, ...prev]);
-      setUnreadCount((prev) => prev + 1);
-
-      if (
-        typeof Notification !== "undefined" &&
-        Notification.permission === "granted"
-      ) {
-        new Notification(notification.title, {
-          body: notification.message,
-          icon: "/favicon-light.svg",
-          tag: notification.id,
-        });
-      }
-    });
-
-    newSocket.on("disconnect", () => {
-      console.debug("Disconnected from notification server");
-    });
-
-    newSocket.on("connect_error", (error) => {
-      console.error("WebSocket connection error:", error);
-    });
-
-    if (
-      typeof Notification !== "undefined" &&
-      Notification.permission === "default"
-    ) {
-      Notification.requestPermission();
-    }
-
-    return () => {
-      newSocket.removeAllListeners();
-      newSocket.disconnect();
-    };
-  }, [userId, userRole]);
-
-  // Fetch initial notifications
+  // Fetch notifications only in demo mock mode until backend notification
+  // endpoints exist.
   useEffect(() => {
     let cancelled = false;
 
     const fetchNotifications = async () => {
-      if (!userId) {
+      if (!userId || !mockMode) {
         setNotifications([]);
         setUnreadCount(0);
         return;
@@ -97,7 +41,7 @@ const NotificationBell = () => {
     return () => {
       cancelled = true;
     };
-  }, [userId, userRole, get]);
+  }, [userId, userRole, get, mockMode]);
 
   useEffect(() => {
     const check = () => setIsMobileView(window.innerWidth < 768);

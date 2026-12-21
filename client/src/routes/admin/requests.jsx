@@ -3,6 +3,7 @@ import { ChevronLeft, ChevronRight, RefreshCw, X } from "lucide-react";
 import { toast } from "react-toastify";
 
 import { useApi } from "@/contexts/ApiContext";
+import { getServiceById } from "@/config/services";
 
 const PAGE_SIZE = 10;
 const STATUSES = ["pending", "processing", "completed", "rejected", "refunded", "cancelled"];
@@ -295,6 +296,15 @@ export default function AdminRequestsPage() {
 
   const request = selectedRequest;
   const hasSelectedRequest = Boolean(selectedId);
+  const catalogueService = request?.serviceId
+    ? getServiceById(request.serviceId)
+    : null;
+  const adminChecklist = Array.isArray(catalogueService?.adminChecklist)
+    ? catalogueService.adminChecklist
+    : [];
+  const failureReasons = Array.isArray(catalogueService?.failureReasons)
+    ? catalogueService.failureReasons
+    : [];
 
   return (
     <div className="flex flex-col gap-5">
@@ -552,6 +562,20 @@ export default function AdminRequestsPage() {
                   <div className="col-span-2"><dt className="text-xs text-muted">Masked inputs</dt><dd className="mt-1 break-words text-ink">{Object.entries(request.maskedInputs || {}).map(([key, value]) => `${key}: ${value}`).join(" · ") || "—"}</dd></div>
                 </dl>
 
+                {adminChecklist.length > 0 && (
+                  <section
+                    aria-label="Admin checklist"
+                    className="mt-5 rounded-xl border border-line bg-surface p-4"
+                  >
+                    <h4 className="font-semibold text-ink">Admin checklist</h4>
+                    <ol className="mt-2 list-decimal space-y-1 pl-5 text-sm text-ink">
+                      {adminChecklist.map((step) => (
+                        <li key={step}>{step}</li>
+                      ))}
+                    </ol>
+                  </section>
+                )}
+
                 <div className="mt-5">
                   <h4 className="font-semibold text-ink">Status timeline</h4>
                   {timeline.length === 0 ? (
@@ -729,6 +753,30 @@ export default function AdminRequestsPage() {
             <p className="text-sm text-muted">
               Amount: <strong className="text-ink">{formatPrice(request.price)}</strong>
             </p>
+            {confirmationAction === "cancel" && failureReasons.length > 0 && (
+              <label className="flex flex-col gap-1 text-xs font-medium text-muted">
+                Preset failure reason
+                <select
+                  aria-label="Failure reason preset"
+                  value={
+                    failureReasons.includes(confirmationReason)
+                      ? confirmationReason
+                      : ""
+                  }
+                  onChange={(event) =>
+                    setConfirmationReason(event.target.value)
+                  }
+                  className="h-10 rounded-lg border border-line bg-app px-3 text-sm text-ink"
+                >
+                  <option value="">Choose a preset reason</option>
+                  {failureReasons.map((reason) => (
+                    <option key={reason} value={reason}>
+                      {reason}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             <label className="flex flex-col gap-1 text-xs font-medium text-muted">
               {confirmationAction === "cancel" ? "Failure reason" : "Refund reason"}
               <textarea

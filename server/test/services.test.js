@@ -2,6 +2,8 @@ import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { ObjectId } from "mongodb";
 
 import { AUTO_SERVICE_IDS, defaultCatalogue } from "../src/config/catalogue.js";
+import { loadConfig } from "../src/config/env.js";
+import { validateServiceInputs } from "../src/config/serviceValidation.js";
 import {
   AUTO_SERVICE_IDS as CLIENT_AUTO_SERVICE_IDS,
   services as clientCatalogueServices,
@@ -11,7 +13,16 @@ import {
   createProviderAdapter,
 } from "../src/providers/base.js";
 import mockAdapter from "../src/providers/mockAdapter.js";
-import { backfillServiceRequestReferences } from "../src/services/serviceRequests.js";
+import {
+  backfillServiceRequestReferences,
+  redactExpiredSensitiveInputs,
+} from "../src/services/serviceRequests.js";
+import {
+  displayServiceInputs,
+  maskServiceInputs,
+} from "../src/utils/encryption.js";
+import { hashServiceInputs } from "../src/utils/hash.js";
+import { makeConfig } from "./helpers.js";
 import {
   buildApp,
   createAndLogin,
@@ -47,9 +58,11 @@ const VALID_INPUT_VALUES = {
   nin: "12345678901",
   bvn: "22345678901",
   phone: "08012345678",
-  examNumber: "W1234567",
+  examNumber: "12345678",
   registrationNumber: "1234567890AB",
+  regNumber: "1234567890AB",
   year: "2025",
+  examYear: "2025",
   verificationCode: "CODE1234",
   candidateName: "Ada Lovelace",
   firstName: "Ada",
@@ -58,17 +71,80 @@ const VALID_INPUT_VALUES = {
   modNumber: "MOD12345",
   network: "MTN",
   bundle: "1GB",
+  deliveryEmail: "delivery@example.com",
+  deliveryPhone: "08012345678",
+  email: "user@example.com",
+  identifier: "NYSC12345",
+  password: "Password123!",
 };
+
+const optionValue = (option) =>
+  typeof option === "string" ? option : option?.value;
 
 const buildValidInputs = (service) =>
   Object.fromEntries(
     (service.inputs || []).map((field) => {
-      const value = VALID_INPUT_VALUES[field.name];
+      const value =
+        Array.isArray(field.options) && field.options.length > 0
+          ? optionValue(field.options[0])
+          : field.validation === "examNumber10"
+            ? "0123456789"
+            : VALID_INPUT_VALUES[field.name];
       if (value === undefined) {
         throw new Error(`Missing test input value for field ${field.name}`);
       }
       return [field.name, value];
     }),
+  );
+
+const INVALID_INPUT_VALUES = {
+  nin: "123",
+  bvn: "123",
+  phone: "123",
+  email: "not-an-email",
+  deliveryEmail: "not-an-email",
+  deliveryPhone: "123",
+  examNumber: "!",
+  registrationNumber: "!",
+  regNumber: "!",
+  year: "1800",
+  examYear: "1800",
+  verificationCode: "!",
+  name: "!",
+  firstName: "!",
+  lastName: "!",
+  dateOfBirth: "not-a-date",
+  modNumber: "!",
+  network: "Unknown",
+  bundle: "Unknown",
+  serviceType: "Unknown",
+  examType: "Unknown",
+  identifier: "!",
+  password: "short",
+};
+
+const REQUESTED_SERVICE_IDS = [
+  "waec-checker-pin",
+  "waec-result-check",
+  "waec-verification-pin",
+  "waec-verification",
+  "neco-token",
+  "neco-result-check",
+  "neco-everify-pin",
+  "nbais-result-check",
+  "jamb-admission-status",
+  "jamb-admission-letter",
+  "jamb-original-result",
+  "jamb-olevel-upload",
+  "nysc-services",
+];
+
+const buildInvalidInputs = (service) =>
+  Object.fromEntries(
+    (service.inputs || []).map((field) => [
+      field.name,
+      INVALID_INPUT_VALUES[field.name] ?? "!",
+    ]),
   );
 
 const dumpDatabase = async (db) => {
@@ -114,6 +190,95 @@ const makeServiceRequestDoc = ({
 });
 
 describe("services endpoint", () => {
+  it("keeps sensitive delivery inputs out of service lists and receipts", async () => {
+    const user = await createAndLogin(ctx, ctx.request);
+    await fundWalletDirect(ctx, user.user._id, 5000);
+    const deliveryEmail = "delivery-sentinel@example.test";
+
+    const submitted = await ctx.request
+      .post("/api/services/waec-checker-pin")
+      .set(user.authHeader)
+      .set("Idempotency-Key", `masked-service-${Date.now()}`)
+      .send({ inputs: { deliveryEmail } });
+
+    expect(submitted.status).toBe(200);
+    expect(JSON.stringify(submitted.body)).not.toContain(deliveryEmail);
+
+    const list = await ctx.request
+      .get("/api/services/waec-checker-pin/requests")
+      .set(user.authHeader);
+    expect(list.status).toBe(200);
+    expect(JSON.stringify(list.body)).not.toContain(deliveryEmail);
+
+    const receipt = await ctx.request
+      .get(`/api/requests/${submitted.body.requestId}/receipt`)
+      .set(user.authHeader);
+    expect(receipt.status).toBe(200);
+    const receiptText = Buffer.isBuffer(receipt.body)
+      ? receipt.body.toString("utf8")
+      : String(receipt.body);
+    expect(receiptText).not.toContain(deliveryEmail);
+  });
+
+  it("encrypts and fully redacts password fields using the separate three-day retention", async () => {
+    const password = "password-sentinel-for-test";
+    const storedInputs = maskServiceInputs(
+      [
+        {
+          name: "portalPassword",
+          type: "password",
+          validation: "password",
+        },
+      ],
+      { portalPassword: password },
+      "0123456789abcdef0123456789abcdef",
+    );
+
+    expect(storedInputs.portalPassword.encrypted).toBe(true);
+    expect(storedInputs.portalPassword.authTag).toBeTruthy();
+    expect(JSON.stringify(storedInputs)).not.toContain(password);
+    expect(displayServiceInputs(storedInputs)).toEqual({
+      portalPassword: "[REDACTED]",
+    });
+    expect(
+      hashServiceInputs(
+        [{ name: "portalPassword", type: "password", sensitive: true }],
+        { portalPassword: password },
+        "identifier-hash-test-secret",
+      ),
+    ).toEqual({});
+
+    const config = loadConfig({
+      NODE_ENV: "test",
+      JWT_ACCESS_SECRET: "a".repeat(32),
+      JWT_REFRESH_SECRET: "b".repeat(32),
+      IDENTIFIER_HASH_SECRET: "c".repeat(32),
+      WALLET_FUNDING_WEBHOOK_SECRET: "d".repeat(32),
+    });
+    expect(config.sensitiveInputRetentionDays).toBe(3);
+
+    const now = new Date();
+    const requestId = new ObjectId();
+    await ctx.db.collection("service_requests").insertOne({
+      _id: requestId,
+      createdAt: new Date(now.getTime() - 3 * 24 * 60 * 60 * 1000 - 1),
+      maskedInputs: storedInputs,
+    });
+    await redactExpiredSensitiveInputs(ctx.db, { now });
+    const redactedRequest = await ctx.db
+      .collection("service_requests")
+      .findOne({ _id: requestId });
+
+    expect(redactedRequest.maskedInputs.portalPassword).toMatchObject({
+      encrypted: true,
+      redacted: true,
+      masked: "[REDACTED]",
+    });
+    expect(redactedRequest.maskedInputs.portalPassword).not.toHaveProperty("iv");
+    expect(redactedRequest.maskedInputs.portalPassword).not.toHaveProperty("data");
+    expect(redactedRequest.maskedInputs.portalPassword).not.toHaveProperty("authTag");
+  });
+
   it("returns only the authenticated user's requests with masked inputs", async () => {
     const user = await createAndLogin(ctx, ctx.request);
     const anotherUser = await createAndLogin(ctx, ctx.request);
@@ -734,7 +899,13 @@ describe("services endpoint", () => {
       .post("/api/services/waec-result-check")
       .set(user.authHeader)
       .set("Idempotency-Key", `role-denied-${Date.now()}`)
-      .send({ inputs: { examNumber: "W1234567", year: "2025" } });
+      .send({
+        inputs: {
+          examNumber: "0123456789",
+          examYear: "2025",
+          examType: "WASSCE",
+        },
+      });
     expect(denied.status).toBe(403);
     expect(denied.body.error.code).toBe("FORBIDDEN");
     expect(providerAdapter.checkResult).not.toHaveBeenCalled();
@@ -748,7 +919,13 @@ describe("services endpoint", () => {
       .post("/api/services/waec-result-check")
       .set(admin.authHeader)
       .set("Idempotency-Key", `role-allowed-${Date.now()}`)
-      .send({ inputs: { examNumber: "W1234567", year: "2025" } });
+      .send({
+        inputs: {
+          examNumber: "0123456789",
+          examYear: "2025",
+          examType: "WASSCE",
+        },
+      });
     expect(allowed.status).toBe(200);
     expect(allowed.body.status).toBe("pending");
     expect(providerAdapter.checkResult).not.toHaveBeenCalled();
@@ -864,6 +1041,95 @@ describe("services endpoint", () => {
       expect(clientService.manual, serverService.id).toBe(
         expected === "manual",
       );
+    }
+  });
+
+  it("validates every requested service schema and keeps both catalogues aligned", () => {
+    const expectedInputNames = {
+      "waec-checker-pin": ["deliveryEmail", "deliveryPhone"],
+      "waec-result-check": ["examNumber", "examYear", "examType"],
+      "waec-verification-pin": ["deliveryEmail", "deliveryPhone"],
+      "waec-verification": ["examNumber", "examYear", "examType"],
+      "neco-token": ["deliveryEmail", "deliveryPhone"],
+      "neco-result-check": ["regNumber", "examYear", "examType"],
+      "neco-everify-pin": ["deliveryEmail", "deliveryPhone"],
+      "nbais-result-check": ["examNumber", "examYear"],
+      "jamb-original-result": ["regNumber", "phone", "email"],
+      "jamb-olevel-upload": ["regNumber", "phone", "verificationCode"],
+      "nysc-services": ["serviceType", "identifier", "email"],
+    };
+
+    for (const serviceId of REQUESTED_SERVICE_IDS) {
+      const serverService = defaultCatalogue.services.find(
+        (service) => service.id === serviceId,
+      );
+      const clientService = clientCatalogueServices.find(
+        (service) => service.id === serviceId,
+      );
+      expect(serverService, serviceId).toBeTruthy();
+      expect(clientService, serviceId).toBeTruthy();
+
+      const contract = (service) => ({
+        category: service.category,
+        name: service.name,
+        description: service.description,
+        costPrice: service.costPrice,
+        turnaroundText: service.turnaroundText,
+        sidebarGroup: service.sidebarGroup,
+        inputs: service.inputs.map((field) => ({
+          name: field.name,
+          label: field.label,
+          type: field.type || "text",
+          validation: field.validation,
+          options: field.options || [],
+          sensitive: Boolean(
+            field.sensitive ||
+              field.type === "password" ||
+              /password/i.test(field.name),
+          ),
+          required: field.required !== false,
+          requiredGroup: field.requiredGroup || null,
+        })),
+        adminChecklist: service.adminChecklist,
+        failureReasons: service.failureReasons,
+      });
+      expect(contract(clientService), serviceId).toEqual(
+        contract(serverService),
+      );
+      expect(serverService.fulfilment, serviceId).toBe("manual");
+      expect(serverService.sidebarGroup, serviceId).toMatch(/^(Buy PIN|We do it)$/);
+      expect(serverService.adminChecklist.length, serviceId).toBeGreaterThanOrEqual(3);
+      expect(serverService.adminChecklist.length, serviceId).toBeLessThanOrEqual(6);
+      expect(serverService.failureReasons.length, serviceId).toBeGreaterThan(0);
+
+      if (expectedInputNames[serviceId]) {
+        expect(
+          serverService.inputs.map((field) => field.name),
+          serviceId,
+        ).toEqual(expectedInputNames[serviceId]);
+      }
+
+      const valid = validateServiceInputs(
+        serverService.inputs,
+        buildValidInputs(serverService),
+      );
+      expect(valid.errors, serviceId).toEqual({});
+
+      const invalid = validateServiceInputs(
+        serverService.inputs,
+        buildInvalidInputs(serverService),
+      );
+      expect(Object.keys(invalid.errors).length, serviceId).toBeGreaterThan(0);
+    }
+
+    for (const serviceId of ["waec-result-check", "waec-verification"]) {
+      const service = defaultCatalogue.services.find(
+        (entry) => entry.id === serviceId,
+      );
+      expect(
+        service.inputs.find((field) => field.name === "examNumber").validation,
+        serviceId,
+      ).toBe("examNumber10");
     }
   });
 

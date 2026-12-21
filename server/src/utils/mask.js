@@ -26,9 +26,13 @@ export const maskServiceInputs = (inputs = [], normalizedValues = {}) => {
   (inputs || []).forEach((field) => {
     const value = normalizedValues?.[field.name];
     if (value === undefined || value === null || value === "") return;
-    masked[field.name] = field.sensitive
-      ? maskIdentifier(value)
-      : String(value);
+    const password =
+      field.type === "password" || /password/i.test(String(field.name || ""));
+    masked[field.name] = password
+      ? "[REDACTED]"
+      : field.sensitive
+        ? maskIdentifier(value)
+        : String(value);
   });
 
   return masked;

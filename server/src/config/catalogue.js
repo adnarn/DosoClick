@@ -33,9 +33,39 @@ const BVN_FIELD = {
 const PHONE_FIELD = {
   name: "phone",
   label: "Phone number",
+  type: "tel",
   validation: "phone",
   sensitive: true,
   required: true,
+};
+
+const EMAIL_FIELD = {
+  name: "email",
+  label: "Email",
+  type: "email",
+  validation: "email",
+  sensitive: true,
+  required: true,
+};
+
+const DELIVERY_EMAIL_FIELD = {
+  name: "deliveryEmail",
+  label: "Delivery email",
+  type: "email",
+  validation: "email",
+  sensitive: true,
+  required: false,
+  requiredGroup: "deliveryContact",
+};
+
+const DELIVERY_PHONE_FIELD = {
+  name: "deliveryPhone",
+  label: "Delivery phone",
+  type: "tel",
+  validation: "phone",
+  sensitive: true,
+  required: false,
+  requiredGroup: "deliveryContact",
 };
 
 const EXAM_NUMBER_FIELD = {
@@ -45,8 +75,22 @@ const EXAM_NUMBER_FIELD = {
   required: true,
 };
 
+const EXAM_NUMBER_10_FIELD = {
+  name: "examNumber",
+  label: "Exam number",
+  validation: "examNumber10",
+  required: true,
+};
+
 const REGISTRATION_NUMBER_FIELD = {
   name: "registrationNumber",
+  label: "Registration number",
+  validation: "examNumber",
+  required: true,
+};
+
+const REG_NUMBER_FIELD = {
+  name: "regNumber",
   label: "Registration number",
   validation: "examNumber",
   required: true,
@@ -59,10 +103,60 @@ const YEAR_FIELD = {
   required: true,
 };
 
+const EXAM_YEAR_FIELD = {
+  name: "examYear",
+  label: "Exam year",
+  validation: "year",
+  required: true,
+};
+
+const WAEC_EXAM_TYPE_FIELD = {
+  name: "examType",
+  label: "Exam type",
+  type: "select",
+  options: ["WASSCE", "NOV/DEC"],
+  validation: "choice",
+  required: true,
+};
+
+const NECO_EXAM_TYPE_FIELD = {
+  name: "examType",
+  label: "Exam type",
+  type: "select",
+  options: ["SSCE", "BECE"],
+  validation: "choice",
+  required: true,
+};
+
 const TOKEN_FIELD = {
   name: "verificationCode",
   label: "Verification code",
   validation: "token",
+  sensitive: true,
+  required: true,
+};
+
+const VERIFICATION_CODE_FIELD = {
+  name: "verificationCode",
+  label: "Verification code",
+  validation: "token",
+  sensitive: true,
+  required: true,
+};
+
+const SERVICE_TYPE_FIELD = {
+  name: "serviceType",
+  label: "Service type",
+  type: "select",
+  options: ["call-up letter", "exclusion letter"],
+  validation: "choice",
+  required: true,
+};
+
+const IDENTIFIER_FIELD = {
+  name: "identifier",
+  label: "Identifier",
+  validation: "examNumber",
   required: true,
 };
 
@@ -97,31 +191,149 @@ const MOD_NUMBER_FIELD = {
 const NETWORK_FIELD = {
   name: "network",
   label: "Network",
-  validation: "choice",
+  type: "select",
   options: ["MTN", "Airtel", "Glo", "9mobile"],
+  validation: "choice",
   required: true,
 };
 
 const BUNDLE_FIELD = {
   name: "bundle",
   label: "Data bundle",
-  validation: "choice",
+  type: "select",
   options: ["500MB", "1GB", "2GB", "5GB", "10GB"],
+  validation: "choice",
   required: true,
 };
 
-const service = (definition) => ({
-  currency: "NGN",
-  enabled: true,
-  nimc: false,
-  requestable: true,
-  requiredRoles: ALL_ROLES,
-  inputs: [],
-  ...definition,
-  // Inverted default: manual unless the id is in AUTO_SERVICE_IDS.
-  fulfilment: getServiceFulfilment(definition.id),
-  manual: !isAutoService(definition.id),
-});
+const PIN_CHECKLIST = [
+  "Confirm the customer's payment was successful.",
+  "Purchase the PIN from the official portal.",
+  "Send the PIN to the customer's delivery contact.",
+  "Mark the request completed with a delivery note.",
+];
+
+const PIN_FAILURE_REASONS = [
+  "Portal unavailable",
+  "Payment declined by portal",
+  "Invalid delivery contact",
+  "PIN out of stock",
+  "Customer requested cancellation",
+];
+
+const RESULT_CHECK_CHECKLIST = [
+  "Confirm the request details and payment.",
+  "Check the result on the official portal.",
+  "Save or download the result slip.",
+  "Upload the result and mark completed.",
+  "If it cannot be checked, mark failed with a preset reason.",
+];
+
+const RESULT_CHECK_FAILURE_REASONS = [
+  "Incorrect exam number",
+  "Incorrect exam year",
+  "Incorrect exam type",
+  "Result not found on portal",
+  "Portal unavailable",
+  "Customer requested cancellation",
+];
+
+const VERIFICATION_CHECKLIST = [
+  "Confirm the request details and payment.",
+  "Verify the certificate on the official portal.",
+  "Save the verification report or screenshot.",
+  "Upload the report and mark completed.",
+];
+
+const VERIFICATION_FAILURE_REASONS = [
+  "Incorrect exam number",
+  "Incorrect exam year",
+  "Incorrect exam type",
+  "Certificate not found on portal",
+  "Portal unavailable",
+];
+
+const UPLOAD_CHECKLIST = [
+  "Confirm the candidate and registration details.",
+  "Upload the O'Level result on the official portal.",
+  "Confirm the upload was accepted.",
+  "Attach the confirmation and mark completed.",
+];
+
+const UPLOAD_FAILURE_REASONS = [
+  "Incorrect registration number",
+  "Invalid verification code",
+  "Phone number invalid",
+  "Portal rejected the upload",
+  "Portal unavailable",
+];
+
+const NYSC_CHECKLIST = [
+  "Confirm the NYSC request type and identifier.",
+  "Process the request on the official NYSC portal.",
+  "Download the call-up or exclusion letter.",
+  "Upload the document and mark completed.",
+];
+
+const NYSC_FAILURE_REASONS = [
+  "Incorrect identifier",
+  "Request type mismatch",
+  "Record not found",
+  "Portal unavailable",
+  "Customer requested cancellation",
+];
+
+const AUTO_CHECKLIST = [
+  "Confirm the payment was debited.",
+  "Review the provider response.",
+  "Mark completed or mark failed with a refund.",
+];
+
+const AUTO_FAILURE_REASONS = [
+  "Provider unavailable",
+  "Invalid input details",
+  "Record not found with provider",
+  "Duplicate request",
+];
+
+const DATA_CHECKLIST = [
+  "Confirm payment and data bundle details.",
+  "Send the bundle to the customer's phone number.",
+  "Mark completed when delivery is confirmed.",
+];
+
+const DATA_FAILURE_REASONS = [
+  "Invalid phone number",
+  "Network unavailable",
+  "Bundle out of stock",
+  "Customer requested cancellation",
+];
+
+const ACCOUNT_CHECKLIST = [
+  "Account pages do not need manual fulfilment.",
+  "Confirm no request payment was debited.",
+  "Close any accidental request immediately.",
+];
+
+const ACCOUNT_FAILURE_REASONS = ["Not applicable to account pages"];
+
+const service = (definition) => {
+  const costPrice = definition.costPrice ?? definition.price ?? 0;
+  return {
+    currency: "NGN",
+    enabled: true,
+    nimc: false,
+    requestable: true,
+    requiredRoles: ALL_ROLES,
+    inputs: [],
+    ...definition,
+    costPrice,
+    price: costPrice,
+    // Inverted default: manual unless the id is in AUTO_SERVICE_IDS.
+    fulfilment: getServiceFulfilment(definition.id),
+    manual: !isAutoService(definition.id),
+  };
+};
 
 /**
  * Server-side authoritative catalogue. Prices, enabled state, roles, and
@@ -133,74 +345,145 @@ export const services = [
     name: "NIN Verification",
     category: "identity",
     description: "Verify a National Identity Number (NIN).",
-    price: 1000,
+    costPrice: 1000,
+    turnaroundText: "Instant",
+    sidebarGroup: "We do it",
     providerKey: "identity.nin",
     inputs: [NIN_FIELD],
+    adminChecklist: AUTO_CHECKLIST,
+    failureReasons: AUTO_FAILURE_REASONS,
   }),
   service({
     id: "bvn-verification",
     name: "BVN Verification",
     category: "identity",
     description: "Verify a Bank Verification Number (BVN).",
-    price: 1500,
+    costPrice: 1500,
+    turnaroundText: "Instant",
+    sidebarGroup: "We do it",
     providerKey: "identity.bvn",
     inputs: [BVN_FIELD],
+    adminChecklist: AUTO_CHECKLIST,
+    failureReasons: AUTO_FAILURE_REASONS,
   }),
   service({
     id: "phone-verification",
     name: "Phone Number Verification",
     category: "identity",
     description: "Verify a phone number and its owner.",
-    price: 500,
+    costPrice: 500,
+    turnaroundText: "Within 24 hours",
+    sidebarGroup: "We do it",
     providerKey: "identity.phone",
     inputs: [PHONE_FIELD],
+    adminChecklist: AUTO_CHECKLIST,
+    failureReasons: AUTO_FAILURE_REASONS,
   }),
 
+  service({
+    id: "waec-checker-pin",
+    name: "Checker PIN",
+    category: "waec",
+    description: "Buy a WAEC result checker PIN.",
+    costPrice: 3500,
+    turnaroundText: "Within 24 hours",
+    sidebarGroup: "Buy PIN",
+    providerKey: "waec.pin",
+    inputs: [DELIVERY_EMAIL_FIELD, DELIVERY_PHONE_FIELD],
+    adminChecklist: PIN_CHECKLIST,
+    failureReasons: PIN_FAILURE_REASONS,
+  }),
   service({
     id: "waec-result-check",
     name: "Result Check",
     category: "waec",
     description: "Check WAEC examination results.",
-    price: 1500,
+    costPrice: 1500,
+    turnaroundText: "Within 24 hours",
+    sidebarGroup: "We do it",
     providerKey: "waec.result",
-    inputs: [EXAM_NUMBER_FIELD, YEAR_FIELD],
+    inputs: [EXAM_NUMBER_10_FIELD, EXAM_YEAR_FIELD, WAEC_EXAM_TYPE_FIELD],
+    adminChecklist: RESULT_CHECK_CHECKLIST,
+    failureReasons: RESULT_CHECK_FAILURE_REASONS,
+  }),
+  service({
+    id: "waec-verification-pin",
+    name: "Verification PIN",
+    category: "waec",
+    description: "Buy a WAEC verification PIN.",
+    costPrice: 5000,
+    turnaroundText: "Within 24 hours",
+    sidebarGroup: "Buy PIN",
+    providerKey: "waec.verificationPin",
+    inputs: [DELIVERY_EMAIL_FIELD, DELIVERY_PHONE_FIELD],
+    adminChecklist: PIN_CHECKLIST,
+    failureReasons: PIN_FAILURE_REASONS,
   }),
   service({
     id: "waec-verification",
     name: "Verification",
     category: "waec",
     description: "Verify a WAEC result certificate.",
-    price: 2500,
+    costPrice: 2500,
+    turnaroundText: "Within 24 hours",
+    sidebarGroup: "We do it",
     providerKey: "waec.verification",
-    inputs: [
-      EXAM_NUMBER_FIELD,
-      YEAR_FIELD,
-      {
-        name: "candidateName",
-        label: "Candidate name",
-        validation: "name",
-        required: true,
-      },
-    ],
+    inputs: [EXAM_NUMBER_10_FIELD, EXAM_YEAR_FIELD, WAEC_EXAM_TYPE_FIELD],
+    adminChecklist: VERIFICATION_CHECKLIST,
+    failureReasons: VERIFICATION_FAILURE_REASONS,
   }),
 
+  service({
+    id: "neco-token",
+    name: "Token",
+    category: "neco",
+    description: "Buy a NECO token.",
+    costPrice: 3000,
+    turnaroundText: "Within 24 hours",
+    sidebarGroup: "Buy PIN",
+    providerKey: "neco.pin",
+    inputs: [DELIVERY_EMAIL_FIELD, DELIVERY_PHONE_FIELD],
+    adminChecklist: PIN_CHECKLIST,
+    failureReasons: PIN_FAILURE_REASONS,
+  }),
   service({
     id: "neco-result-check",
     name: "Result Check",
     category: "neco",
     description: "Check NECO examination results.",
-    price: 1500,
+    costPrice: 1500,
+    turnaroundText: "Within 24 hours",
+    sidebarGroup: "We do it",
     providerKey: "neco.result",
-    inputs: [EXAM_NUMBER_FIELD, YEAR_FIELD],
+    inputs: [REG_NUMBER_FIELD, EXAM_YEAR_FIELD, NECO_EXAM_TYPE_FIELD],
+    adminChecklist: RESULT_CHECK_CHECKLIST,
+    failureReasons: RESULT_CHECK_FAILURE_REASONS,
+  }),
+  service({
+    id: "neco-everify-pin",
+    name: "e-Verify PIN",
+    category: "neco",
+    description: "Buy a NECO e-verify PIN.",
+    costPrice: 4500,
+    turnaroundText: "Within 24 hours",
+    sidebarGroup: "Buy PIN",
+    providerKey: "neco.everifyPin",
+    inputs: [DELIVERY_EMAIL_FIELD, DELIVERY_PHONE_FIELD],
+    adminChecklist: PIN_CHECKLIST,
+    failureReasons: PIN_FAILURE_REASONS,
   }),
   service({
     id: "neco-everification-token",
     name: "e-Verification Token",
     category: "neco",
     description: "Request or verify an NECO e-verification token.",
-    price: 2500,
+    costPrice: 2500,
+    turnaroundText: "Within 24 hours",
+    sidebarGroup: "Buy PIN",
     providerKey: "neco.token",
     inputs: [EXAM_NUMBER_FIELD, YEAR_FIELD],
+    adminChecklist: PIN_CHECKLIST,
+    failureReasons: PIN_FAILURE_REASONS,
   }),
 
   service({
@@ -208,9 +491,13 @@ export const services = [
     name: "Result Check",
     category: "nbais",
     description: "Check NBAIS examination results.",
-    price: 1500,
+    costPrice: 1500,
+    turnaroundText: "Within 24 hours",
+    sidebarGroup: "We do it",
     providerKey: "nbais.result",
-    inputs: [EXAM_NUMBER_FIELD, YEAR_FIELD],
+    inputs: [EXAM_NUMBER_FIELD, EXAM_YEAR_FIELD],
+    adminChecklist: RESULT_CHECK_CHECKLIST,
+    failureReasons: RESULT_CHECK_FAILURE_REASONS,
   }),
 
   service({
@@ -218,47 +505,79 @@ export const services = [
     name: "Admission Status",
     category: "jamb",
     description: "Check JAMB admission status.",
-    price: 1200,
+    costPrice: 1200,
+    turnaroundText: "Within 24 hours",
+    sidebarGroup: "We do it",
     providerKey: "jamb.admission",
-    inputs: [REGISTRATION_NUMBER_FIELD, YEAR_FIELD],
+    inputs: [REG_NUMBER_FIELD, PHONE_FIELD, EMAIL_FIELD],
+    adminChecklist: RESULT_CHECK_CHECKLIST,
+    failureReasons: RESULT_CHECK_FAILURE_REASONS,
   }),
   service({
     id: "jamb-admission-letter",
     name: "Admission Letter",
     category: "jamb",
     description: "Retrieve a JAMB admission letter.",
-    price: 2000,
+    costPrice: 2000,
+    turnaroundText: "Within 24 hours",
+    sidebarGroup: "We do it",
     providerKey: "jamb.letter",
-    inputs: [REGISTRATION_NUMBER_FIELD, YEAR_FIELD],
+    inputs: [REG_NUMBER_FIELD, PHONE_FIELD, EMAIL_FIELD],
+    adminChecklist: RESULT_CHECK_CHECKLIST,
+    failureReasons: RESULT_CHECK_FAILURE_REASONS,
   }),
   service({
     id: "jamb-original-result",
     name: "Original Result",
     category: "jamb",
     description: "Retrieve the original JAMB result.",
-    price: 1500,
+    costPrice: 1500,
+    turnaroundText: "Within 24 hours",
+    sidebarGroup: "We do it",
     providerKey: "jamb.result",
-    inputs: [REGISTRATION_NUMBER_FIELD, YEAR_FIELD],
+    inputs: [REG_NUMBER_FIELD, PHONE_FIELD, EMAIL_FIELD],
+    adminChecklist: RESULT_CHECK_CHECKLIST,
+    failureReasons: RESULT_CHECK_FAILURE_REASONS,
+  }),
+  service({
+    id: "jamb-olevel-upload",
+    name: "O'Level Upload",
+    category: "jamb",
+    description: "Upload an O'Level result on the JAMB portal.",
+    costPrice: 2500,
+    turnaroundText: "Within 1-3 business days",
+    sidebarGroup: "We do it",
+    providerKey: "jamb.olevelUpload",
+    inputs: [REG_NUMBER_FIELD, PHONE_FIELD, VERIFICATION_CODE_FIELD],
+    adminChecklist: UPLOAD_CHECKLIST,
+    failureReasons: UPLOAD_FAILURE_REASONS,
   }),
   service({
     id: "jamb-upload-verification-code",
     name: "Upload with Verification Code",
     category: "jamb",
     description: "Upload an O'Level result using a verification code.",
-    price: 2500,
+    costPrice: 2500,
+    turnaroundText: "Within 1-3 business days",
+    sidebarGroup: "We do it",
     providerKey: "jamb.upload",
     inputs: [REGISTRATION_NUMBER_FIELD, TOKEN_FIELD],
+    adminChecklist: UPLOAD_CHECKLIST,
+    failureReasons: UPLOAD_FAILURE_REASONS,
   }),
 
   service({
     id: "nysc-services",
     name: "NYSC Services",
     category: "nysc",
-    description: "NYSC services are coming soon.",
-    price: 0,
-    providerKey: "nysc.placeholder",
-    requestable: false,
-    placeholder: true,
+    description: "Request NYSC call-up or exclusion letters.",
+    costPrice: 2500,
+    turnaroundText: "Within 1-3 business days",
+    sidebarGroup: "We do it",
+    providerKey: "nysc.services",
+    inputs: [SERVICE_TYPE_FIELD, IDENTIFIER_FIELD, EMAIL_FIELD],
+    adminChecklist: NYSC_CHECKLIST,
+    failureReasons: NYSC_FAILURE_REASONS,
   }),
 
   service({
@@ -266,9 +585,13 @@ export const services = [
     name: "Data Services",
     category: "data",
     description: "Buy affordable data bundles for any network.",
-    price: 1500,
+    costPrice: 1500,
+    turnaroundText: "Within 24 hours",
+    sidebarGroup: "Buy PIN",
     providerKey: "data.services",
     inputs: [PHONE_FIELD, NETWORK_FIELD, BUNDLE_FIELD],
+    adminChecklist: DATA_CHECKLIST,
+    failureReasons: DATA_FAILURE_REASONS,
   }),
 
   service({
@@ -276,7 +599,9 @@ export const services = [
     name: "NIN Personalization",
     category: "nimc",
     description: "Request NIN personalization for a citizen.",
-    price: 5000,
+    costPrice: 5000,
+    turnaroundText: "Within 1-3 business days",
+    sidebarGroup: "We do it",
     providerKey: "nimc.personalization",
     nimc: true,
     inputs: [
@@ -285,36 +610,50 @@ export const services = [
       LAST_NAME_FIELD,
       DATE_OF_BIRTH_FIELD,
     ],
+    adminChecklist: RESULT_CHECK_CHECKLIST,
+    failureReasons: RESULT_CHECK_FAILURE_REASONS,
   }),
   service({
     id: "nimc-nin-validation",
     name: "NIN Validation",
     category: "nimc",
     description: "Validate a NIN record with NIMC.",
-    price: 1000,
+    costPrice: 1000,
+    turnaroundText: "Within 24 hours",
+    sidebarGroup: "We do it",
     providerKey: "nimc.ninValidation",
     nimc: true,
     inputs: [NIN_FIELD],
+    adminChecklist: RESULT_CHECK_CHECKLIST,
+    failureReasons: RESULT_CHECK_FAILURE_REASONS,
   }),
   service({
     id: "nimc-mod-validation",
     name: "Mod Validation",
     category: "nimc",
     description: "Validate a NIN modification record.",
-    price: 1500,
+    costPrice: 1500,
+    turnaroundText: "Within 24 hours",
+    sidebarGroup: "We do it",
     providerKey: "nimc.modValidation",
     nimc: true,
     inputs: [NIN_FIELD, MOD_NUMBER_FIELD],
+    adminChecklist: RESULT_CHECK_CHECKLIST,
+    failureReasons: RESULT_CHECK_FAILURE_REASONS,
   }),
   service({
     id: "nimc-ipe-clearance",
     name: "IPE Clearance",
     category: "nimc",
     description: "Request IPE clearance for a NIN record.",
-    price: 3000,
+    costPrice: 3000,
+    turnaroundText: "Within 1-3 business days",
+    sidebarGroup: "We do it",
     providerKey: "nimc.ipeClearance",
     nimc: true,
     inputs: [NIN_FIELD],
+    adminChecklist: RESULT_CHECK_CHECKLIST,
+    failureReasons: RESULT_CHECK_FAILURE_REASONS,
   }),
 
   service({
@@ -322,37 +661,53 @@ export const services = [
     name: "Wallet",
     category: "account",
     description: "Fund your wallet and view your balance.",
-    price: 0,
+    costPrice: 0,
+    turnaroundText: "Instant",
+    sidebarGroup: "We do it",
     providerKey: "account",
     requestable: false,
+    adminChecklist: ACCOUNT_CHECKLIST,
+    failureReasons: ACCOUNT_FAILURE_REASONS,
   }),
   service({
     id: "history",
     name: "History",
     category: "account",
     description: "View service history.",
-    price: 0,
+    costPrice: 0,
+    turnaroundText: "Instant",
+    sidebarGroup: "We do it",
     providerKey: "account",
     requestable: false,
+    adminChecklist: ACCOUNT_CHECKLIST,
+    failureReasons: ACCOUNT_FAILURE_REASONS,
   }),
   service({
     id: "team-management",
     name: "Team Management",
     category: "account",
     description: "Manage staff accounts and access.",
-    price: 0,
+    costPrice: 0,
+    turnaroundText: "Instant",
+    sidebarGroup: "We do it",
     providerKey: "account",
     requiredRoles: STAFF_ROLES,
     requestable: false,
+    adminChecklist: ACCOUNT_CHECKLIST,
+    failureReasons: ACCOUNT_FAILURE_REASONS,
   }),
   service({
     id: "feedback",
     name: "Feedback",
     category: "account",
     description: "Share suggestions or report a complaint.",
-    price: 0,
+    costPrice: 0,
+    turnaroundText: "Instant",
+    sidebarGroup: "We do it",
     providerKey: "account",
     requestable: false,
+    adminChecklist: ACCOUNT_CHECKLIST,
+    failureReasons: ACCOUNT_FAILURE_REASONS,
   }),
 ];
 

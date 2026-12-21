@@ -3,7 +3,10 @@ import "dotenv/config";
 import { createApp } from "./app.js";
 import { loadConfig } from "./config/env.js";
 import { connectMongo } from "./db/mongo.js";
-import { backfillServiceRequestReferences } from "./services/serviceRequests.js";
+import {
+  backfillServiceRequestReferences,
+  redactExpiredSensitiveInputs,
+} from "./services/serviceRequests.js";
 import { createLogger } from "./utils/logger.js";
 
 const start = async () => {
@@ -22,6 +25,29 @@ const start = async () => {
     });
   }
 
+  const runSensitiveInputRedaction = async () => {
+    try {
+      const redacted = await redactExpiredSensitiveInputs(db, {
+        retentionDays: config.sensitiveInputRetentionDays,
+      });
+      if (redacted > 0) {
+        logger.info("Redacted expired sensitive service inputs", {
+          count: redacted,
+          retentionDays: config.sensitiveInputRetentionDays,
+        });
+      }
+    } catch (error) {
+      logger.error("Sensitive input redaction failed", { error });
+    }
+  };
+
+  await runSensitiveInputRedaction();
+  const redactionTimer = setInterval(
+    runSensitiveInputRedaction,
+    60 * 60 * 1000,
+  );
+  redactionTimer.unref?.();
+
   const app = createApp({ db, client, config, logger });
 
   const server = app.listen(config.port, config.host, () => {
@@ -33,6 +59,7 @@ const start = async () => {
 
   const shutdown = async (signal) => {
     logger.info("Shutting down server", { signal });
+    clearInterval(redactionTimer);
     server.close(async () => {
       try {
         await client.close();

@@ -179,6 +179,28 @@ describe("admin service requests page", () => {
     });
   });
 
+  it("shows the service checklist and fills the failure reason from its preset", async () => {
+    const request = {
+      ...makeRequest("processing"),
+      serviceId: "waec-result-check",
+      serviceName: "Result Check",
+    };
+    renderPage(request);
+    await openDetails();
+
+    expect(screen.getByRole("region", { name: "Admin checklist" })).toBeTruthy();
+    expect(
+      screen.getByText("Check the result on the official portal."),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Mark failed & refund" }));
+    const preset = await screen.findByLabelText("Failure reason preset");
+    fireEvent.change(preset, { target: { value: "Incorrect exam number" } });
+    expect(screen.getByLabelText("Failure reason").value).toBe(
+      "Incorrect exam number",
+    );
+  });
+
   it("requires a reason before refunding a completed request", async () => {
     const post = vi.fn().mockResolvedValue({ success: true });
     renderPage(makeRequest("completed"), { post });

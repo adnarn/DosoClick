@@ -20,7 +20,8 @@ import { hashServiceInputs } from "../utils/hash.js";
 import { toObjectId, toObjectIdString } from "../utils/ids.js";
 import {
   displayServiceInputs,
-  maskIdentifier,
+  isSensitiveField,
+  maskSensitiveValue,
   maskServiceInputs,
 } from "../utils/encryption.js";
 import { redactString } from "../utils/redact.js";
@@ -35,6 +36,68 @@ export const getServiceRequestReference = (request) =>
   request?.reference ||
   request?.providerReference ||
   (request?._id ? createServiceRequestReference(request._id) : null);
+
+/**
+ * Redact encrypted sensitive inputs for requests older than the retention
+ * window. The ciphertext and IV/auth tag are removed and only a redacted
+ * placeholder remains, so values can no longer be decrypted.
+ */
+export const redactExpiredSensitiveInputs = async (
+  db,
+  { retentionDays = 3, now = new Date() } = {},
+) => {
+  const parsedDays = Number(retentionDays);
+  const safeDays =
+    Number.isFinite(parsedDays) && parsedDays > 0 ? parsedDays : 3;
+  const cutoff = new Date(now.getTime() - safeDays * 24 * 60 * 60 * 1000);
+  const docs = await db
+    .collection("service_requests")
+    .find({
+      createdAt: { $lte: cutoff },
+      maskedInputs: { $exists: true },
+    })
+    .project({ _id: 1, maskedInputs: 1 })
+    .toArray();
+
+  let redacted = 0;
+  for (const doc of docs) {
+    const nextInputs = {};
+    let changed = false;
+    Object.entries(doc.maskedInputs || {}).forEach(([name, value]) => {
+      if (
+        value &&
+        typeof value === "object" &&
+        value.encrypted &&
+        !value.redacted &&
+        (value.iv || value.data || value.authTag)
+      ) {
+        nextInputs[name] = {
+          encrypted: true,
+          redacted: true,
+          masked: "[REDACTED]",
+        };
+        changed = true;
+        return;
+      }
+      nextInputs[name] = value;
+    });
+
+    if (!changed) continue;
+    await db.collection("service_requests").updateOne(
+      { _id: doc._id },
+      {
+        $set: {
+          maskedInputs: nextInputs,
+          sensitiveInputsRedactedAt: now,
+          updatedAt: now,
+        },
+      },
+    );
+    redacted += 1;
+  }
+
+  return redacted;
+};
 
 export const backfillServiceRequestReferences = async (db) => {
   const collection = db.collection("service_requests");
@@ -162,10 +225,10 @@ export const buildRefundResponse = (request, replay = false) => ({
 
 const sanitizeProviderResult = (result, inputs, normalizedValues) => {
   const replacements = (inputs || [])
-    .filter((field) => field.sensitive && normalizedValues[field.name])
+    .filter((field) => isSensitiveField(field) && normalizedValues[field.name])
     .map((field) => [
       normalizedValues[field.name],
-      maskIdentifier(normalizedValues[field.name]),
+      maskSensitiveValue(field, normalizedValues[field.name]),
     ]);
 
   const sanitizeString = (value) => {

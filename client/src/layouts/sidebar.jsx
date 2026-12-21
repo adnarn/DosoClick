@@ -32,6 +32,27 @@ import { useAuth } from "@/contexts/AuthContext";
 
 export const SIDEBAR_OPEN_KEY = "dosaclick.sidebar.openCategories";
 
+const SIDEBAR_GROUP_ORDER = ["Buy PIN", "We do it"];
+
+const groupServicesForSidebar = (list = []) => {
+  const groups = new Map();
+  list.forEach((service) => {
+    const label = service.sidebarGroup || "Other";
+    if (!groups.has(label)) groups.set(label, []);
+    groups.get(label).push(service);
+  });
+  return [...groups.entries()]
+    .map(([label, groupServices]) => ({ label, services: groupServices }))
+    .sort((left, right) => {
+      const leftIndex = SIDEBAR_GROUP_ORDER.indexOf(left.label);
+      const rightIndex = SIDEBAR_GROUP_ORDER.indexOf(right.label);
+      return (
+        (leftIndex === -1 ? SIDEBAR_GROUP_ORDER.length : leftIndex) -
+        (rightIndex === -1 ? SIDEBAR_GROUP_ORDER.length : rightIndex)
+      );
+    });
+};
+
 const readOpenCategories = () => {
   try {
     if (typeof localStorage === "undefined") return [];
@@ -433,9 +454,18 @@ export const Sidebar = forwardRef(({ collapsed, onNavigate }, ref) => {
                   {isOpen && (
                     <div
                       id={`sidebar-category-${category.id}`}
-                      className="ml-3 mt-0.5 space-y-0.5 border-l border-line/70 pl-2"
+                      className="ml-3 mt-0.5 space-y-1 border-l border-line/70 pl-2"
                     >
-                      {category.services.map(renderServiceItem)}
+                      {groupServicesForSidebar(category.services).map(
+                        (group) => (
+                          <div key={group.label} className="space-y-0.5">
+                            <p className="px-3 pb-0.5 pt-1 text-[10px] font-semibold uppercase tracking-[0.14em] text-muted/80">
+                              {group.label}
+                            </p>
+                            {group.services.map(renderServiceItem)}
+                          </div>
+                        ),
+                      )}
                     </div>
                   )}
                 </div>

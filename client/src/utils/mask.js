@@ -18,8 +18,8 @@ export const maskIdentifier = (value) => {
 };
 
 /**
- * Return a display-safe copy of form values. Fields marked `sensitive` are
- * masked; everything else is kept as-is.
+ * Return a display-safe copy of form values. Fields marked `sensitive` (and
+ * any password field) are masked; everything else is kept as-is.
  */
 export const maskFields = (inputs = [], values = {}) => {
   const masked = {};
@@ -27,9 +27,17 @@ export const maskFields = (inputs = [], values = {}) => {
   (inputs || []).forEach((field) => {
     const value = values?.[field.name];
     if (value === undefined || value === null) return;
-    masked[field.name] = field.sensitive
-      ? maskIdentifier(value)
-      : String(value);
+    const password =
+      field.type === "password" || /password/i.test(String(field.name || ""));
+    const sensitive = Boolean(
+      field.sensitive ||
+        password,
+    );
+    masked[field.name] = password
+      ? "[REDACTED]"
+      : sensitive
+        ? maskIdentifier(value)
+        : String(value);
   });
 
   return masked;

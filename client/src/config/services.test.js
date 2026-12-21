@@ -13,6 +13,7 @@ import {
   fieldValidators,
   validateServiceInputs,
 } from "@/config/serviceValidation";
+import { maskFields } from "@/utils/mask";
 import {
   PROVIDER_METHODS,
   executeProviderOperation,
@@ -129,13 +130,24 @@ describe("service catalogue config", () => {
       "BVN Verification",
       "Phone Number Verification",
     ]);
-    expect(namesFor("waec")).toEqual(["Result Check", "Verification"]);
-    expect(namesFor("neco")).toEqual(["Result Check", "e-Verification Token"]);
+    expect(namesFor("waec")).toEqual([
+      "Checker PIN",
+      "Result Check",
+      "Verification PIN",
+      "Verification",
+    ]);
+    expect(namesFor("neco")).toEqual([
+      "Token",
+      "Result Check",
+      "e-Verify PIN",
+      "e-Verification Token",
+    ]);
     expect(namesFor("nbais")).toEqual(["Result Check"]);
     expect(namesFor("jamb")).toEqual([
       "Admission Status",
       "Admission Letter",
       "Original Result",
+      "O'Level Upload",
       "Upload with Verification Code",
     ]);
     expect(namesFor("nysc")).toEqual(["NYSC Services"]);
@@ -152,6 +164,82 @@ describe("service catalogue config", () => {
       "Team Management",
       "Feedback",
     ]);
+  });
+
+  it("accepts valid and rejects invalid input for every requested service", () => {
+    const serviceIds = [
+      "waec-checker-pin",
+      "waec-result-check",
+      "waec-verification-pin",
+      "waec-verification",
+      "neco-token",
+      "neco-result-check",
+      "neco-everify-pin",
+      "nbais-result-check",
+      "jamb-admission-status",
+      "jamb-admission-letter",
+      "jamb-original-result",
+      "jamb-olevel-upload",
+      "nysc-services",
+    ];
+    const validValues = {
+      deliveryEmail: "delivery@example.test",
+      deliveryPhone: "08012345678",
+      examNumber: "12345678",
+      examYear: "2025",
+      regNumber: "1234567890AB",
+      phone: "08012345678",
+      email: "student@example.test",
+      verificationCode: "CODE1234",
+      identifier: "NYSC12345",
+    };
+    const invalidValues = {
+      email: "invalid",
+      phone: "invalid",
+      examNumber: "!",
+      examNumber10: "!",
+      year: "1800",
+      choice: "invalid",
+      token: "!",
+    };
+
+    for (const serviceId of serviceIds) {
+      const service = getServiceById(serviceId);
+      expect(service, serviceId).toBeTruthy();
+
+      const validInputs = Object.fromEntries(
+        service.inputs.map((field) => [
+          field.name,
+          field.options?.[0] ??
+            (field.validation === "examNumber10"
+              ? "0123456789"
+              : validValues[field.name]),
+        ]),
+      );
+      expect(validateServiceInputs(service.inputs, validInputs), serviceId).toEqual(
+        {},
+      );
+
+      const invalidInputs = Object.fromEntries(
+        service.inputs.map((field) => [
+          field.name,
+          invalidValues[field.validation] ?? "!",
+        ]),
+      );
+      expect(
+        Object.keys(validateServiceInputs(service.inputs, invalidInputs)).length,
+        serviceId,
+      ).toBeGreaterThan(0);
+    }
+  });
+
+  it("fully redacts password fields in client-side masked summaries", () => {
+    expect(
+      maskFields(
+        [{ name: "portalPassword", type: "password" }],
+        { portalPassword: "password-sentinel-for-test" },
+      ),
+    ).toEqual({ portalPassword: "[REDACTED]" });
   });
 
   it("gates NIMC services behind VITE_ENABLE_NIMC_SERVICES", () => {
@@ -203,16 +291,19 @@ describe("service catalogue config", () => {
     const waecService = getServiceById("waec-result-check");
     expect(
       validateServiceInputs(waecService.inputs, {
-        examNumber: "W1234567",
-        year: "2025",
+        examNumber: "0123456789",
+        examYear: "2025",
+        examType: "WASSCE",
       }),
     ).toEqual({});
     const invalidWaec = validateServiceInputs(waecService.inputs, {
       examNumber: "!",
-      year: "1800",
+      examYear: "1800",
+      examType: "UNKNOWN",
     });
     expect(invalidWaec).toHaveProperty("examNumber");
-    expect(invalidWaec).toHaveProperty("year");
+    expect(invalidWaec).toHaveProperty("examYear");
+    expect(invalidWaec).toHaveProperty("examType");
   });
 
   it("applies role restrictions to services", () => {

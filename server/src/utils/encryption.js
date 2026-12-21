@@ -57,6 +57,19 @@ export const maskIdentifier = (value) => {
   return `${raw.slice(0, visibleStart)}${"*".repeat(hiddenLength)}${raw.slice(-visibleEnd)}`;
 };
 
+const isPasswordField = (field) =>
+  field?.type === "password" || /password/i.test(String(field?.name || ""));
+
+/**
+ * Sensitive fields are encrypted and masked. Any password field is always
+ * treated as sensitive, even if a schema forgets to set the flag.
+ */
+export const isSensitiveField = (field) =>
+  Boolean(field?.sensitive || isPasswordField(field));
+
+export const maskSensitiveValue = (field, value) =>
+  isPasswordField(field) ? "[REDACTED]" : maskIdentifier(value);
+
 /** Store sensitive values encrypted and non-sensitive values masked. */
 export const maskServiceInputs = (
   inputs,
@@ -68,10 +81,11 @@ export const maskServiceInputs = (
   (inputs || []).forEach((field) => {
     const value = normalizedValues ? normalizedValues[field.name] : undefined;
     if (value === undefined || value === null || value === "") return;
-    if (field.sensitive) {
+    if (isSensitiveField(field)) {
       result[field.name] = {
         encrypted: true,
-        masked: maskIdentifier(value),
+        masked: maskSensitiveValue(field, value),
+        ...(isPasswordField(field) ? { redactOnDisplay: true } : {}),
         ...encryptValue(String(value), fieldEncryptionKey),
       };
     } else {
@@ -106,7 +120,9 @@ export const displayServiceInputs = (storedInputs = {}) =>
   Object.fromEntries(
     Object.entries(storedInputs).map(([name, value]) => [
       name,
-      maskDisplayValue(value),
+      value?.redactOnDisplay || /password/i.test(name)
+        ? "[REDACTED]"
+        : maskDisplayValue(value),
     ]),
   );
 
@@ -138,6 +154,10 @@ export const decryptServiceInputs = async ({
     if (!stored) continue;
 
     if (stored.encrypted) {
+      if (stored.redacted || !stored.iv || !stored.data || !stored.authTag) {
+        decrypted[field.name] = stored.masked || "[REDACTED]";
+        continue;
+      }
       await logAudit(db, {
         actorId: actor.id,
         actorRole: actor.role,

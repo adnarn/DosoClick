@@ -93,4 +93,35 @@ describe("Monnify client", () => {
       getAllAvailableBanks: true,
     });
   });
+
+  it("queries transaction verification with the documented reference parameter", async () => {
+    const fetchImpl = vi.fn(async (url) => {
+      if (url.endsWith("/api/v1/auth/login")) {
+        return jsonResponse(200, {
+          requestSuccessful: true,
+          responseBody: { accessToken: "verify-token", expiresIn: 3600 },
+        });
+      }
+      return jsonResponse(200, {
+        requestSuccessful: true,
+        responseBody: {
+          transactionReference: "MNFY|TEST|123",
+          paymentStatus: "PAID",
+        },
+      });
+    });
+    const client = makeClient(fetchImpl, () => 1_000_000);
+
+    await client.verifyTransaction("MNFY|TEST|123");
+
+    const [url, options] = fetchImpl.mock.calls[1];
+    expect(new URL(url).pathname).toBe(
+      "/api/v2/merchant/transactions/query",
+    );
+    expect(new URL(url).searchParams.get("transactionReference")).toBe(
+      "MNFY|TEST|123",
+    );
+    expect(options.method).toBe("GET");
+    expect(options.headers.Authorization).toBe("Bearer verify-token");
+  });
 });

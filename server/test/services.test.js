@@ -281,9 +281,9 @@ describe("services endpoint", () => {
       JWT_ACCESS_SECRET: "a".repeat(32),
       JWT_REFRESH_SECRET: "b".repeat(32),
       IDENTIFIER_HASH_SECRET: "c".repeat(32),
-      WALLET_FUNDING_WEBHOOK_SECRET: "d".repeat(32),
     });
     expect(config.sensitiveInputRetentionDays).toBe(3);
+    expect(config.fundingFeeNaira).toBe(0);
 
     const now = new Date();
     const requestId = new ObjectId();

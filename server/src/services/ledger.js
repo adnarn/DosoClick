@@ -94,9 +94,20 @@ export const creditWallet = async ({
   reason = "wallet_funding",
   serviceRequestId = null,
   metadata = {},
+  grossAmount = null,
+  fee = 0,
   now = new Date(),
 }) => {
   assertAmount(amount);
+  if (
+    grossAmount !== null &&
+    (!Number.isInteger(grossAmount) || grossAmount - fee !== amount)
+  ) {
+    throw badRequest("INVALID_FUNDING_AMOUNT", "Funding amount details are invalid.");
+  }
+  if (!Number.isInteger(fee) || fee < 0) {
+    throw badRequest("INVALID_FUNDING_FEE", "Funding fee must be a non-negative integer.");
+  }
   if (!idempotencyKey) {
     throw badRequest(
       "IDEMPOTENCY_KEY_REQUIRED",
@@ -130,6 +141,7 @@ export const creditWallet = async ({
     reference: reference || `CREDIT-${Date.now()}`,
     serviceRequestId: serviceRequestId || null,
     metadata,
+    ...(grossAmount === null ? {} : { grossAmount, fee }),
     createdAt: now,
   };
 
@@ -170,6 +182,9 @@ export const listTransactions = async (db, userId, { limit = 50 } = {}) => {
     status: doc.status,
     reference: doc.reference,
     serviceRequestId: toObjectIdString(doc.serviceRequestId),
+    ...(doc.grossAmount === undefined
+      ? {}
+      : { grossAmount: doc.grossAmount, fee: doc.fee || 0 }),
     createdAt: doc.createdAt,
   }));
 };

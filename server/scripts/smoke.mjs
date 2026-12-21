@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { once } from "node:events";
 
+import { ObjectId } from "mongodb";
 import { MongoMemoryReplSet } from "mongodb-memory-server";
 
 import { createApp } from "../src/app.js";
@@ -14,7 +15,7 @@ import * as tokenStore from "../../client/src/api/tokenStore.js";
 const randomSecret = () => crypto.randomBytes(32).toString("hex");
 
 const signWebhook = (rawBody, secret) =>
-  `sha256=${crypto.createHmac("sha256", secret).update(rawBody).digest("hex")}`;
+  crypto.createHmac("sha512", secret).update(rawBody).digest("hex");
 
 const runSmoke = async () => {
   const replSet = await MongoMemoryReplSet.create({
@@ -32,6 +33,8 @@ const runSmoke = async () => {
     await db.command({ ping: 1 });
 
     const webhookSecret = randomSecret();
+    const accountReference = `smoke-account-${Date.now()}`;
+    const accountNumber = "6000001111";
     const config = loadConfig({
       NODE_ENV: "test",
       HOST: "127.0.0.1",
@@ -41,7 +44,11 @@ const runSmoke = async () => {
       JWT_ACCESS_SECRET: randomSecret(),
       JWT_REFRESH_SECRET: randomSecret(),
       IDENTIFIER_HASH_SECRET: randomSecret(),
-      WALLET_FUNDING_WEBHOOK_SECRET: webhookSecret,
+      FIELD_ENCRYPTION_KEY: crypto.randomBytes(16).toString("hex"),
+      MONNIFY_API_KEY: "smoke-monnify-api-key",
+      MONNIFY_SECRET_KEY: webhookSecret,
+      MONNIFY_CONTRACT_CODE: "smoke-monnify-contract",
+      FUNDING_FEE_NAIRA: "0",
       ENABLE_NIMC_SERVICES: "false",
       PROVIDER_MODE: "mock",
       BCRYPT_ROUNDS: "4",
@@ -57,6 +64,16 @@ const runSmoke = async () => {
       client: mongoClient,
       config,
       logger: createLogger({ level: "silent" }),
+      monnifyClient: {
+        configured: true,
+        verifyTransaction: async (transactionReference) => ({
+          transactionReference,
+          paymentStatus: "PAID",
+          currencyCode: "NGN",
+          amountPaid: 5000,
+          product: { reference: accountReference },
+        }),
+      },
     });
 
     server = app.listen(0, "127.0.0.1");
@@ -64,9 +81,40 @@ const runSmoke = async () => {
     const { port } = server.address();
     const origin = `http://127.0.0.1:${port}`;
     const apiBaseUrl = `${origin}/api`;
+    const cookieJar = new Map();
+    const smokeFetch = async (url, options = {}) => {
+      const headers = new Headers(options.headers || {});
+      headers.set("Origin", "http://127.0.0.1:3001");
+      if (cookieJar.size > 0) {
+        headers.set(
+          "Cookie",
+          [...cookieJar.entries()]
+            .map(([name, value]) => `${name}=${value}`)
+            .join("; "),
+        );
+      }
+      const response = await fetch(url, { ...options, headers });
+      const setCookie = response.headers.get("set-cookie");
+      if (setCookie) {
+        const pair = setCookie.split(";", 1)[0];
+        const separator = pair.indexOf("=");
+        const name = pair.slice(0, separator);
+        const value = pair.slice(separator + 1);
+        if (/max-age=0/i.test(setCookie) || !value) {
+          cookieJar.delete(name);
+        } else {
+          cookieJar.set(name, value);
+        }
+      }
+      return response;
+    };
 
     tokenStore.clearTokens();
-    const api = createApiClient({ baseUrl: apiBaseUrl, tokenStore });
+    const api = createApiClient({
+      baseUrl: apiBaseUrl,
+      fetchImpl: smokeFetch,
+      tokenStore,
+    });
 
     const email = `smoke_${Date.now()}@example.com`;
     const password = `SmokeTest-${crypto.randomBytes(6).toString("hex")}!`;
@@ -90,42 +138,45 @@ const runSmoke = async () => {
     );
     assert.equal(loggedIn.success, true, "login should succeed");
     assert.ok(loggedIn.accessToken, "login should return accessToken");
-    assert.ok(loggedIn.refreshToken, "login should return refreshToken");
-    tokenStore.setTokens({
-      accessToken: loggedIn.accessToken,
-      refreshToken: loggedIn.refreshToken,
-    });
+    tokenStore.setTokens({ accessToken: loggedIn.accessToken });
     const initialWallet = await api.get("/wallet");
     assert.equal(initialWallet.balance, 0, "initial wallet balance should be 0");
     console.log("PASS 2/7 login and confirm initial balance is 0");
 
-    // 3. Fund via signed test webhook
+    // 3. Fund via a signed Monnify webhook with mocked transaction verification
     const fundingAmount = 5000;
+    await db.collection("wallet_accounts").insertOne({
+      userId: new ObjectId(userId),
+      accountReference,
+      accounts: [{ accountNumber, bankName: "Smoke Test Bank" }],
+      status: "ACTIVE",
+      createdAt: new Date(),
+    });
     const webhookPayload = JSON.stringify({
-      eventId: `smoke_evt_${Date.now()}`,
-      type: "wallet.funding.succeeded",
-      data: {
-        userId,
-        amount: fundingAmount,
+      eventType: "SUCCESSFUL_TRANSACTION",
+      eventData: {
+        product: { type: "RESERVED_ACCOUNT", reference: accountReference },
+        transactionReference: `SMOKE-FUND-${Date.now()}`,
+        paymentStatus: "PAID",
         currency: "NGN",
-        reference: `SMOKE-FUND-${Date.now()}`,
+        destinationAccountInformation: { accountNumber },
       },
     });
-    const webhookRes = await fetch(`${apiBaseUrl}/webhooks/wallet-funding`, {
+    const webhookRes = await fetch(`${apiBaseUrl}/webhooks/monnify`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "x-webhook-signature": signWebhook(webhookPayload, webhookSecret),
+        "monnify-signature": signWebhook(webhookPayload, webhookSecret),
       },
       body: webhookPayload,
     });
     const webhookBody = await webhookRes.json();
-    assert.equal(webhookRes.status, 200, "signed webhook should return 200");
+    assert.equal(webhookRes.status, 200, "signed Monnify webhook should return 200");
     assert.equal(webhookBody.balance, fundingAmount, "webhook should credit 5000");
 
     const fundedWallet = await api.get("/wallet");
     assert.equal(fundedWallet.balance, fundingAmount, "wallet balance should be 5000");
-    console.log("PASS 3/7 fund wallet via signed test webhook");
+    console.log("PASS 3/7 fund wallet via signed Monnify webhook");
 
     // 4. Run mock NIN verification with fresh idempotency key
     const rawNin = "12345678901";
@@ -189,20 +240,13 @@ const runSmoke = async () => {
     // 7. Refresh rotation and logout revocation
     const rotated = await api.refreshTokens();
     assert.ok(rotated.accessToken, "refresh should issue a new accessToken");
-    const currentRefresh = tokenStore.getRefreshToken();
-    const logoutRes = await api.post("/auth/logout", {
-      refreshToken: currentRefresh,
-    });
+    const logoutRes = await api.post("/auth/logout");
     assert.equal(logoutRes.success, true, "logout should succeed");
     tokenStore.clearTokens();
 
     let revokedFailed = false;
     try {
-      await api.post(
-        "/auth/refresh",
-        { refreshToken: currentRefresh },
-        { auth: false },
-      );
+      await api.post("/auth/refresh", undefined, { auth: false });
     } catch (error) {
       revokedFailed = error?.status === 401;
     }
@@ -230,6 +274,11 @@ const runSmoke = async () => {
 };
 
 runSmoke().catch((error) => {
-  console.error("Smoke test failed:", error?.message || error);
+  console.error(
+    "Smoke test failed:",
+    error?.status || "",
+    error?.code || "",
+    error?.message || error,
+  );
   process.exit(1);
 });

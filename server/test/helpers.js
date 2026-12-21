@@ -18,7 +18,6 @@ export const baseTestEnv = {
   REFRESH_TOKEN_TTL: "7d",
   IDENTIFIER_HASH_SECRET: "test-identifier-hash-secret-0123456789",
   FIELD_ENCRYPTION_KEY: "01234567890123456789012345678901",
-  WALLET_FUNDING_WEBHOOK_SECRET: "test-webhook-secret-0123456789abcdefghij",
   ENABLE_NIMC_SERVICES: "false",
   PROVIDER_MODE: "mock",
   BCRYPT_ROUNDS: "4",

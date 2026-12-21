@@ -56,6 +56,10 @@ export const ensureIndexes = async (db) => {
       { eventId: 1 },
       { unique: true, name: "unique_webhook_event" },
     ),
+    db.collection("monnify_transactions").createIndex(
+      { transactionReference: 1 },
+      { unique: true, name: "unique_monnify_transaction_reference" },
+    ),
     db.collection("audit_logs").createIndex(
       { createdAt: -1 },
       { name: "audit_created" },

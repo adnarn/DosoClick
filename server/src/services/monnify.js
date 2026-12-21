@@ -2,6 +2,7 @@ import { AppError } from "../utils/errors.js";
 
 const AUTH_PATH = "/api/v1/auth/login";
 const RESERVED_ACCOUNTS_PATH = "/api/v2/bank-transfer/reserved-accounts";
+const TRANSACTION_QUERY_PATH = "/api/v2/merchant/transactions/query";
 const TOKEN_RENEWAL_BUFFER_MS = 60_000;
 
 const readJson = async (response) => {
@@ -147,6 +148,13 @@ export class MonnifyClient {
         ...(nin ? { nin } : {}),
         getAllAvailableBanks: true,
       },
+    });
+  }
+
+  verifyTransaction(transactionReference) {
+    const query = new URLSearchParams({ transactionReference });
+    return this.request(`${TRANSACTION_QUERY_PATH}?${query.toString()}`, {
+      method: "GET",
     });
   }
 }

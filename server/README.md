@@ -12,7 +12,7 @@ Node.js + Express + MongoDB backend for DosaClick.
 - Manual fulfilment: staff claim/complete/reject queue, admin reassign, wallet adjustments with reason
 - Provider adapter interface with mock and unconfigured adapters (no real provider keys/URLs)
 - Data protection: masked NIN/BVN/phone, salted HMAC-SHA256 hashes, redacted logs, audit trail
-- Signed, idempotent wallet-funding webhook (placeholder provider)
+- Monnify reserved wallet accounts and signed, verified, idempotent wallet funding
 - Admin API: create staff/admin, list/search users, suspend/reactivate, change role (last-admin protection), reset passwords, adjust wallet, refund service requests, set service prices/enabled flags — every action audited
 
 ## Requirements
@@ -49,7 +49,9 @@ All configuration comes from environment variables. `.env` is gitignored; only p
 | `ACCESS_TOKEN_TTL` / `REFRESH_TOKEN_TTL` | `15m` / `7d` | Token lifetimes |
 | `IDENTIFIER_HASH_SECRET` | required (32+ chars) | Salt/pepper for NIN/BVN/phone duplicate-detection hashes |
 | `FIELD_ENCRYPTION_KEY` | required in production | Exactly 32 UTF-8 bytes; dedicated AES-256-GCM key for sensitive service fields (never reuse `IDENTIFIER_HASH_SECRET`) |
-| `WALLET_FUNDING_WEBHOOK_SECRET` | required (32+ chars) | HMAC secret for webhook signature verification |
+| `MONNIFY_API_KEY` / `MONNIFY_SECRET_KEY` / `MONNIFY_CONTRACT_CODE` | optional; configure together | Monnify API credentials and contract |
+| `MONNIFY_BASE_URL` | `https://sandbox.monnify.com` | Monnify sandbox or live API host |
+| `FUNDING_FEE_NAIRA` | `0` | Fixed fee deducted from each verified wallet funding transaction |
 | `EMAIL_MODE` | `console` | `console` (dev) or a real adapter |
 | `ENABLE_NIMC_SERVICES` | `false` | NIMC requests return 403 unless `true` |
 | `PROVIDER_MODE` | `mock` | `mock` adapter or `unconfigured` adapter (fails clearly) |
@@ -181,27 +183,15 @@ Every new service request receives a unique `SRV-<requestId>` reference at creat
 - If the provider fails, a second transaction marks the request `refunded`, appends a `credit` ledger entry with `reason: "refund"` and idempotency key `refund:<requestId>`, restores the balance, and writes a `service.refunded` audit log. The API returns `502` with `refunded: true` and `refundReference`; replaying the same key returns the same refunded state without another debit/refund.
 - Errors: `402 INSUFFICIENT_BALANCE`, `403 FORBIDDEN` / `SERVICE_DISABLED` / `NIMC_LICENCE_REQUIRED`, `422 VALIDATION_ERROR`, `404 SERVICE_NOT_FOUND`, `502 PROVIDER_FAILED` (with automatic refund).
 
-### Wallet funding webhook (placeholder provider)
+### Monnify wallet funding webhook
 
-`POST /api/webhooks/wallet-funding`
+`POST /api/webhooks/monnify`
 
-- Header `x-webhook-signature: sha256=<hex>` = HMAC-SHA256 of the raw request body using `WALLET_FUNDING_WEBHOOK_SECRET`
-- Body:
-
-```json
-{
-  "eventId": "evt_123",
-  "type": "wallet.funding.succeeded",
-  "data": {
-    "userId": "<24-hex user id>",
-    "amount": 5000,
-    "currency": "NGN",
-    "reference": "FUND-123"
-  }
-}
-```
-
-The event is stored in `webhook_events` with a unique `eventId` and credited in the same MongoDB transaction with ledger idempotency key `webhook:<eventId>`. Replays return `200` with `duplicate: true` and are not credited again. Invalid signatures return `401 INVALID_SIGNATURE`; invalid payloads `400`; unknown users `404`.
+- Header `monnify-signature` contains the hexadecimal HMAC-SHA512 of the exact raw request body, keyed with `MONNIFY_SECRET_KEY`.
+- Only `SUCCESSFUL_TRANSACTION` events for a `RESERVED_ACCOUNT` whose `eventData.product.reference` exactly matches a stored reserved-account reference are eligible. If a destination account number is present, it must belong to that same reserved account.
+- The server verifies `eventData.transactionReference` through Monnify's transaction-query API and credits only when the verified transaction reference matches, its status is `PAID`, and its currency is `NGN`. The amount comes from the verification response, not the webhook.
+- `FUNDING_FEE_NAIRA` is deducted before crediting and both gross amount and fee are recorded in the ledger. A unique transaction-reference index and MongoDB transaction ensure parallel and replayed notifications credit and notify only once.
+- Signed but incomplete or mismatched events are not credited and are recorded as `wallet.funding.review_required` audit entries for admin review without customer or payment-source data. A Monnify verification failure returns an error so delivery can be retried.
 
 ## Data protection
 
@@ -235,7 +225,7 @@ npm run smoke   # end-to-end smoke test: server (test mode) + client API layer
 
 1. Register (`POST /api/auth/register`)
 2. Login (`POST /api/auth/login`) with access token stored in memory
-3. Fund wallet via signed test webhook (`POST /api/webhooks/wallet-funding`)
+3. Fund wallet via signed Monnify webhook with mocked transaction verification (`POST /api/webhooks/monnify`)
 4. Run a mock NIN verification (`POST /api/services/nin-verification`) with `Idempotency-Key`
 5. Confirm balance dropped once and history has exactly one entry (masked NIN only)
 6. Replay the same `Idempotency-Key` and confirm no second debit

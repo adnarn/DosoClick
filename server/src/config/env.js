@@ -33,7 +33,7 @@ const rawEnvSchema = z.object({
     .string()
     .url()
     .default("https://sandbox.monnify.com"),
-  WALLET_FUNDING_WEBHOOK_SECRET: secret("WALLET_FUNDING_WEBHOOK_SECRET"),
+  FUNDING_FEE_NAIRA: z.coerce.number().int().min(0).default(0),
   ENABLE_NIMC_SERVICES: z.enum(["true", "false"]).default("false"),
   PROVIDER_MODE: z.enum(["mock", "unconfigured"]).default("mock"),
   BCRYPT_ROUNDS: z.coerce.number().int().min(4).max(15).default(12),
@@ -139,7 +139,7 @@ export const loadConfig = (env = process.env) => {
       contractCode: data.MONNIFY_CONTRACT_CODE,
       baseUrl: monnifyBaseUrl.origin,
     },
-    webhookSecret: data.WALLET_FUNDING_WEBHOOK_SECRET,
+    fundingFeeNaira: data.FUNDING_FEE_NAIRA,
     enableNimcServices: data.ENABLE_NIMC_SERVICES === "true",
     providerMode: data.PROVIDER_MODE,
     bcryptRounds: data.BCRYPT_ROUNDS,

@@ -178,6 +178,11 @@ export const refundFailedRequest = async ({
   service,
   amount,
   currency,
+  allowedStatuses = ["pending", "processing"],
+  reason,
+  auditActorId = userId,
+  auditActorRole = userRole,
+  auditAction = "service.refunded",
 }) => {
   try {
     return await runInTransaction(client, async (session) => {
@@ -193,19 +198,20 @@ export const refundFailedRequest = async ({
           request,
           refundReference: request.refundReference,
           balanceAfter: request.balanceAfterRefund,
+          replay: true,
         };
       }
 
       const pendingUpdate = await db
         .collection("service_requests")
         .findOneAndUpdate(
-          { _id: requestId, status: { $in: ["pending", "processing"] } },
+          { _id: requestId, status: { $in: allowedStatuses } },
           {
             $set: {
               status: "refunded",
               error: {
-                code: "PROVIDER_FAILED",
-                message: "Provider request failed.",
+                code: reason ? "ADMIN_REFUND" : "PROVIDER_FAILED",
+                message: reason || "Provider request failed.",
               },
               refundedAt: now,
               updatedAt: now,
@@ -222,6 +228,7 @@ export const refundFailedRequest = async ({
           request: current,
           refundReference: current?.refundReference,
           balanceAfter: current?.balanceAfterRefund,
+          replay: current?.status === "refunded",
         };
       }
 
@@ -266,9 +273,9 @@ export const refundFailedRequest = async ({
       await logAudit(
         db,
         {
-          actorId: userId,
-          actorRole: userRole,
-          action: "service.refunded",
+          actorId: auditActorId,
+          actorRole: auditActorRole,
+          action: auditAction,
           resourceType: "service_request",
           resourceId: requestId,
           serviceId: service.id,
@@ -279,6 +286,7 @@ export const refundFailedRequest = async ({
             refundTransactionId: toObjectIdString(credit.transaction._id),
             refundReference,
             debitTransactionId: toObjectIdString(request.debitTransactionId),
+            ...(reason ? { reason } : {}),
           },
         },
         session,
@@ -289,6 +297,7 @@ export const refundFailedRequest = async ({
         refundTransaction: credit.transaction,
         refundReference,
         balanceAfter: credit.balanceAfter,
+        replay: false,
       };
     });
   } catch (refundError) {

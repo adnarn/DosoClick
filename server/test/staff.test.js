@@ -14,6 +14,7 @@ import {
 } from "./helpers.js";
 import { createDownloadSignature } from "../src/utils/downloadSignature.js";
 import { refundFailedRequest } from "../src/services/serviceRequests.js";
+import { logAudit } from "../src/services/audit.js";
 
 const uploadsDir = fileURLToPath(new URL("../uploads/", import.meta.url));
 
@@ -21,6 +22,40 @@ const parseBuffer = (response, callback) => {
   const chunks = [];
   response.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
   response.on("end", () => callback(null, Buffer.concat(chunks)));
+};
+
+const insertAdminRequest = async (
+  ctx,
+  {
+    owner,
+    status,
+    reference = `ADMIN-${randomUUID()}`,
+    serviceId = "nimc-nin-personalization",
+    serviceName = "NIN Personalization",
+    amount = 2000,
+    claimedBy = null,
+    createdAt = new Date(),
+  },
+) => {
+  const request = {
+    _id: new ObjectId(),
+    userId: new ObjectId(owner.user.id),
+    idempotencyKey: `admin-fixture:${randomUUID()}`,
+    serviceId,
+    serviceName,
+    amount,
+    currency: "NGN",
+    status,
+    providerReference: reference,
+    maskedInputs: { recordNumber: "MASKED-VALUE" },
+    rawInputs: { recordNumber: "RAW-INPUT-DO-NOT-RETURN" },
+    encryptedInputs: { recordNumber: "ENCRYPTED-INPUT-DO-NOT-RETURN" },
+    claimedBy,
+    createdAt,
+    updatedAt: createdAt,
+  };
+  await ctx.db.collection("service_requests").insertOne(request);
+  return request;
 };
 
 describe("staff manual fulfilment", () => {
@@ -428,6 +463,23 @@ describe("staff manual fulfilment", () => {
     expect(reassigned.status).toBe(200);
     expect(reassigned.body.request.claimedBy).toBe(staff2.user.id);
 
+    const reassignReplay = await ctx.request
+      .post(`/api/staff/queue/${requestId}/reassign`)
+      .set(admin.authHeader)
+      .send({ staffId: staff2.user.id });
+    expect(reassignReplay.status).toBe(200);
+    expect(reassignReplay.body.idempotentReplay).toBe(true);
+    expect(reassignReplay.body.request.updatedAt).toBe(
+      reassigned.body.request.updatedAt,
+    );
+    expect(
+      await ctx.db.collection("audit_logs").countDocuments({
+        resourceType: "service_request",
+        resourceId: new ObjectId(requestId),
+        action: "admin.reassigned",
+      }),
+    ).toBe(1);
+
     // Staff1 can no longer complete it (not their claim)
     const completeByStaff1 = await ctx.request
       .post(`/api/staff/queue/${requestId}/complete`)
@@ -519,5 +571,254 @@ describe("staff manual fulfilment", () => {
       await ctx.db.collection("service_requests").deleteOne({ _id: requestId });
       await fs.rm(filePath, { force: true });
     }
+  });
+
+  it("admin lists and filters all users' requests without raw or encrypted inputs", async () => {
+    const suffix = randomUUID();
+    const admin = await createAndLogin(ctx, ctx.request, {
+      email: `adminrequests_${suffix}@example.com`,
+      role: "admin",
+      name: "Admin Requests",
+    });
+    const staff = await createAndLogin(ctx, ctx.request, {
+      email: `staffrequests_${suffix}@example.com`,
+      role: "staff",
+      name: "Staff Requests",
+    });
+    const firstOwner = await createAndLogin(ctx, ctx.request, {
+      email: `ownerone_${suffix}@example.com`,
+      name: "First Owner",
+    });
+    const secondOwner = await createAndLogin(ctx, ctx.request, {
+      email: `ownertwo_${suffix}@example.com`,
+      name: "Second Owner",
+    });
+    const createdAt = new Date(Date.now() - 60 * 60 * 1000);
+    const firstRequest = await insertAdminRequest(ctx, {
+      owner: firstOwner,
+      status: "completed",
+      reference: `ADMIN-SEARCH-${suffix}-A`,
+      claimedBy: staff.user.id,
+      createdAt,
+    });
+    await insertAdminRequest(ctx, {
+      owner: secondOwner,
+      status: "pending",
+      reference: `ADMIN-SEARCH-${suffix}-B`,
+      serviceId: "waec-verification",
+      serviceName: "WAEC Verification",
+      createdAt: new Date(createdAt.getTime() - 60 * 60 * 1000),
+    });
+
+    const allUsers = await ctx.request
+      .get(`/api/admin/requests?search=${suffix}&limit=1&page=2`)
+      .set(admin.authHeader);
+    expect(allUsers.status).toBe(200);
+    expect(allUsers.body.pagination).toMatchObject({
+      page: 2,
+      limit: 1,
+      total: 2,
+      totalPages: 2,
+    });
+    expect(allUsers.body.requests).toHaveLength(1);
+
+    const filtered = await ctx.request
+      .get(
+        `/api/admin/requests?service=nimc-nin-personalization&status=completed&search=${encodeURIComponent(firstOwner.user.email)}&from=${createdAt.toISOString()}&to=${createdAt.toISOString()}&page=1&limit=1`,
+      )
+      .set(admin.authHeader);
+    expect(filtered.status).toBe(200);
+    expect(filtered.body.requests).toEqual([
+      expect.objectContaining({
+        id: firstRequest._id.toHexString(),
+        reference: firstRequest.providerReference,
+        serviceName: firstRequest.serviceName,
+        userName: "First Owner",
+        userEmail: firstOwner.user.email,
+        status: "completed",
+        price: 2000,
+        assignedTo: {
+          id: staff.user.id,
+          name: "Staff Requests",
+          email: staff.user.email,
+        },
+        pendingTooLong: false,
+      }),
+    ]);
+    const listJson = JSON.stringify(filtered.body);
+    expect(listJson).not.toContain("RAW-INPUT-DO-NOT-RETURN");
+    expect(listJson).not.toContain("ENCRYPTED-INPUT-DO-NOT-RETURN");
+    expect(filtered.body.requests[0]).not.toHaveProperty("rawInputs");
+    expect(filtered.body.requests[0]).not.toHaveProperty("encryptedInputs");
+
+    const userDenied = await ctx.request
+      .get("/api/admin/requests")
+      .set(firstOwner.authHeader);
+    const staffDenied = await ctx.request
+      .get("/api/admin/requests")
+      .set(staff.authHeader);
+    expect(userDenied.status).toBe(403);
+    expect(staffDenied.status).toBe(403);
+  });
+
+  it("admin request detail includes an audit timeline without raw inputs", async () => {
+    const admin = await createAndLogin(ctx, ctx.request, {
+      email: `admintimeline_${Date.now()}@example.com`,
+      role: "admin",
+      name: "Timeline Admin",
+    });
+    const owner = await createAndLogin(ctx, ctx.request, {
+      email: `timelinerequest_${Date.now()}@example.com`,
+      name: "Timeline Owner",
+    });
+    const request = await insertAdminRequest(ctx, {
+      owner,
+      status: "rejected",
+      reference: `ADMIN-TIMELINE-${randomUUID()}`,
+    });
+    const occurredAt = new Date();
+    await logAudit(ctx.db, {
+      actorId: admin.user.id,
+      actorRole: "admin",
+      action: "staff.rejected",
+      resourceType: "service_request",
+      resourceId: request._id,
+      metadata: { reason: "Request rejected for review." },
+      createdAt: occurredAt,
+    });
+
+    const response = await ctx.request
+      .get(`/api/admin/requests/${request._id.toHexString()}`)
+      .set(admin.authHeader);
+    expect(response.status).toBe(200);
+    expect(response.body.request).toMatchObject({
+      id: request._id.toHexString(),
+      userName: "Timeline Owner",
+      status: "rejected",
+    });
+    expect(response.body.timeline).toEqual([
+      expect.objectContaining({
+        action: "staff.rejected",
+        actor: {
+          id: admin.user.id,
+          name: "Timeline Admin",
+          role: "admin",
+        },
+        time: occurredAt.toISOString(),
+        reason: "Request rejected for review.",
+      }),
+    ]);
+    const detailJson = JSON.stringify(response.body);
+    expect(detailJson).not.toContain("RAW-INPUT-DO-NOT-RETURN");
+    expect(detailJson).not.toContain("ENCRYPTED-INPUT-DO-NOT-RETURN");
+
+    const staffDenied = await ctx.request
+      .get(`/api/admin/requests/${request._id.toHexString()}`)
+      .set(owner.authHeader);
+    expect(staffDenied.status).toBe(403);
+  });
+
+  it("admin actions enforce transitions and replay refunds only once", async () => {
+    const admin = await createAndLogin(ctx, ctx.request, {
+      email: `admintransitions_${Date.now()}@example.com`,
+      role: "admin",
+    });
+    const staff = await createAndLogin(ctx, ctx.request, {
+      email: `stafftransitions_${Date.now()}@example.com`,
+      role: "staff",
+    });
+    const owner = await createAndLogin(ctx, ctx.request, {
+      email: `ownertransitions_${Date.now()}@example.com`,
+    });
+    await fundWalletDirect(ctx, owner.user.id, 5000);
+
+    const pending = await insertAdminRequest(ctx, {
+      owner,
+      status: "pending",
+      reference: `ADMIN-PENDING-${randomUUID()}`,
+    });
+    const invalidComplete = await ctx.request
+      .post(`/api/staff/queue/${pending._id.toHexString()}/complete`)
+      .set(admin.authHeader)
+      .send({ result: { title: "Invalid transition" } });
+    const invalidRefund = await ctx.request
+      .post(`/api/admin/service-requests/${pending._id.toHexString()}/refund`)
+      .set(admin.authHeader)
+      .send({ reason: "Not completed." });
+    expect(invalidComplete.status).toBe(409);
+    expect(invalidRefund.status).toBe(409);
+    expect(
+      (await ctx.db.collection("service_requests").findOne({ _id: pending._id }))
+        .status,
+    ).toBe("pending");
+
+    const claimed = await ctx.request
+      .post(`/api/staff/queue/${pending._id.toHexString()}/claim`)
+      .set(admin.authHeader)
+      .send({});
+    expect(claimed.status).toBe(200);
+    expect(claimed.body.request.status).toBe("processing");
+    const completed = await ctx.request
+      .post(`/api/staff/queue/${pending._id.toHexString()}/complete`)
+      .set(admin.authHeader)
+      .send({ result: { title: "Completed by admin" } });
+    expect(completed.status).toBe(200);
+    expect(completed.body.request.status).toBe("completed");
+
+    const refundPath = `/api/admin/service-requests/${pending._id.toHexString()}/refund`;
+    const refund = await ctx.request
+      .post(refundPath)
+      .set(admin.authHeader)
+      .send({ reason: "Admin approved refund." });
+    const refundReplay = await ctx.request
+      .post(refundPath)
+      .set(admin.authHeader)
+      .send({ reason: "Admin approved refund." });
+    expect(refund.status).toBe(200);
+    expect(refundReplay.status).toBe(200);
+    expect(refundReplay.body.idempotentReplay).toBe(true);
+    expect(
+      await ctx.db.collection("transactions").countDocuments({
+        serviceRequestId: pending._id,
+        type: "credit",
+        reason: "refund",
+      }),
+    ).toBe(1);
+    expect(
+      await ctx.db.collection("audit_logs").countDocuments({
+        resourceType: "service_request",
+        resourceId: pending._id,
+        action: "admin.service_request.refunded",
+      }),
+    ).toBe(1);
+
+    const assignedToStaff = await insertAdminRequest(ctx, {
+      owner,
+      status: "processing",
+      reference: `ADMIN-REJECT-${randomUUID()}`,
+      claimedBy: staff.user.id,
+      amount: 1500,
+    });
+    const rejected = await ctx.request
+      .post(`/api/staff/queue/${assignedToStaff._id.toHexString()}/reject`)
+      .set(admin.authHeader)
+      .send({ reason: "Admin rejected this request." });
+    expect(rejected.status).toBe(200);
+    expect(rejected.body.request.status).toBe("rejected");
+    expect(rejected.body.request.rejectionReason).toBe(
+      "Admin rejected this request.",
+    );
+    const rejectedReplay = await ctx.request
+      .post(`/api/staff/queue/${assignedToStaff._id.toHexString()}/reject`)
+      .set(admin.authHeader)
+      .send({ reason: "Admin rejected this request." });
+    expect(rejectedReplay.status).toBe(409);
+    expect(
+      await ctx.db.collection("transactions").countDocuments({
+        serviceRequestId: assignedToStaff._id,
+        type: "credit",
+        reason: "refund",
+      }),
+    ).toBe(1);
   });
 });

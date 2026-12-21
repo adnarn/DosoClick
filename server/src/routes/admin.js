@@ -23,6 +23,7 @@ import { logAudit } from "../services/audit.js";
 import { toObjectId, toObjectIdString } from "../utils/ids.js";
 import { defaultCatalogue } from "../config/catalogue.js";
 import { refundFailedRequest } from "../services/serviceRequests.js";
+import { displayServiceInputs } from "../utils/encryption.js";
 
 const emailSchema = z
   .string()
@@ -56,6 +57,27 @@ const listUsersSchema = z
     search: z.string().trim().max(100).optional(),
     role: roleSchema.optional(),
     status: statusSchema.optional(),
+  })
+  .strict();
+
+const listAdminRequestsSchema = z
+  .object({
+    service: z.string().trim().min(1).max(100).optional(),
+    status: z
+      .enum([
+        "pending",
+        "processing",
+        "completed",
+        "rejected",
+        "refunded",
+        "cancelled",
+      ])
+      .optional(),
+    search: z.string().trim().max(120).optional(),
+    from: z.coerce.date().optional(),
+    to: z.coerce.date().optional(),
+    page: z.coerce.number().int().min(1).max(1_000_000).default(1),
+    limit: z.coerce.number().int().min(1).max(100).default(50),
   })
   .strict();
 
@@ -112,6 +134,61 @@ const serializeUser = (user) => ({
   updatedAt: user.updatedAt,
 });
 
+const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const loadUsersById = async (db, ids) => {
+  const objectIds = new Map();
+  ids.forEach((id) => {
+    const objectId = toObjectId(id);
+    if (objectId) objectIds.set(objectId.toHexString(), objectId);
+  });
+
+  if (objectIds.size === 0) return new Map();
+  const users = await db
+    .collection("users")
+    .find({ _id: { $in: [...objectIds.values()] } })
+    .project({ _id: 1, name: 1, email: 1, role: 1 })
+    .toArray();
+  return new Map(users.map((user) => [toObjectIdString(user._id), user]));
+};
+
+const serializeAdminRequest = (doc, usersById, pendingTooLongCutoff) => {
+  const id = toObjectIdString(doc._id);
+  const user = usersById.get(toObjectIdString(doc.userId));
+  const assignedToId = toObjectIdString(doc.claimedBy);
+  const assignedTo = assignedToId ? usersById.get(assignedToId) : null;
+
+  return {
+    id,
+    reference: doc.providerReference || doc.reference || id,
+    serviceName: doc.serviceName || null,
+    userName: user?.name || null,
+    userEmail: user?.email || null,
+    status: doc.status,
+    maskedInputs: displayServiceInputs(doc.maskedInputs || {}),
+    price: doc.amount ?? doc.price ?? null,
+    assignedTo: assignedToId
+      ? {
+          id: assignedToId,
+          name: assignedTo?.name || null,
+          email: assignedTo?.email || null,
+        }
+      : null,
+    message:
+      doc.rejectionReason ||
+      doc.error?.message ||
+      doc.note ||
+      null,
+    refundReference: doc.refundReference || null,
+    pendingTooLong:
+      doc.status === "pending" &&
+      Boolean(doc.createdAt) &&
+      new Date(doc.createdAt) <= pendingTooLongCutoff,
+    createdAt: doc.createdAt,
+    updatedAt: doc.updatedAt,
+  };
+};
+
 const countAdmins = async (db) =>
   db.collection("users").countDocuments({ role: "admin" });
 
@@ -153,6 +230,187 @@ export const createAdminRouter = (deps) => {
 
   router.use(authenticate);
   router.use(requireRole("admin"));
+
+  router.get(
+    "/requests",
+    asyncHandler(async (req, res) => {
+      const parsed = listAdminRequestsSchema.safeParse({
+        service: req.query.service,
+        status: req.query.status,
+        search: req.query.search,
+        from: req.query.from,
+        to: req.query.to,
+        page: req.query.page,
+        limit: req.query.limit,
+      });
+      if (!parsed.success) {
+        throw badRequest("VALIDATION_ERROR", "Invalid query parameters.");
+      }
+
+      const { service, status, search, from, to, page, limit } = parsed.data;
+      if (from && to && from > to) {
+        throw badRequest("VALIDATION_ERROR", "The from date must be before the to date.");
+      }
+
+      const filter = {};
+      if (service) filter.serviceId = service;
+      if (status) filter.status = status;
+      if (from || to) {
+        filter.createdAt = {};
+        if (from) filter.createdAt.$gte = from;
+        if (to) filter.createdAt.$lte = to;
+      }
+
+      if (search) {
+        const regex = new RegExp(escapeRegex(search), "i");
+        const conditions = [
+          { providerReference: regex },
+          { reference: regex },
+        ];
+        const requestId = toObjectId(search);
+        if (requestId) conditions.push({ _id: requestId });
+
+        const matchingUsers = await db
+          .collection("users")
+          .find({ email: { $regex: regex } })
+          .project({ _id: 1 })
+          .toArray();
+        if (matchingUsers.length > 0) {
+          conditions.push({
+            userId: { $in: matchingUsers.map((user) => user._id) },
+          });
+        }
+        filter.$or = conditions;
+      }
+
+      const pendingTooLongCutoff = new Date(
+        Date.now() - (config.pendingAlertHours ?? 24) * 60 * 60 * 1000,
+      );
+      const projection = {
+        _id: 1,
+        providerReference: 1,
+        reference: 1,
+        serviceName: 1,
+        userId: 1,
+        status: 1,
+        maskedInputs: 1,
+        amount: 1,
+        price: 1,
+        claimedBy: 1,
+        rejectionReason: 1,
+        error: 1,
+        note: 1,
+        refundReference: 1,
+        createdAt: 1,
+        updatedAt: 1,
+      };
+      const [total, docs] = await Promise.all([
+        db.collection("service_requests").countDocuments(filter),
+        db
+          .collection("service_requests")
+          .find(filter)
+          .project(projection)
+          .sort({ createdAt: -1, _id: -1 })
+          .skip((page - 1) * limit)
+          .limit(limit)
+          .toArray(),
+      ]);
+      const usersById = await loadUsersById(
+        db,
+        docs.flatMap((doc) => [doc.userId, doc.claimedBy]),
+      );
+
+      res.status(200).json({
+        success: true,
+        requests: docs.map((doc) =>
+          serializeAdminRequest(doc, usersById, pendingTooLongCutoff),
+        ),
+        count: docs.length,
+        pagination: {
+          page,
+          limit,
+          total,
+          totalPages: Math.ceil(total / limit),
+        },
+      });
+    }),
+  );
+
+  router.get(
+    "/requests/:id",
+    asyncHandler(async (req, res) => {
+      const requestId = toObjectId(req.params.id);
+      if (!requestId) {
+        throw badRequest("INVALID_REQUEST_ID", "Invalid request ID.");
+      }
+
+      const projection = {
+        _id: 1,
+        providerReference: 1,
+        reference: 1,
+        serviceName: 1,
+        userId: 1,
+        status: 1,
+        maskedInputs: 1,
+        amount: 1,
+        price: 1,
+        claimedBy: 1,
+        rejectionReason: 1,
+        error: 1,
+        note: 1,
+        refundReference: 1,
+        createdAt: 1,
+        updatedAt: 1,
+      };
+      const request = await db
+        .collection("service_requests")
+        .findOne({ _id: requestId }, { projection });
+      if (!request) {
+        throw notFound("REQUEST_NOT_FOUND", "Service request not found.");
+      }
+
+      const auditEntries = await db
+        .collection("audit_logs")
+        .find({ resourceType: "service_request", resourceId: requestId })
+        .sort({ createdAt: 1, _id: 1 })
+        .toArray();
+      const usersById = await loadUsersById(db, [
+        request.userId,
+        request.claimedBy,
+        ...auditEntries.map((entry) => entry.actorId),
+      ]);
+      const pendingTooLongCutoff = new Date(
+        Date.now() - (config.pendingAlertHours ?? 24) * 60 * 60 * 1000,
+      );
+
+      res.status(200).json({
+        success: true,
+        request: serializeAdminRequest(
+          request,
+          usersById,
+          pendingTooLongCutoff,
+        ),
+        timeline: auditEntries.map((entry) => {
+          const actorId = toObjectIdString(entry.actorId);
+          const actor = usersById.get(actorId);
+          return {
+            action: entry.action,
+            actor: {
+              id: actorId,
+              name: actor?.name || null,
+              role: entry.actorRole || actor?.role || null,
+            },
+            time: entry.createdAt,
+            reason:
+              entry.metadata?.reason ||
+              entry.metadata?.rejectionReason ||
+              entry.metadata?.note ||
+              null,
+          };
+        }),
+      });
+    }),
+  );
 
   // ---- Create staff or admin account ----
 
@@ -513,8 +771,23 @@ export const createAdminRouter = (deps) => {
         throw notFound("REQUEST_NOT_FOUND", "Service request not found.");
       }
 
-      if (request.status === "refunded") {
-        throw badRequest("ALREADY_REFUNDED", "This request has already been refunded.");
+      if (
+        ["refunded", "rejected", "cancelled"].includes(request.status) &&
+        request.refundReference
+      ) {
+        res.status(200).json({
+          success: true,
+          refundReference: request.refundReference,
+          balanceAfter: request.balanceAfterRefund,
+          idempotentReplay: true,
+        });
+        return;
+      }
+      if (request.status !== "completed") {
+        throw conflict(
+          "INVALID_REQUEST_TRANSITION",
+          "Only completed requests can be refunded by an admin.",
+        );
       }
 
       const refund = await refundFailedRequest({
@@ -530,21 +803,29 @@ export const createAdminRouter = (deps) => {
         },
         amount: request.amount,
         currency: request.currency,
+        allowedStatuses: ["completed"],
+        reason,
+        auditActorId: req.user.id,
+        auditActorRole: req.user.role,
+        auditAction: "admin.service_request.refunded",
       });
 
-      await auditAdmin({
-        db,
-        actorId: req.user.id,
-        actorRole: req.user.role,
-        action: "admin.service_request.refunded",
-        targetUserId: request.userId,
-        before: { status: request.status, amount: request.amount },
-        after: {
-          status: "refunded",
+      if (refund.request?.status !== "refunded") {
+        throw conflict(
+          "INVALID_REQUEST_TRANSITION",
+          "Only completed requests can be refunded by an admin.",
+        );
+      }
+
+      if (refund.replay) {
+        res.status(200).json({
+          success: true,
           refundReference: refund.refundReference,
-          reason,
-        },
-      });
+          balanceAfter: refund.balanceAfter,
+          idempotentReplay: true,
+        });
+        return;
+      }
 
       res.status(200).json({
         success: true,

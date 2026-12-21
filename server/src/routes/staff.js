@@ -399,19 +399,6 @@ export const createStaffRouter = (deps) => {
           { returnDocument: "after" },
         );
 
-      // Send email notification to user that their request was claimed
-      const request = await db.collection("service_requests").findOne({ _id: requestId });
-      if (request && request.userId) {
-        const user = await db.collection("users").findOne({ _id: request.userId });
-        if (user && user.email) {
-          await emailAdapter.sendEmail({
-            to: user.email,
-            subject: "Request Claimed",
-            text: `Your service request (ID: ${requestId}) has been claimed by a staff member. Status is now "processing".`
-          });
-        }
-      }
-
       if (!updated) {
         const existing = await db
           .collection("service_requests")
@@ -423,6 +410,18 @@ export const createStaffRouter = (deps) => {
           "REQUEST_ALREADY_CLAIMED",
           "This request has already been claimed or is no longer pending.",
         );
+      }
+
+      const request = await db.collection("service_requests").findOne({ _id: requestId });
+      if (request?.userId) {
+        const user = await db.collection("users").findOne({ _id: request.userId });
+        if (user?.email) {
+          await emailAdapter.sendEmail({
+            to: user.email,
+            subject: "Request Claimed",
+            text: `Your service request (ID: ${requestId}) has been claimed by a staff member. Status is now "processing".`
+          });
+        }
       }
 
       await createRequestNotification({
@@ -481,7 +480,7 @@ export const createStaffRouter = (deps) => {
           {
             _id: requestId,
             status: "processing",
-            claimedBy: req.user.id,
+            ...(req.user.role === "admin" ? {} : { claimedBy: req.user.id }),
           },
           {
             $set: {
@@ -575,7 +574,8 @@ export const createStaffRouter = (deps) => {
 
       if (
         request.status !== "processing" ||
-        request.claimedBy !== req.user.id
+        (req.user.role !== "admin" &&
+          toObjectIdString(request.claimedBy) !== req.user.id)
       ) {
         throw conflict(
           "REQUEST_NOT_CLAIMED",
@@ -606,7 +606,7 @@ export const createStaffRouter = (deps) => {
           {
             _id: requestId,
             status: "refunded",
-            claimedBy: req.user.id,
+            ...(req.user.role === "admin" ? {} : { claimedBy: req.user.id }),
           },
           {
             $set: {
@@ -694,6 +694,7 @@ export const createStaffRouter = (deps) => {
       if (!staffUserId) {
         throw badRequest("INVALID_STAFF_ID", "Invalid staff ID.");
       }
+      const normalizedStaffId = staffUserId.toHexString();
 
       const staffUser = await db.collection("users").findOne({ _id: staffUserId });
       if (!staffUser || !["staff", "admin"].includes(staffUser.role)) {
@@ -713,6 +714,15 @@ export const createStaffRouter = (deps) => {
         );
       }
 
+      if (toObjectIdString(currentRequest.claimedBy) === normalizedStaffId) {
+        res.status(200).json({
+          success: true,
+          request: serializeServiceRequest(currentRequest),
+          idempotentReplay: true,
+        });
+        return;
+      }
+
       const now = new Date();
       const updated = await db
         .collection("service_requests")
@@ -724,7 +734,7 @@ export const createStaffRouter = (deps) => {
           },
           {
             $set: {
-              claimedBy: staffId,
+              claimedBy: normalizedStaffId,
               claimedAt: now,
               updatedAt: now,
             },
@@ -753,7 +763,7 @@ export const createStaffRouter = (deps) => {
         resourceId: requestId,
         metadata: {
           previousStaffId: currentRequest.claimedBy,
-          newStaffId: staffId,
+          newStaffId: normalizedStaffId,
         },
       });
 
@@ -790,7 +800,7 @@ export const createStaffRouter = (deps) => {
           {
             _id: requestId,
             status: "processing",
-            claimedBy: req.user.id,
+            ...(req.user.role === "admin" ? {} : { claimedBy: req.user.id }),
           },
           {
             $set: {

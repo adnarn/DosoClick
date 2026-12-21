@@ -5,6 +5,8 @@ import { toast } from "react-toastify";
 import { User, Shield, Wallet, List, Clock, FileText, Search, RefreshCw } from "lucide-react";
 import { cn } from "@/utils/cn";
 
+export { default as AdminRequestsPage } from "./requests";
+
 const ADMIN_SECTIONS = [
   { to: "/admin", label: "Overview", end: true },
   { to: "/admin/requests", label: "Requests" },
@@ -221,11 +223,6 @@ export const AdminOverviewPage = () => {
   );
 };
 
-export const AdminRequestsPage = () => {
-  const { handleRefund } = useOutletContext();
-  return <RequestsSection onRefund={handleRefund} />;
-};
-
 export const AdminUsersPage = () => {
   const { users, handleSuspend, handleRoleChange, handleWalletAdjust } =
     useOutletContext();
@@ -258,7 +255,6 @@ export const AdminWalletPage = () => (
     </p>
   </section>
 );
-
 export const AdminServicesPage = () => {
   const { services, handleServiceUpdate } = useOutletContext();
   return <ServicesSection services={services} onUpdate={handleServiceUpdate} />;
@@ -471,18 +467,6 @@ const ServicesSection = ({ services, onUpdate }) => (
   </section>
 );
 
-const RequestsSection = ({ onRefund }) => (
-  <section className="rounded-xl border border-line bg-surface">
-    <div className="border-b border-line bg-surface-2 px-4 py-3">
-      <h2 className="font-semibold text-ink">Service Requests</h2>
-    </div>
-    <div className="p-4 text-sm text-muted">
-      Service requests are managed in the staff queue. Use the refund action
-      here to refund any request.
-    </div>
-  </section>
-);
-
 const AuditSection = ({ logs }) => (
   <section className="rounded-xl border border-line bg-surface">
     <div className="border-b border-line bg-surface-2 px-4 py-3">
@@ -514,7 +498,3 @@ const AuditSection = ({ logs }) => (
     </div>
   </section>
 );
-
-const handleRefund = () => {
-  toast.info("Refunds are handled from the service request detail view.");
-};

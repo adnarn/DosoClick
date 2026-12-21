@@ -1,6 +1,8 @@
 import { Router } from "express";
 import { z } from "zod";
 import { ObjectId } from "mongodb";
+import { randomUUID } from "node:crypto";
+import multer from "multer";
 
 import { asyncHandler } from "../middleware/asyncHandler.js";
 import { createAuthenticate, requireRole } from "../middleware/auth.js";
@@ -27,6 +29,86 @@ const uploadDir = path.resolve(routeDir, "..", "..", "uploads");
 if (!fs.existsSync(uploadDir)) {
   fs.mkdirSync(uploadDir, { recursive: true });
 }
+
+const MAX_COMPLETION_UPLOAD_BYTES = 10 * 1024 * 1024;
+const COMPLETION_UPLOAD_TYPES = {
+  ".pdf": ["application/pdf"],
+  ".jpg": ["image/jpeg", "image/pjpeg"],
+  ".png": ["image/png"],
+};
+
+const completionUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_COMPLETION_UPLOAD_BYTES },
+  fileFilter: (req, file, callback) => {
+    const extension = path.extname(file.originalname).toLowerCase();
+    const allowedMimeTypes = COMPLETION_UPLOAD_TYPES[extension];
+    if (!allowedMimeTypes?.includes(file.mimetype)) {
+      callback(
+        badRequest(
+          "INVALID_UPLOAD_TYPE",
+          "Only PDF, JPG, and PNG files are allowed.",
+        ),
+      );
+      return;
+    }
+    callback(null, true);
+  },
+});
+
+const parseCompletionMultipart = (req, res, next) => {
+  if (typeof req.body?.result === "string") {
+    try {
+      req.body.result = JSON.parse(req.body.result);
+    } catch {
+      return next(
+        badRequest("INVALID_COMPLETION_RESULT", "The completion result is invalid."),
+      );
+    }
+  }
+  next();
+};
+
+const receiveCompletionUpload = (req, res, next) => {
+  completionUpload.single("file")(req, res, (error) => {
+    if (!error) return next();
+    if (error instanceof multer.MulterError) {
+      if (error.code === "LIMIT_FILE_SIZE") {
+        return next(
+          badRequest(
+            "FILE_TOO_LARGE",
+            "Completion attachments must be 10 MB or smaller.",
+          ),
+        );
+      }
+      return next(
+        badRequest("INVALID_UPLOAD", "The completion attachment is invalid."),
+      );
+    }
+    return next(error);
+  });
+};
+
+const hasValidFileSignature = (file) => {
+  if (!file?.buffer) return false;
+  const extension = path.extname(file.originalname).toLowerCase();
+  if (extension === ".pdf") {
+    return file.buffer.subarray(0, 5).toString("ascii") === "%PDF-";
+  }
+  if (extension === ".jpg") {
+    return (
+      file.buffer[0] === 0xff &&
+      file.buffer[1] === 0xd8 &&
+      file.buffer[2] === 0xff
+    );
+  }
+  if (extension === ".png") {
+    return file.buffer.subarray(0, 8).equals(
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    );
+  }
+  return false;
+};
 
 const resolveUploadPath = (filename) => {
   if (
@@ -451,6 +533,8 @@ export const createStaffRouter = (deps) => {
 
   router.post(
     "/queue/:id/complete",
+    receiveCompletionUpload,
+    parseCompletionMultipart,
     validateBody(completeSchema),
     asyncHandler(async (req, res) => {
       if (!["staff", "admin"].includes(req.user.role)) {
@@ -463,10 +547,27 @@ export const createStaffRouter = (deps) => {
       }
 
       const { result } = req.body;
+      let uploadedPath = null;
+      if (req.file) {
+        if (!hasValidFileSignature(req.file)) {
+          throw badRequest(
+            "INVALID_UPLOAD_CONTENT",
+            "The completion attachment does not match its file type.",
+          );
+        }
+        const filename = `${randomUUID()}${path.extname(req.file.originalname).toLowerCase()}`;
+        uploadedPath = path.join(uploadDir, filename);
+        await fs.promises.writeFile(uploadedPath, req.file.buffer, {
+          flag: "wx",
+        });
+        req.fileReference = `/api/downloads/${filename}`;
+      }
+
       const fileReference = req.fileReference || req.body.fileReference || null;
       const filename = fileReference?.match(/^\/api\/downloads\/(.+)$/)?.[1];
       const filePath = filename ? resolveUploadPath(filename) : null;
       if (fileReference && (!filePath || !fs.existsSync(filePath))) {
+        if (uploadedPath) await fs.promises.unlink(uploadedPath);
         throw badRequest(
           "INVALID_FILE_REFERENCE",
           "The result file is missing or has an invalid reference.",
@@ -495,6 +596,7 @@ export const createStaffRouter = (deps) => {
         );
 
       if (!updated) {
+        if (uploadedPath) await fs.promises.unlink(uploadedPath);
         const existing = await db
           .collection("service_requests")
           .findOne({ _id: requestId });

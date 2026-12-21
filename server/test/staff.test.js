@@ -821,4 +821,81 @@ describe("staff manual fulfilment", () => {
       }),
     ).toBe(1);
   });
+
+  it.each([
+    ["pdf", "application/pdf", Buffer.from("%PDF-1.7\nresult", "ascii")],
+    ["jpg", "image/jpeg", Buffer.from([0xff, 0xd8, 0xff, 0xd9])],
+    [
+      "png",
+      "image/png",
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    ],
+  ])("accepts a valid %s completion attachment", async (extension, mimeType, contents) => {
+    const staff = await createAndLogin(ctx, ctx.request, {
+      email: `uploadstaff_${randomUUID()}@example.com`,
+      role: "staff",
+    });
+    const owner = await createAndLogin(ctx, ctx.request, {
+      email: `uploadowner_${randomUUID()}@example.com`,
+    });
+    const request = await insertAdminRequest(ctx, {
+      owner,
+      status: "processing",
+      claimedBy: staff.user.id,
+    });
+
+    const response = await ctx.request
+      .post(`/api/staff/queue/${request._id.toHexString()}/complete`)
+      .set(staff.authHeader)
+      .field("result", JSON.stringify({ title: "Completed", message: "Ready." }))
+      .attach("file", contents, {
+        filename: `result.${extension}`,
+        contentType: mimeType,
+      });
+
+    expect(response.status).toBe(200);
+    expect(response.body.request.status).toBe("completed");
+    expect(response.body.request.fileReference).toMatch(
+      /^\/api\/downloads\/[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}\.(pdf|jpg|png)$/i,
+    );
+
+    const filename = path.basename(response.body.request.fileReference);
+    const filePath = path.join(uploadsDir, filename);
+    try {
+      expect(await fs.readFile(filePath)).toEqual(contents);
+    } finally {
+      await fs.rm(filePath, { force: true });
+    }
+  });
+
+  it("rejects completion uploads with invalid file contents", async () => {
+    const staff = await createAndLogin(ctx, ctx.request, {
+      email: `uploadinvalidstaff_${randomUUID()}@example.com`,
+      role: "staff",
+    });
+    const owner = await createAndLogin(ctx, ctx.request, {
+      email: `uploadinvalidowner_${randomUUID()}@example.com`,
+    });
+    const request = await insertAdminRequest(ctx, {
+      owner,
+      status: "processing",
+      claimedBy: staff.user.id,
+    });
+
+    const response = await ctx.request
+      .post(`/api/staff/queue/${request._id.toHexString()}/complete`)
+      .set(staff.authHeader)
+      .field("result", JSON.stringify({ title: "Completed" }))
+      .attach("file", Buffer.from("not a PDF"), {
+        filename: "result.pdf",
+        contentType: "application/pdf",
+      });
+
+    expect(response.status).toBe(400);
+    expect(response.body.error.code).toBe("INVALID_UPLOAD_CONTENT");
+    const unchanged = await ctx.db
+      .collection("service_requests")
+      .findOne({ _id: request._id });
+    expect(unchanged.status).toBe("processing");
+  });
 });

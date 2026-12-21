@@ -13,7 +13,7 @@ import {
 } from "../services/serviceRequests.js";
 import { displayServiceInputs } from "../utils/encryption.js";
 import { badRequest, forbidden, notFound, unprocessable } from "../utils/errors.js";
-import { toObjectId } from "../utils/ids.js";
+import { toObjectId, toObjectIdString } from "../utils/ids.js";
 
 const IDEMPOTENCY_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
 const serviceRequestsQuerySchema = z
@@ -37,13 +37,15 @@ const serviceRequestsQuerySchema = z
 const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 const requestMessage = (doc) =>
-  [
-    doc.failureReason,
-    doc.rejectionReason,
-    doc.error?.message,
-    doc.note,
-    doc.result?.message,
-  ].find((message) => typeof message === "string" && message.trim()) || null;
+  doc.resultType === "pin" && doc.status === "completed"
+    ? "PIN ready"
+    : [
+        doc.failureReason,
+        doc.rejectionReason,
+        doc.error?.message,
+        doc.note,
+        doc.result?.message,
+      ].find((message) => typeof message === "string" && message.trim()) || null;
 
 const serializeUserServiceRequest = (doc) => ({
   reference: getServiceRequestReference(doc),
@@ -153,6 +155,7 @@ export const createServicesRouter = (deps) => {
           .collection("service_requests")
           .find(filter)
           .project({
+            _id: 1,
             reference: 1,
             providerReference: 1,
             serviceName: 1,
@@ -162,6 +165,7 @@ export const createServicesRouter = (deps) => {
             rejectionReason: 1,
             "error.message": 1,
             note: 1,
+            resultType: 1,
             result: 1,
             fileReference: 1,
             refundReference: 1,

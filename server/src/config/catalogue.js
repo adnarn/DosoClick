@@ -382,6 +382,7 @@ export const services = [
 
   service({
     id: "waec-checker-pin",
+    resultType: "pin",
     name: "Checker PIN",
     category: "waec",
     description: "Buy a WAEC result checker PIN.",
@@ -408,6 +409,7 @@ export const services = [
   }),
   service({
     id: "waec-verification-pin",
+    resultType: "pin",
     name: "Verification PIN",
     category: "waec",
     description: "Buy a WAEC verification PIN.",
@@ -435,6 +437,7 @@ export const services = [
 
   service({
     id: "neco-token",
+    resultType: "pin",
     name: "Token",
     category: "neco",
     description: "Buy a NECO token.",
@@ -461,6 +464,7 @@ export const services = [
   }),
   service({
     id: "neco-everify-pin",
+    resultType: "pin",
     name: "e-Verify PIN",
     category: "neco",
     description: "Buy a NECO e-verify PIN.",

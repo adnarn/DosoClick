@@ -16,6 +16,7 @@ import { toObjectId, toObjectIdString } from "../utils/ids.js";
 import {
   decryptServiceInputs,
   displayServiceInputs,
+  encryptValue,
 } from "../utils/encryption.js";
 import {
   validateDownloadExpiry,
@@ -171,15 +172,27 @@ const checkDownloadSignature =
     next();
   };
 
+const standardCompletionResultSchema = z
+  .object({
+    title: z.string().min(1, "Result title is required.").max(200),
+    message: z.string().optional(),
+    details: z.record(z.string()).optional(),
+  })
+  .strict();
+
+const pinCompletionResultSchema = z
+  .object({
+    serial: z.string().trim().min(1, "Serial is required.").max(200),
+    pin: z.string().trim().min(1, "PIN is required.").max(500),
+  })
+  .strict();
+
 const completeSchema = z
   .object({
-    result: z
-      .object({
-        title: z.string().min(1, "Result title is required.").max(200),
-        message: z.string().optional(),
-        details: z.record(z.string()).optional(),
-      })
-      .strict(),
+    result: z.union([
+      standardCompletionResultSchema,
+      pinCompletionResultSchema,
+    ]),
     fileReference: z
       .string()
       .regex(
@@ -217,6 +230,13 @@ const listQueueSchema = z
 
 const QUEUE_STATUSES = ["pending", "processing", "completed", "rejected"];
 const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const serializeResult = (doc) =>
+  doc.resultType === "pin"
+    ? doc.status === "completed"
+      ? { type: "pin", title: "PIN ready" }
+      : null
+    : doc.result || null;
 
 const buildQueueFilter = ({
   role,
@@ -276,7 +296,7 @@ const serializeServiceRequest = (doc) => ({
   completedAt: doc.completedAt || null,
   rejectedAt: doc.rejectedAt || null,
   rejectionReason: doc.rejectionReason || null,
-  result: doc.result || null,
+  result: serializeResult(doc),
   fileReference: doc.fileReference || null,
   mock: Boolean(doc.result?.mock),
   createdAt: doc.createdAt,
@@ -554,6 +574,66 @@ export const createStaffRouter = (deps) => {
       }
 
       const { result } = req.body;
+      const currentRequest = await db.collection("service_requests").findOne({
+        _id: requestId,
+        status: "processing",
+        ...(req.user.role === "admin" ? {} : { claimedBy: req.user.id }),
+      });
+      if (!currentRequest) {
+        const existing = await db
+          .collection("service_requests")
+          .findOne({ _id: requestId });
+        if (!existing) {
+          throw notFound("REQUEST_NOT_FOUND", "Service request not found.");
+        }
+        throw conflict(
+          "REQUEST_NOT_CLAIMED",
+          "This request is not claimed by you or is not pending.",
+        );
+      }
+
+      const service = catalogue?.getServiceById?.(currentRequest.serviceId) ||
+        catalogue?.services?.find(
+          (entry) => entry.id === currentRequest.serviceId,
+        );
+      const resultType =
+        currentRequest.resultType || service?.resultType || null;
+      let safeResult;
+      if (resultType === "pin") {
+        const parsedPinResult = pinCompletionResultSchema.safeParse(result);
+        if (
+          !parsedPinResult.success ||
+          req.file ||
+          req.body.fileReference
+        ) {
+          throw badRequest(
+            "INVALID_PIN_RESULT",
+            "A PIN result requires only a serial and PIN.",
+          );
+        }
+        const encryptedResultField = (value) => ({
+          encrypted: true,
+          masked: "[REDACTED]",
+          ...encryptValue(value, config.fieldEncryptionKey),
+        });
+        safeResult = {
+          type: "pin",
+          title: "PIN ready",
+          pin: encryptedResultField(parsedPinResult.data.pin),
+          serial: encryptedResultField(parsedPinResult.data.serial),
+        };
+      } else {
+        const parsedStandardResult =
+          standardCompletionResultSchema.safeParse(result);
+        if (!parsedStandardResult.success) {
+          throw badRequest(
+            "INVALID_COMPLETION_RESULT",
+            "The completion result is invalid.",
+          );
+        }
+        safeResult = parsedStandardResult.data;
+      }
+
       let uploadedPath = null;
       if (req.file) {
         if (!hasValidFileSignature(req.file)) {
@@ -593,7 +673,8 @@ export const createStaffRouter = (deps) => {
           {
             $set: {
               status: "completed",
-              result,
+              result: safeResult,
+              resultType: resultType || null,
               fileReference,
               completedAt: now,
               updatedAt: now,
@@ -873,79 +954,6 @@ export const createStaffRouter = (deps) => {
         metadata: {
           previousStaffId: currentRequest.claimedBy,
           newStaffId: normalizedStaffId,
-        },
-      });
-
-      res.status(200).json({
-        success: true,
-        request: serializeServiceRequest(updated),
-      });
-    }),
-  );
-
-  router.post(
-    "/queue/:id/complete",
-    validateBody(completeSchema),
-    asyncHandler(async (req, res) => {
-      if (!["staff", "admin"].includes(req.user.role)) {
-        throw forbidden("STAFF_ONLY", "Only staff can complete requests.");
-      }
-
-      const requestId = toObjectId(req.params.id);
-      if (!requestId) {
-        throw badRequest("INVALID_REQUEST_ID", "Invalid request ID.");
-      }
-
-      const { result } = req.body;
-      const fileReference = req.fileReference || null;
-
-      // If a file was uploaded, use its reference; otherwise use the explicit fileReference
-      const finalFileReference = fileReference || req.body.fileReference;
-
-      const now = new Date();
-      const updated = await db
-        .collection("service_requests")
-        .findOneAndUpdate(
-          {
-            _id: requestId,
-            status: "processing",
-            ...(req.user.role === "admin" ? {} : { claimedBy: req.user.id }),
-          },
-          {
-            $set: {
-              status: "completed",
-              result,
-              fileReference: finalFileReference || null,
-              completedAt: now,
-              updatedAt: now,
-            },
-          },
-          { returnDocument: "after" },
-        );
-
-      if (!updated) {
-        const existing = await db
-          .collection("service_requests")
-          .findOne({ _id: requestId });
-        if (!existing) {
-          throw notFound("REQUEST_NOT_FOUND", "Service request not found.");
-        }
-        throw conflict(
-          "REQUEST_NOT_CLAIMED",
-          "This request is not claimed by you or is not pending.",
-        );
-      }
-
-      await logAudit(db, {
-        actorId: req.user.id,
-        actorRole: req.user.role,
-        action: "staff.completed",
-        resourceType: "service_request",
-        resourceId: requestId,
-        metadata: {
-          serviceId: updated.serviceId,
-          amount: updated.amount,
-          fileReference: finalFileReference || null,
         },
       });
 

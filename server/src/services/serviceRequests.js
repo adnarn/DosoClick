@@ -38,60 +38,117 @@ export const getServiceRequestReference = (request) =>
   (request?._id ? createServiceRequestReference(request._id) : null);
 
 /**
- * Redact encrypted sensitive inputs for requests older than the retention
- * window. The ciphertext and IV/auth tag are removed and only a redacted
- * placeholder remains, so values can no longer be decrypted.
+ * Redact encrypted inputs and PIN results after their retention windows. The
+ * ciphertext and IV/auth tag are removed so the original values cannot be
+ * decrypted.
  */
 export const redactExpiredSensitiveInputs = async (
   db,
-  { retentionDays = 3, now = new Date() } = {},
+  { retentionDays = 3, pinRetentionDays = 90, now = new Date() } = {},
 ) => {
   const parsedDays = Number(retentionDays);
   const safeDays =
     Number.isFinite(parsedDays) && parsedDays > 0 ? parsedDays : 3;
+  const parsedPinDays = Number(pinRetentionDays);
+  const safePinDays =
+    Number.isFinite(parsedPinDays) && parsedPinDays > 0
+      ? parsedPinDays
+      : 90;
   const cutoff = new Date(now.getTime() - safeDays * 24 * 60 * 60 * 1000);
+  const pinCutoff = new Date(
+    now.getTime() - safePinDays * 24 * 60 * 60 * 1000,
+  );
   const docs = await db
     .collection("service_requests")
     .find({
-      createdAt: { $lte: cutoff },
-      maskedInputs: { $exists: true },
+      $or: [
+        {
+          createdAt: { $lte: cutoff },
+          maskedInputs: { $exists: true },
+        },
+        {
+          resultType: "pin",
+          completedAt: { $lte: pinCutoff },
+          result: { $exists: true },
+        },
+      ],
     })
-    .project({ _id: 1, maskedInputs: 1 })
+    .project({
+      _id: 1,
+      createdAt: 1,
+      completedAt: 1,
+      resultType: 1,
+      maskedInputs: 1,
+      result: 1,
+    })
     .toArray();
 
   let redacted = 0;
   for (const doc of docs) {
     const nextInputs = {};
+    const update = {};
     let changed = false;
-    Object.entries(doc.maskedInputs || {}).forEach(([name, value]) => {
-      if (
-        value &&
-        typeof value === "object" &&
-        value.encrypted &&
-        !value.redacted &&
-        (value.iv || value.data || value.authTag)
-      ) {
-        nextInputs[name] = {
-          encrypted: true,
-          redacted: true,
-          masked: "[REDACTED]",
-        };
-        changed = true;
-        return;
+    if (doc.createdAt && new Date(doc.createdAt) <= cutoff) {
+      Object.entries(doc.maskedInputs || {}).forEach(([name, value]) => {
+        if (
+          value &&
+          typeof value === "object" &&
+          value.encrypted &&
+          !value.redacted &&
+          (value.iv || value.data || value.authTag)
+        ) {
+          nextInputs[name] = {
+            encrypted: true,
+            redacted: true,
+            masked: "[REDACTED]",
+          };
+          changed = true;
+          return;
+        }
+        nextInputs[name] = value;
+      });
+      if (changed) {
+        update.maskedInputs = nextInputs;
+        update.sensitiveInputsRedactedAt = now;
       }
-      nextInputs[name] = value;
-    });
+    }
 
-    if (!changed) continue;
+    let nextResult;
+    let resultChanged = false;
+    if (
+      doc.resultType === "pin" &&
+      doc.completedAt &&
+      new Date(doc.completedAt) <= pinCutoff
+    ) {
+      nextResult = { ...doc.result };
+      for (const fieldName of ["pin", "serial"]) {
+        const value = nextResult[fieldName];
+        if (
+          value &&
+          typeof value === "object" &&
+          value.encrypted &&
+          !value.redacted &&
+          (value.iv || value.data || value.authTag)
+        ) {
+          nextResult[fieldName] = {
+            encrypted: true,
+            redacted: true,
+            masked: "[REDACTED]",
+          };
+          resultChanged = true;
+        }
+      }
+      if (resultChanged) {
+        update.result = nextResult;
+        update.pinResultRedactedAt = now;
+      }
+    }
+
+    if (!changed && !resultChanged) continue;
+    update.updatedAt = now;
     await db.collection("service_requests").updateOne(
       { _id: doc._id },
-      {
-        $set: {
-          maskedInputs: nextInputs,
-          sensitiveInputsRedactedAt: now,
-          updatedAt: now,
-        },
-      },
+      { $set: update },
     );
     redacted += 1;
   }
@@ -179,7 +236,10 @@ export const buildPendingResponse = (request, replay = false) => ({
   reference: getServiceRequestReference(request),
   providerReference: request.providerReference || null,
   maskedInputs: displayServiceInputs(request.maskedInputs || {}),
-  result: request.result || null,
+  result:
+    request.resultType === "pin"
+      ? null
+      : request.result || null,
   message: "Request submitted and awaiting staff/admin fulfilment.",
   ...(replay ? { idempotentReplay: true } : {}),
 });
@@ -196,7 +256,10 @@ export const buildCompletedResponse = (request, replay = false) => ({
   reference: getServiceRequestReference(request),
   providerReference: request.providerReference || null,
   maskedInputs: displayServiceInputs(request.maskedInputs || {}),
-  result: request.result || null,
+  result:
+    request.resultType === "pin"
+      ? { type: "pin", title: "PIN ready" }
+      : request.result || null,
   ...(replay ? { idempotentReplay: true } : {}),
 });
 
@@ -510,6 +573,7 @@ export const executeServiceRequest = async ({
         _id: requestId,
         userId,
         serviceId: service.id,
+        resultType: service.resultType || null,
         serviceName: service.name,
         category: service.category,
         amount,

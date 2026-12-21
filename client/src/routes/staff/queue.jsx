@@ -4,6 +4,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { useApi } from "@/contexts/ApiContext";
 import { toast } from "react-toastify";
 import { cn } from "@/utils/cn";
+import { getServiceById } from "@/config/services";
 
 const STATUS_LABELS = {
   pending: "Pending",
@@ -49,6 +50,10 @@ export default function StaffQueuePage() {
   const [searchText, setSearchText] = useState("");
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
+  const [completionRequest, setCompletionRequest] = useState(null);
+  const [completionSerial, setCompletionSerial] = useState("");
+  const [completionPin, setCompletionPin] = useState("");
+  const [completionSubmitting, setCompletionSubmitting] = useState(false);
 
   const isStaff = currentUser?.role === "staff" || currentUser?.role === "admin";
 
@@ -114,12 +119,19 @@ export default function StaffQueuePage() {
     }
   };
 
-  const handleComplete = async (id) => {
+  const handleComplete = async (request) => {
+    if (getServiceById(request.serviceId)?.resultType === "pin") {
+      setCompletionSerial("");
+      setCompletionPin("");
+      setCompletionRequest(request);
+      return;
+    }
+
     const title = window.prompt("Enter a completion title for this request:");
     if (!title) return;
     try {
       await post(
-        `/staff/queue/${id}/complete`,
+        `/staff/queue/${request.id}/complete`,
         { result: { title, message: "Manual fulfilment completed." } },
         { auth: true },
       );
@@ -127,6 +139,31 @@ export default function StaffQueuePage() {
       loadQueue();
     } catch (err) {
       toast.error(err?.message || "Failed to complete request.");
+    }
+  };
+
+  const handlePinComplete = async (event) => {
+    event.preventDefault();
+    const serial = completionSerial.trim();
+    const pin = completionPin.trim();
+    if (!completionRequest || !serial || !pin) return;
+
+    setCompletionSubmitting(true);
+    try {
+      await post(
+        `/staff/queue/${completionRequest.id}/complete`,
+        { result: { serial, pin } },
+        { auth: true },
+      );
+      toast.success("Request completed.");
+      setCompletionRequest(null);
+      setCompletionSerial("");
+      setCompletionPin("");
+      loadQueue();
+    } catch (err) {
+      toast.error(err?.message || "Failed to complete request.");
+    } finally {
+      setCompletionSubmitting(false);
     }
   };
 
@@ -365,7 +402,7 @@ export default function StaffQueuePage() {
                       <div className="flex gap-1">
                         <button
                           type="button"
-                          onClick={() => handleComplete(req.id)}
+                          onClick={() => handleComplete(req)}
                           disabled={loading}
                           className="h-8 px-3 rounded-lg text-xs font-medium bg-emerald-500 text-white hover:bg-emerald-600 disabled:opacity-60"
                         >
@@ -422,6 +459,76 @@ export default function StaffQueuePage() {
           </button>
         </div>
       </div>
+
+      {completionRequest && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="pin-completion-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+        >
+          <form
+            onSubmit={handlePinComplete}
+            className="w-full max-w-md space-y-4 rounded-2xl border border-line bg-surface p-6"
+          >
+            <div>
+              <h2 id="pin-completion-title" className="text-lg font-semibold text-ink">
+                Complete PIN request
+              </h2>
+              <p className="mt-1 text-sm text-muted">
+                Enter the serial and PIN. These values are encrypted when saved.
+              </p>
+            </div>
+            <label className="flex flex-col gap-1 text-sm font-medium text-muted">
+              Serial
+              <input
+                aria-label="Serial"
+                type="text"
+                autoComplete="off"
+                maxLength={200}
+                required
+                value={completionSerial}
+                onChange={(event) => setCompletionSerial(event.target.value)}
+                className="h-10 rounded-lg border border-line bg-app px-3 text-sm text-ink"
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-sm font-medium text-muted">
+              PIN
+              <input
+                aria-label="PIN"
+                type="password"
+                autoComplete="new-password"
+                maxLength={500}
+                required
+                value={completionPin}
+                onChange={(event) => setCompletionPin(event.target.value)}
+                className="h-10 rounded-lg border border-line bg-app px-3 text-sm text-ink"
+              />
+            </label>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setCompletionRequest(null)}
+                disabled={completionSubmitting}
+                className="h-10 rounded-lg border border-line px-4 text-sm text-ink disabled:opacity-60"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={
+                  completionSubmitting ||
+                  !completionSerial.trim() ||
+                  !completionPin.trim()
+                }
+                className="h-10 rounded-lg bg-emerald-500 px-4 text-sm font-medium text-white disabled:opacity-60"
+              >
+                {completionSubmitting ? "Completing..." : "Complete request"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       <div className="mt-4 text-xs text-muted">
         Staff members can view pending requests and their own assigned requests.

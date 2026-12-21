@@ -473,6 +473,7 @@ const serviceDefinitions = [
   // WAEC
   {
     id: "waec-checker-pin",
+    resultType: "pin",
     category: "waec",
     name: "Checker PIN",
     description: "Buy a WAEC result checker PIN.",
@@ -507,6 +508,7 @@ const serviceDefinitions = [
   },
   {
     id: "waec-verification-pin",
+    resultType: "pin",
     category: "waec",
     name: "Verification PIN",
     description: "Buy a WAEC verification PIN.",
@@ -543,6 +545,7 @@ const serviceDefinitions = [
   // NECO
   {
     id: "neco-token",
+    resultType: "pin",
     category: "neco",
     name: "Token",
     description: "Buy a NECO token.",
@@ -577,6 +580,7 @@ const serviceDefinitions = [
   },
   {
     id: "neco-everify-pin",
+    resultType: "pin",
     category: "neco",
     name: "e-Verify PIN",
     description: "Buy a NECO e-verify PIN.",

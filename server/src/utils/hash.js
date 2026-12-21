@@ -3,6 +3,11 @@ import crypto from "node:crypto";
 const isPasswordField = (field) =>
   field?.type === "password" || /password/i.test(String(field?.name || ""));
 
+const isPinOrSerialField = (field) =>
+  /(^|[^a-z])(pin|serial)(?=$|[^a-z])/i.test(
+    String(field?.name || "").replace(/([a-z0-9])([A-Z])/g, "$1 $2"),
+  );
+
 /**
  * Deterministic salted hash (HMAC-SHA256 keyed with a server-side secret) for
  * duplicate detection without storing raw identifiers. Same identifier and
@@ -21,7 +26,13 @@ export const hashServiceInputs = (inputs = [], normalizedValues = {}, secret) =>
   const hashes = {};
 
   (inputs || []).forEach((field) => {
-    if (!field?.sensitive || isPasswordField(field)) return;
+    if (
+      !field?.sensitive ||
+      isPasswordField(field) ||
+      isPinOrSerialField(field)
+    ) {
+      return;
+    }
     const value = normalizedValues?.[field.name];
     if (!value) return;
     hashes[field.name] = hashSensitiveValue(value, secret);

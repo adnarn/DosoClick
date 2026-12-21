@@ -13,7 +13,7 @@ const getDataKey = (fieldEncryptionKey) => {
   return Buffer.from(fieldEncryptionKey, "utf8");
 };
 
-const decryptValue = (encrypted, fieldEncryptionKey) => {
+export const decryptValue = (encrypted, fieldEncryptionKey) => {
   const key = getDataKey(fieldEncryptionKey);
   const iv = Buffer.from(encrypted.iv, "base64");
   const data = Buffer.from(encrypted.data, "base64");

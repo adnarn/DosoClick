@@ -29,11 +29,13 @@ const start = async () => {
     try {
       const redacted = await redactExpiredSensitiveInputs(db, {
         retentionDays: config.sensitiveInputRetentionDays,
+        pinRetentionDays: config.pinRetentionDays,
       });
       if (redacted > 0) {
         logger.info("Redacted expired sensitive service inputs", {
           count: redacted,
           retentionDays: config.sensitiveInputRetentionDays,
+          pinRetentionDays: config.pinRetentionDays,
         });
       }
     } catch (error) {

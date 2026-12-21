@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { ChevronLeft, ChevronRight, Loader2, Search } from "lucide-react";
 import PropTypes from "prop-types";
 
+import { getServiceById } from "@/config/services";
+import PinResultReveal from "@/components/PinResultReveal";
 import { useApi } from "@/contexts/ApiContext";
 import { cn } from "@/utils/cn";
 import { formatNaira } from "@/utils/formatNaira";
@@ -54,6 +56,7 @@ const formatDateTime = (value) => {
 
 const ServiceHistoryTable = ({ serviceId, refreshKey = 0 }) => {
   const { get } = useApi();
+  const isPinService = getServiceById(serviceId)?.resultType === "pin";
   const [requests, setRequests] = useState([]);
   const [pagination, setPagination] = useState({
     page: 1,
@@ -330,7 +333,14 @@ const ServiceHistoryTable = ({ serviceId, refreshKey = 0 }) => {
                         {formatDateTime(request.createdAt)}
                       </td>
                       <td className="px-4 py-4 text-muted">
-                        <span aria-label="No actions available">—</span>
+                        {isPinService &&
+                        request.status === "completed" &&
+                        request.hasResult &&
+                        request.reference ? (
+                          <PinResultReveal requestId={request.reference} />
+                        ) : (
+                          <span aria-label="No actions available">—</span>
+                        )}
                       </td>
                     </tr>
                   );

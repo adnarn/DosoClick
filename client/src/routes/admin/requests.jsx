@@ -4,6 +4,7 @@ import { toast } from "react-toastify";
 
 import { useApi } from "@/contexts/ApiContext";
 import { getServiceById } from "@/config/services";
+import PinResultReveal from "@/components/PinResultReveal";
 
 const PAGE_SIZE = 10;
 const STATUSES = ["pending", "processing", "completed", "rejected", "refunded", "cancelled"];
@@ -55,6 +56,8 @@ export default function AdminRequestsPage() {
   const [completeFormOpen, setCompleteFormOpen] = useState(false);
   const [completionNote, setCompletionNote] = useState("");
   const [completionFile, setCompletionFile] = useState(null);
+  const [completionSerial, setCompletionSerial] = useState("");
+  const [completionPin, setCompletionPin] = useState("");
   const [confirmationAction, setConfirmationAction] = useState("");
   const [confirmationReason, setConfirmationReason] = useState("");
   const [showInputWarning, setShowInputWarning] = useState(false);
@@ -155,6 +158,10 @@ export default function AdminRequestsPage() {
     setFullInputs(null);
     setShowInputWarning(false);
     setCompleteFormOpen(false);
+    setCompletionNote("");
+    setCompletionFile(null);
+    setCompletionSerial("");
+    setCompletionPin("");
     await loadDetails(request.id);
   };
 
@@ -166,6 +173,10 @@ export default function AdminRequestsPage() {
     setShowInputWarning(false);
     setConfirmationAction("");
     setCompleteFormOpen(false);
+    setCompletionNote("");
+    setCompletionFile(null);
+    setCompletionSerial("");
+    setCompletionPin("");
   };
 
   const refreshSelected = async () => {
@@ -183,6 +194,8 @@ export default function AdminRequestsPage() {
       setCompleteFormOpen(false);
       setCompletionNote("");
       setCompletionFile(null);
+      setCompletionSerial("");
+      setCompletionPin("");
       await refreshSelected();
     } catch (actionError) {
       toast.error(getErrorMessage(actionError, "The request action failed."));
@@ -214,13 +227,23 @@ export default function AdminRequestsPage() {
 
   const handleComplete = (event) => {
     event.preventDefault();
-    const note = completionNote.trim();
-    if (!note) return;
-    const result = { title: "Completed", message: note };
+    const isPinResult =
+      getServiceById(selectedRequest?.serviceId)?.resultType === "pin";
+    let result;
+    if (isPinResult) {
+      const serial = completionSerial.trim();
+      const pin = completionPin.trim();
+      if (!serial || !pin) return;
+      result = { serial, pin };
+    } else {
+      const note = completionNote.trim();
+      if (!note) return;
+      result = { title: "Completed", message: note };
+    }
 
     return performAction(
       () => {
-        if (completionFile) {
+        if (!isPinResult && completionFile) {
           const form = new FormData();
           form.append("result", JSON.stringify(result));
           form.append("file", completionFile);
@@ -576,6 +599,17 @@ export default function AdminRequestsPage() {
                   </section>
                 )}
 
+                {catalogueService?.resultType === "pin" &&
+                  request.status === "completed" && (
+                    <section
+                      aria-label="PIN result"
+                      className="mt-5 rounded-xl border border-line bg-surface p-4"
+                    >
+                      <h4 className="mb-2 font-semibold text-ink">PIN result</h4>
+                      <PinResultReveal requestId={request.id} />
+                    </section>
+                  )}
+
                 <div className="mt-5">
                   <h4 className="font-semibold text-ink">Status timeline</h4>
                   {timeline.length === 0 ? (
@@ -686,32 +720,76 @@ export default function AdminRequestsPage() {
                     onSubmit={handleComplete}
                     className="mt-4 space-y-3 rounded-xl border border-line bg-surface p-4"
                   >
-                    <label className="flex flex-col gap-1 text-xs font-medium text-muted">
-                      Completion note
-                      <textarea
-                        aria-label="Completion note"
-                        required
-                        maxLength={500}
-                        value={completionNote}
-                        onChange={(event) => setCompletionNote(event.target.value)}
-                        className="min-h-24 rounded-lg border border-line bg-app p-3 text-sm text-ink"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-1 text-xs font-medium text-muted">
-                      Optional result file (PDF, JPG, or PNG; max 10 MB)
-                      <input
-                        aria-label="Completion attachment"
-                        type="file"
-                        accept=".pdf,.jpg,.png,application/pdf,image/jpeg,image/png"
-                        onChange={(event) =>
-                          setCompletionFile(event.target.files?.[0] || null)
-                        }
-                        className="text-sm text-ink"
-                      />
-                    </label>
+                    {catalogueService?.resultType === "pin" ? (
+                      <>
+                        <label className="flex flex-col gap-1 text-xs font-medium text-muted">
+                          Serial
+                          <input
+                            aria-label="Serial"
+                            type="text"
+                            autoComplete="off"
+                            required
+                            maxLength={200}
+                            value={completionSerial}
+                            onChange={(event) =>
+                              setCompletionSerial(event.target.value)
+                            }
+                            className="h-10 rounded-lg border border-line bg-app px-3 text-sm text-ink"
+                          />
+                        </label>
+                        <label className="flex flex-col gap-1 text-xs font-medium text-muted">
+                          PIN
+                          <input
+                            aria-label="PIN"
+                            type="password"
+                            autoComplete="new-password"
+                            required
+                            maxLength={500}
+                            value={completionPin}
+                            onChange={(event) =>
+                              setCompletionPin(event.target.value)
+                            }
+                            className="h-10 rounded-lg border border-line bg-app px-3 text-sm text-ink"
+                          />
+                        </label>
+                      </>
+                    ) : (
+                      <>
+                        <label className="flex flex-col gap-1 text-xs font-medium text-muted">
+                          Completion note
+                          <textarea
+                            aria-label="Completion note"
+                            required
+                            maxLength={500}
+                            value={completionNote}
+                            onChange={(event) =>
+                              setCompletionNote(event.target.value)
+                            }
+                            className="min-h-24 rounded-lg border border-line bg-app p-3 text-sm text-ink"
+                          />
+                        </label>
+                        <label className="flex flex-col gap-1 text-xs font-medium text-muted">
+                          Optional result file (PDF, JPG, or PNG; max 10 MB)
+                          <input
+                            aria-label="Completion attachment"
+                            type="file"
+                            accept=".pdf,.jpg,.png,application/pdf,image/jpeg,image/png"
+                            onChange={(event) =>
+                              setCompletionFile(event.target.files?.[0] || null)
+                            }
+                            className="text-sm text-ink"
+                          />
+                        </label>
+                      </>
+                    )}
                     <button
                       type="submit"
-                      disabled={Boolean(acting) || !completionNote.trim()}
+                      disabled={
+                        Boolean(acting) ||
+                        (catalogueService?.resultType === "pin"
+                          ? !completionSerial.trim() || !completionPin.trim()
+                          : !completionNote.trim())
+                      }
                       className={`${actionButtonClass} bg-emerald-600 text-white`}
                     >
                       {acting === "complete" ? "Completing..." : "Submit completion"}

@@ -26,6 +26,13 @@ const rawEnvSchema = z.object({
   PIN_RETENTION_DAYS: z.coerce.number().int().min(1).default(90),
   IDENTIFIER_HASH_SECRET: secret("IDENTIFIER_HASH_SECRET"),
   FIELD_ENCRYPTION_KEY: z.string().optional(),
+  MONNIFY_API_KEY: z.string().optional(),
+  MONNIFY_SECRET_KEY: z.string().optional(),
+  MONNIFY_CONTRACT_CODE: z.string().optional(),
+  MONNIFY_BASE_URL: z
+    .string()
+    .url()
+    .default("https://sandbox.monnify.com"),
   WALLET_FUNDING_WEBHOOK_SECRET: secret("WALLET_FUNDING_WEBHOOK_SECRET"),
   ENABLE_NIMC_SERVICES: z.enum(["true", "false"]).default("false"),
   PROVIDER_MODE: z.enum(["mock", "unconfigured"]).default("mock"),
@@ -70,6 +77,33 @@ export const loadConfig = (env = process.env) => {
       "Invalid environment configuration: FIELD_ENCRYPTION_KEY must be exactly 32 bytes.",
     );
   }
+  const monnifyCredentials = [
+    data.MONNIFY_API_KEY,
+    data.MONNIFY_SECRET_KEY,
+    data.MONNIFY_CONTRACT_CODE,
+  ];
+  if (
+    monnifyCredentials.some(Boolean) &&
+    !monnifyCredentials.every(Boolean)
+  ) {
+    throw new Error(
+      "Invalid environment configuration: MONNIFY_API_KEY, MONNIFY_SECRET_KEY, and MONNIFY_CONTRACT_CODE must be configured together.",
+    );
+  }
+  const monnifyBaseUrl = new URL(data.MONNIFY_BASE_URL);
+  if (
+    monnifyBaseUrl.protocol !== "https:" ||
+    !["sandbox.monnify.com", "api.monnify.com"].includes(
+      monnifyBaseUrl.hostname,
+    ) ||
+    monnifyBaseUrl.pathname !== "/" ||
+    monnifyBaseUrl.search ||
+    monnifyBaseUrl.hash
+  ) {
+    throw new Error(
+      "Invalid environment configuration: MONNIFY_BASE_URL must be the Monnify sandbox or live API host.",
+    );
+  }
 
   const corsOrigins = (data.CORS_ORIGINS || "")
     .split(",")
@@ -99,6 +133,12 @@ export const loadConfig = (env = process.env) => {
     pinRetentionDays: data.PIN_RETENTION_DAYS,
     identifierHashSecret: data.IDENTIFIER_HASH_SECRET,
     fieldEncryptionKey: data.FIELD_ENCRYPTION_KEY,
+    monnify: {
+      apiKey: data.MONNIFY_API_KEY,
+      secretKey: data.MONNIFY_SECRET_KEY,
+      contractCode: data.MONNIFY_CONTRACT_CODE,
+      baseUrl: monnifyBaseUrl.origin,
+    },
     webhookSecret: data.WALLET_FUNDING_WEBHOOK_SECRET,
     enableNimcServices: data.ENABLE_NIMC_SERVICES === "true",
     providerMode: data.PROVIDER_MODE,

@@ -8,6 +8,14 @@ export const ensureIndexes = async (db) => {
       { userId: 1 },
       { unique: true, name: "unique_wallet_user" },
     ),
+    db.collection("wallet_accounts").createIndex(
+      { userId: 1 },
+      { unique: true, name: "unique_wallet_account_user" },
+    ),
+    db.collection("wallet_accounts").createIndex(
+      { accountReference: 1 },
+      { unique: true, name: "unique_wallet_account_reference" },
+    ),
     db.collection("transactions").createIndex(
       { userId: 1, idempotencyKey: 1 },
       { unique: true, name: "unique_transaction_idempotency" },

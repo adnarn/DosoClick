@@ -17,6 +17,7 @@ import { createRequestsRouter } from "./routes/requests.js";
 import { createNotificationsRouter } from "./routes/notifications.js";
 import { createLogger } from "./utils/logger.js";
 import { notFound } from "./utils/errors.js";
+import { MonnifyClient } from "./services/monnify.js";
 
 const createCorsMiddleware = (origins) => (req, res, next) => {
   const origin = req.headers.origin;
@@ -48,6 +49,7 @@ export const createApp = ({
   logger = createLogger({ level: config.logLevel }),
   providerAdapter,
   catalogue = defaultCatalogue,
+  monnifyClient,
 }) => {
   if (!db || !client) {
     throw new Error("createApp requires a connected MongoDB db and client.");
@@ -63,6 +65,7 @@ export const createApp = ({
     logger,
     providerAdapter,
     catalogue,
+    monnifyClient: monnifyClient || new MonnifyClient(config.monnify || {}),
   };
 
   app.use(helmet());

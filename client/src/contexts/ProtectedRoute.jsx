@@ -2,6 +2,7 @@ import PropTypes from "prop-types";
 import { Navigate, useLocation } from "react-router-dom";
 
 import { useAuth } from "@/contexts/AuthContext";
+import { getRoleHomePath } from "@/utils/access";
 
 export const ProtectedRoute = ({ children, allowedRoles, staffRoles }) => {
   const {
@@ -46,7 +47,7 @@ export const ProtectedRoute = ({ children, allowedRoles, staffRoles }) => {
     allowedRoles.length > 0 &&
     !allowedRoles.includes(currentUser.role)
   ) {
-    return <Navigate to="/unauthorized" replace />;
+    return <Navigate to={getRoleHomePath(currentUser.role)} replace />;
   }
 
   if (
@@ -54,7 +55,7 @@ export const ProtectedRoute = ({ children, allowedRoles, staffRoles }) => {
     staffRoles.length > 0 &&
     !staffRoles.includes(currentUser.staffRole)
   ) {
-    return <Navigate to="/unauthorized" replace />;
+    return <Navigate to={getRoleHomePath(currentUser.role)} replace />;
   }
 
   return children;

@@ -1,9 +1,16 @@
-import { createBrowserRouter, RouterProvider, Navigate } from "react-router-dom";
+import {
+    createBrowserRouter,
+    Navigate,
+    Outlet,
+    RouterProvider,
+} from "react-router-dom";
 import { ToastContainer } from "react-toastify";
 
 import { ThemeProvider } from "@/contexts/theme-context";
 import { ProtectedRoute } from "@/contexts/ProtectedRoute";
+import { useAuth } from "@/contexts/AuthContext";
 import { ALL_ROLES as SERVICE_ALL_ROLES, TEAM_ROLES } from "@/config/services";
+import { getRoleHomePath } from "@/utils/access";
 import Layout from "@/routes/layout";
 import DashboardPage from "@/routes/dashboard/page";
 import ReportsPage from "@/routes/reports/page";
@@ -20,13 +27,29 @@ import {
     serviceUnavailableRoute,
 } from "@/routes/serviceRoutes";
 import StaffQueuePage from "@/routes/staff/queue";
-import AdminDashboardPage from "@/routes/admin/dashboard";
+import AdminDashboardPage, {
+    AdminAuditPage,
+    AdminOverviewPage,
+    AdminRequestsPage,
+    AdminServicesPage,
+    AdminStaffPage,
+    AdminUsersPage,
+    AdminWalletPage,
+} from "@/routes/admin/dashboard";
 import AccountPage from "@/routes/account/page";
 
 const ALL_ROLES = SERVICE_ALL_ROLES;
 
-function App() {
-    const router = createBrowserRouter([
+export const RoleLanding = () => {
+    const { currentUser } = useAuth();
+
+    if (currentUser?.role !== "user") {
+        return <Navigate to={getRoleHomePath(currentUser?.role)} replace />;
+    }
+    return <DashboardPage />;
+};
+
+export const appRoutes = [
         {
             path: "/login",
             element: <LoginPage />,
@@ -59,7 +82,7 @@ function App() {
                     index: true,
                     element: (
                         <ProtectedRoute allowedRoles={ALL_ROLES}>
-                            <DashboardPage />
+                            <RoleLanding />
                         </ProtectedRoute>
                     ),
                 },
@@ -106,20 +129,33 @@ function App() {
                     ),
                 },
                 {
-                    path: "staff/queue",
-                    element: (
-                        <ProtectedRoute allowedRoles={TEAM_ROLES}>
-                            <StaffQueuePage />
-                        </ProtectedRoute>
-                    ),
-                },
-                {
                     path: "admin",
                     element: (
                         <ProtectedRoute allowedRoles={["admin"]}>
                             <AdminDashboardPage />
                         </ProtectedRoute>
                     ),
+                    children: [
+                        { index: true, element: <AdminOverviewPage /> },
+                        { path: "requests", element: <AdminRequestsPage /> },
+                        { path: "users", element: <AdminUsersPage /> },
+                        { path: "staff", element: <AdminStaffPage /> },
+                        { path: "wallet", element: <AdminWalletPage /> },
+                        { path: "services", element: <AdminServicesPage /> },
+                        { path: "audit", element: <AdminAuditPage /> },
+                    ],
+                },
+                {
+                    path: "staff",
+                    element: (
+                        <ProtectedRoute allowedRoles={TEAM_ROLES}>
+                            <Outlet />
+                        </ProtectedRoute>
+                    ),
+                    children: [
+                        { index: true, element: <StaffQueuePage /> },
+                        { path: "queue", element: <Navigate to="/staff" replace /> },
+                    ],
                 },
                 {
                     path: "account",
@@ -135,7 +171,10 @@ function App() {
             path: "*",
             element: <Navigate to="/" replace />,
         },
-    ]);
+    ];
+
+function App() {
+    const router = createBrowserRouter(appRoutes);
 
     return (
         <ThemeProvider

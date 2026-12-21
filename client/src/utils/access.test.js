@@ -1,5 +1,10 @@
 import { describe, it, expect } from "vitest";
-import { canAccessLink, filterNavbarLinks, getHeaderAccess } from "@/utils/access";
+import {
+  canAccessLink,
+  filterNavbarLinks,
+  getHeaderAccess,
+  getRoleHomePath,
+} from "@/utils/access";
 import { navbarLinks } from "@/constants";
 
 const visiblePaths = (user) =>
@@ -46,10 +51,10 @@ describe("role-gated navigation", () => {
 });
 
 describe("header link access rules", () => {
-  it("allows wallet access for all authenticated server roles", () => {
+  it("shows customer wallet access only to users", () => {
     expect(getHeaderAccess({ role: "user" }).canAccessWallet).toBe(true);
-    expect(getHeaderAccess({ role: "staff" }).canAccessWallet).toBe(true);
-    expect(getHeaderAccess({ role: "admin" }).canAccessWallet).toBe(true);
+    expect(getHeaderAccess({ role: "staff" }).canAccessWallet).toBe(false);
+    expect(getHeaderAccess({ role: "admin" }).canAccessWallet).toBe(false);
     expect(getHeaderAccess(null).canAccessWallet).toBe(false);
   });
 
@@ -58,5 +63,13 @@ describe("header link access rules", () => {
     expect(getHeaderAccess({ role: "admin" }).canAccessSettings).toBe(true);
     expect(getHeaderAccess({ role: "user" }).canAccessSettings).toBe(false);
     expect(getHeaderAccess(null).canAccessSettings).toBe(false);
+  });
+});
+
+describe("role home paths", () => {
+  it("routes each known role to its own landing page", () => {
+    expect(getRoleHomePath("admin")).toBe("/admin");
+    expect(getRoleHomePath("staff")).toBe("/staff");
+    expect(getRoleHomePath("user")).toBe("/");
   });
 });

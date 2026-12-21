@@ -1,17 +1,23 @@
 import { useState, useEffect, useCallback } from "react";
-import { useNavigate, Link } from "react-router-dom";
-import { useAuth } from "@/contexts/AuthContext";
+import { NavLink, Outlet, useOutletContext } from "react-router-dom";
 import { useApi } from "@/contexts/ApiContext";
 import { toast } from "react-toastify";
 import { User, Shield, Wallet, List, Clock, FileText, Search, RefreshCw } from "lucide-react";
 import { cn } from "@/utils/cn";
 
-export default function AdminDashboardPage() {
-  const { currentUser, logout } = useAuth();
-  const { get, post, mockMode, apiConfigured } = useApi();
-  const navigate = useNavigate();
+const ADMIN_SECTIONS = [
+  { to: "/admin", label: "Overview", end: true },
+  { to: "/admin/requests", label: "Requests" },
+  { to: "/admin/users", label: "Users" },
+  { to: "/admin/staff", label: "Staff" },
+  { to: "/admin/wallet", label: "Wallet & Refunds" },
+  { to: "/admin/services", label: "Services & Prices" },
+  { to: "/admin/audit", label: "Audit Log" },
+];
 
-  const [activeSection, setActiveSection] = useState("users");
+export default function AdminDashboardPage() {
+  const { get, post, mockMode, apiConfigured } = useApi();
+
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
 
@@ -103,14 +109,6 @@ export default function AdminDashboardPage() {
     }
   };
 
-  const sectionLabels = {
-    users: "Users",
-    staff: "Staff & Access",
-    services: "Services & Prices",
-    requests: "Service Requests",
-    audit: "Audit Log",
-  };
-
   return (
     <div className="flex flex-col gap-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
@@ -152,67 +150,124 @@ export default function AdminDashboardPage() {
         </div>
       )}
 
-      <div
-        aria-label="Queue status counters"
-        className="grid grid-cols-2 gap-3 sm:grid-cols-5"
+      <nav
+        aria-label="Admin sections"
+        className="flex gap-1 overflow-x-auto pb-2"
       >
-        {[
-          ["Pending", queueStats.pending],
-          ["Processing", queueStats.processing],
-          ["Completed", queueStats.completed],
-          ["Rejected", queueStats.rejected],
-        ].map(([label, count]) => (
-          <div key={label} className="rounded-xl border border-line bg-surface p-3">
-            <div className="text-xs text-muted">{label}</div>
-            <div className="mt-1 text-xl font-semibold text-ink">{count}</div>
-          </div>
-        ))}
-        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3">
-          <div className="text-xs text-rose-400">Pending too long</div>
-          <div className="mt-1 text-xl font-semibold text-rose-400">
-            {queueStats.pendingTooLong}
-          </div>
-        </div>
-      </div>
-
-      <div className="flex gap-1 overflow-x-auto pb-2">
-        {Object.entries(sectionLabels).map(([key, label]) => (
-          <button
-            key={key}
-            type="button"
-            onClick={() => setActiveSection(key)}
-            className={cn(
-              "whitespace-nowrap px-4 py-2 rounded-lg text-sm font-medium transition-colors",
-              activeSection === key
-                ? "bg-accent text-white shadow-lg shadow-accent/20"
-                : "border-line bg-surface text-muted hover:bg-surface-2 hover:text-ink",
-            )}
+        {ADMIN_SECTIONS.map((section) => (
+          <NavLink
+            key={section.to}
+            to={section.to}
+            end={section.end}
+            className={({ isActive }) =>
+              cn(
+                "whitespace-nowrap px-4 py-2 rounded-lg text-sm font-medium transition-colors",
+                isActive
+                  ? "bg-accent text-white shadow-lg shadow-accent/20"
+                  : "border-line bg-surface text-muted hover:bg-surface-2 hover:text-ink",
+              )
+            }
           >
-            {label}
-          </button>
+            {section.label}
+          </NavLink>
         ))}
-      </div>
+      </nav>
 
       <div className="flex-1 overflow-y-auto">
-        {activeSection === "users" && (
-          <UsersSection users={users} onSuspend={handleSuspend} onRoleChange={handleRoleChange} onWalletAdjust={handleWalletAdjust} />
-        )}
-        {activeSection === "staff" && (
-          <StaffSection users={users} onSuspend={handleSuspend} onRoleChange={handleRoleChange} />
-        )}
-        {activeSection === "services" && (
-          <ServicesSection services={services} onUpdate={handleServiceUpdate} />
-        )}
-        {activeSection === "requests" && (
-          <RequestsSection onRefund={handleRefund} />
-        )}
-        {activeSection === "audit" && (
-          <AuditSection logs={auditLogs} />
-        )}
+        <Outlet
+          context={{
+            users,
+            services,
+            auditLogs,
+            queueStats,
+            handleSuspend,
+            handleRoleChange,
+            handleServiceUpdate,
+            handleWalletAdjust,
+            loading,
+          }}
+        />
       </div>
     </div>
   );
 }
+
+export const AdminOverviewPage = () => {
+  const { queueStats, users, services } = useOutletContext();
+  const cards = [
+    ["Pending requests", queueStats.pending],
+    ["Processing requests", queueStats.processing],
+    ["Completed requests", queueStats.completed],
+    ["Rejected requests", queueStats.rejected],
+    ["Users", users.length],
+    ["Services", services.length],
+  ];
+
+  return (
+    <section aria-label="Admin overview" className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+      {cards.map(([label, count]) => (
+        <div key={label} className="rounded-xl border border-line bg-surface p-4">
+          <div className="text-xs text-muted">{label}</div>
+          <div className="mt-1 text-xl font-semibold text-ink">{count}</div>
+        </div>
+      ))}
+      <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-4">
+        <div className="text-xs text-rose-400">Pending too long</div>
+        <div className="mt-1 text-xl font-semibold text-rose-400">
+          {queueStats.pendingTooLong}
+        </div>
+      </div>
+    </section>
+  );
+};
+
+export const AdminRequestsPage = () => {
+  const { handleRefund } = useOutletContext();
+  return <RequestsSection onRefund={handleRefund} />;
+};
+
+export const AdminUsersPage = () => {
+  const { users, handleSuspend, handleRoleChange, handleWalletAdjust } =
+    useOutletContext();
+  return (
+    <UsersSection
+      users={users}
+      onSuspend={handleSuspend}
+      onRoleChange={handleRoleChange}
+      onWalletAdjust={handleWalletAdjust}
+    />
+  );
+};
+
+export const AdminStaffPage = () => {
+  const { users, handleSuspend, handleRoleChange } = useOutletContext();
+  return (
+    <StaffSection
+      users={users}
+      onSuspend={handleSuspend}
+      onRoleChange={handleRoleChange}
+    />
+  );
+};
+
+export const AdminWalletPage = () => (
+  <section className="rounded-xl border border-line bg-surface p-4">
+    <h2 className="font-semibold text-ink">Wallet &amp; Refunds</h2>
+    <p className="mt-2 text-sm text-muted">
+      Wallet and refund management tools will be available here.
+    </p>
+  </section>
+);
+
+export const AdminServicesPage = () => {
+  const { services, handleServiceUpdate } = useOutletContext();
+  return <ServicesSection services={services} onUpdate={handleServiceUpdate} />;
+};
+
+export const AdminAuditPage = () => {
+  const { auditLogs } = useOutletContext();
+  return <AuditSection logs={auditLogs} />;
+};
 
 const UsersSection = ({ users, onSuspend, onRoleChange, onWalletAdjust }) => (
   <section className="rounded-xl border border-line bg-surface">

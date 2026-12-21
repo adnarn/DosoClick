@@ -31,7 +31,7 @@ export const Header = ({ collapsed, setCollapsed }) => {
     const [notifications, setNotifications] = useState([]);
     const [unreadCount, setUnreadCount] = useState(0);
     const [notificationError, setNotificationError] = useState(null);
-    const { canAccessSettings } = getHeaderAccess(currentUser);
+    const { canAccessSettings, canAccessWallet } = getHeaderAccess(currentUser);
 
     const loadNotifications = useCallback(async () => {
         if (!currentUser?.id) return;
@@ -147,7 +147,7 @@ export const Header = ({ collapsed, setCollapsed }) => {
                     </span>
                 )}
 
-                <WalletBalance />
+                {canAccessWallet && <WalletBalance />}
                 <ThemeToggle />
 
                 <div className="relative">
@@ -266,14 +266,16 @@ export const Header = ({ collapsed, setCollapsed }) => {
                                 Profile
                             </Link>
 
-                            <Link
-                                to="/wallet"
-                                className="flex items-center rounded-xl px-3 py-2 text-sm text-muted transition-colors hover:bg-surface-2 hover:text-ink"
-                                onClick={() => setIsDropdownOpen(false)}
-                            >
-                                <Wallet className="mr-3 h-4 w-4" />
-                                Wallet
-                            </Link>
+                            {canAccessWallet && (
+                                <Link
+                                    to="/wallet"
+                                    className="flex items-center rounded-xl px-3 py-2 text-sm text-muted transition-colors hover:bg-surface-2 hover:text-ink"
+                                    onClick={() => setIsDropdownOpen(false)}
+                                >
+                                    <Wallet className="mr-3 h-4 w-4" />
+                                    Wallet
+                                </Link>
+                            )}
 
                             {canAccessSettings && (
                                 <Link

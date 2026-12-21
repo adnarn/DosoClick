@@ -4,10 +4,13 @@ import { motion, AnimatePresence } from "framer-motion";
 import {
   LayoutDashboard,
   MoreHorizontal,
-  BarChart3,
+  FileText,
+  LogOut,
+  List,
   Users,
   Settings,
   User,
+  Wallet,
   Sun,
   Moon,
   X,
@@ -20,7 +23,7 @@ import { cn } from "@/utils/cn";
 import profileFallback from "@/assets/accImage.jpg";
 
 export const BottomNav = () => {
-  const { currentUser } = useAuth();
+  const { currentUser, logout } = useAuth();
   const { theme, setTheme } = useTheme();
   const location = useLocation();
 
@@ -46,50 +49,49 @@ export const BottomNav = () => {
 
   if (role === "admin") {
     primaryLinks = [
-      { to: "/", label: "Home", icon: LayoutDashboard, exact: true },
-      { to: "/reports", label: "Reports", icon: BarChart3 },
-      { to: "/users", label: "Team", icon: Users },
-      { to: "/admin", label: "Admin", icon: ShieldCheck },
+      { to: "/admin", label: "Overview", icon: LayoutDashboard, exact: true },
+      { to: "/admin/requests", label: "Requests", icon: List },
+      { to: "/admin/users", label: "Users", icon: Users },
+      { to: "/admin/staff", label: "Staff", icon: ShieldCheck },
     ];
 
     moreLinks = [
       {
-        to: "/settings",
-        label: "Settings",
-        icon: Settings,
-        description: "Dashboard preferences",
-        color: "text-slate-500 bg-slate-100 dark:bg-slate-800",
+        to: "/admin/wallet",
+        label: "Wallet & Refunds",
+        icon: Wallet,
+        description: "Manage wallets and refunds",
       },
       {
-        to: "/profile",
-        label: "My Profile",
+        to: "/admin/services",
+        label: "Services & Prices",
+        icon: Settings,
+        description: "Manage services and prices",
+      },
+      {
+        to: "/admin/audit",
+        label: "Audit Log",
+        icon: FileText,
+        description: "Review audit history",
+      },
+      {
+        to: "/account",
+        label: "Account",
         icon: User,
-        description: "Account details",
-        color: "text-purple-500 bg-purple-50 dark:bg-purple-950/50",
+        description: "Manage account settings",
       },
     ];
   } else if (role === "staff") {
     primaryLinks = [
-      { to: "/", label: "Home", icon: LayoutDashboard, exact: true },
-      { to: "/reports", label: "Reports", icon: BarChart3 },
-      { to: "/users", label: "Staff", icon: Users },
-      { to: "/profile", label: "Profile", icon: User },
+      { to: "/staff", label: "Queue", icon: LayoutDashboard, exact: true },
     ];
 
     moreLinks = [
       {
-        to: "/settings",
-        label: "Settings",
-        icon: Settings,
-        description: "Dashboard preferences",
-        color: "text-slate-500 bg-slate-100 dark:bg-slate-800",
-      },
-      {
-        to: "/profile",
-        label: "My Profile",
+        to: "/account",
+        label: "Account",
         icon: User,
-        description: "Account details",
-        color: "text-purple-500 bg-purple-50 dark:bg-purple-950/50",
+        description: "Manage account settings",
       },
     ];
   } else {
@@ -371,6 +373,20 @@ export const BottomNav = () => {
                     Switch to {theme === "light" ? "Dark" : "Light"}
                   </span>
                 </button>
+                {(role === "admin" || role === "staff") && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsMoreOpen(false);
+                      logout();
+                    }}
+                    aria-label="Sign out"
+                    className="w-full flex items-center gap-3 p-3 rounded-2xl text-sm font-medium text-rose-500 hover:bg-rose-500/10 transition-colors"
+                  >
+                    <LogOut className="w-5 h-5" />
+                    Sign out
+                  </button>
+                )}
               </div>
             </motion.div>
           </div>

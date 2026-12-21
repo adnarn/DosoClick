@@ -38,7 +38,7 @@ const renderSidebar = (
 
 describe("Sidebar", () => {
   it("shows uppercase category labels and expandable service groups", () => {
-    renderSidebar({ role: "admin" });
+    renderSidebar({ role: "user" });
 
     expect(screen.getByText("Workspace")).toBeTruthy();
     expect(screen.getByRole("link", { name: "Dashboard" })).toBeTruthy();
@@ -80,14 +80,14 @@ describe("Sidebar", () => {
     expect(screen.getByRole("link", { name: "Wallet" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "History" })).toBeTruthy();
     expect(
-      screen.getByRole("link", { name: "Team Management" }),
-    ).toBeTruthy();
+      screen.queryByRole("link", { name: "Team Management" }),
+    ).toBeNull();
     expect(screen.getByRole("link", { name: "Feedback" })).toBeTruthy();
   });
 
   it("auto-expands the active group and marks the active item", () => {
     renderSidebar(
-      { role: "admin" },
+      { role: "user" },
       { initialEntry: "/waec/result-check" },
     );
 
@@ -100,7 +100,7 @@ describe("Sidebar", () => {
   });
 
   it("remembers which categories were left open", () => {
-    renderSidebar({ role: "admin" });
+    renderSidebar({ role: "user" });
 
     fireEvent.click(screen.getByRole("button", { name: "WAEC" }));
     expect(
@@ -111,7 +111,7 @@ describe("Sidebar", () => {
     );
 
     cleanup();
-    renderSidebar({ role: "admin" });
+    renderSidebar({ role: "user" });
 
     expect(
       screen.getByRole("link", { name: "Result Check" }),
@@ -124,7 +124,7 @@ describe("Sidebar", () => {
   });
 
   it("filters services from the search box", () => {
-    renderSidebar({ role: "admin" });
+    renderSidebar({ role: "user" });
 
     const search = screen.getByLabelText("Search services");
     fireEvent.change(search, { target: { value: "waec" } });
@@ -144,7 +144,7 @@ describe("Sidebar", () => {
   });
 
   it("renders NIMC services disabled with a licence badge when the flag is off", () => {
-    renderSidebar({ role: "admin" });
+    renderSidebar({ role: "user" });
 
     fireEvent.click(
       screen.getByRole("button", { name: "NIMC Services" }),
@@ -176,7 +176,7 @@ describe("Sidebar", () => {
   });
 
   it("shows tooltips on the collapsed rail", () => {
-    renderSidebar({ role: "admin" }, { collapsed: true });
+    renderSidebar({ role: "user" }, { collapsed: true });
 
     const dashboard = screen.getByRole("link", { name: "Dashboard" });
     expect(dashboard.getAttribute("title")).toBe("Dashboard");
@@ -200,5 +200,45 @@ describe("Sidebar", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
     expect(logout).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows only administrative navigation to admins", () => {
+    renderSidebar({ role: "admin" });
+
+    [
+      "Overview",
+      "Requests",
+      "Users",
+      "Staff",
+      "Wallet & Refunds",
+      "Services & Prices",
+      "Audit Log",
+      "Account",
+      "Sign out",
+    ].forEach((label) => {
+      expect(
+        screen.getByRole(label === "Sign out" ? "button" : "link", {
+          name: label,
+        }),
+      ).toBeTruthy();
+    });
+    expect(screen.queryByLabelText("Search services")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Identity Verification" }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("link", { name: "NIN Verification" }),
+    ).toBeNull();
+  });
+
+  it("shows only Queue, Account, and Sign out to staff", () => {
+    renderSidebar({ role: "staff" });
+
+    expect(screen.getByRole("link", { name: "Queue" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Account" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Sign out" })).toBeTruthy();
+    expect(screen.queryByLabelText("Search services")).toBeNull();
+    expect(screen.queryByRole("link", { name: "Dashboard" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "NIN Verification" })).toBeNull();
   });
 });

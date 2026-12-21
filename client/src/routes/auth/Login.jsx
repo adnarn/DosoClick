@@ -1,12 +1,12 @@
 import { useState, useEffect } from "react"
 import { useAuth } from "../../contexts/AuthContext"
-import { useLocation, useNavigate, useSearchParams } from "react-router-dom"
+import { Navigate, useNavigate, useSearchParams } from "react-router-dom"
 import { toast } from "react-toastify"
+import { getRoleHomePath } from "../../utils/access"
 
 export default function LoginPage() {
-  const { login, loading, mockMode } = useAuth()
+  const { login, loading, mockMode, currentUser, initializing } = useAuth()
   const navigate = useNavigate()
-  const location = useLocation()
   const [searchParams] = useSearchParams()
 
   const [formData, setFormData] = useState({
@@ -14,8 +14,6 @@ export default function LoginPage() {
     password: "",
   })
   const [error, setError] = useState(null)
-
-  const redirectTo = location.state?.from?.pathname || "/"
 
   // Handle session expired message
   useEffect(() => {
@@ -34,10 +32,22 @@ export default function LoginPage() {
     setError(null)
     const result = await login(formData)
     if (result.success) {
-      navigate(redirectTo, { replace: true })
+      navigate("/", { replace: true })
     } else {
       setError(result.message || "Login failed.")
     }
+  }
+
+  if (initializing) {
+    return (
+      <div role="status" className="flex min-h-screen items-center justify-center">
+        Checking session...
+      </div>
+    )
+  }
+
+  if (currentUser) {
+    return <Navigate to={getRoleHomePath(currentUser.role)} replace />
   }
 
   return (

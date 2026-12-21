@@ -15,7 +15,9 @@ vi.mock("@/contexts/AuthContext", () => ({
 }));
 
 vi.mock("@/components/ThemeToggle", () => ({ default: () => null }));
-vi.mock("@/components/WalletBalance", () => ({ default: () => null }));
+vi.mock("@/components/WalletBalance", () => ({
+  default: () => <div>Customer wallet balance</div>,
+}));
 
 const notification = {
   id: "notification-1",
@@ -103,6 +105,40 @@ describe("header notifications", () => {
       expect(post).toHaveBeenCalledWith("/notifications/read-all", {});
       expect(screen.queryByLabelText("1 unread notifications")).toBeNull();
     });
+  });
+
+  it.each(["admin", "staff"])(
+    "does not show the customer wallet balance to %s",
+    async (role) => {
+      const get = vi.fn().mockResolvedValue({
+        notifications: [],
+        unreadCount: 0,
+      });
+      state.api = {
+        get,
+        post: vi.fn(),
+      };
+      state.user = { currentUser: { id: `${role}-1`, role }, mockMode: false };
+
+      renderHeader();
+
+      expect(screen.queryByText("Customer wallet balance")).toBeNull();
+      await waitFor(() => expect(get).toHaveBeenCalledTimes(1));
+    },
+  );
+
+  it("shows the customer wallet balance to users", async () => {
+    const get = vi.fn().mockResolvedValue({ notifications: [], unreadCount: 0 });
+    state.api = {
+      get,
+      post: vi.fn(),
+    };
+    state.user = { currentUser: { id: "user-1", role: "user" }, mockMode: false };
+
+    renderHeader();
+
+    expect(screen.getByText("Customer wallet balance")).toBeTruthy();
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(1));
   });
 
   it("polls every minute only while visible and refreshes on focus", async () => {

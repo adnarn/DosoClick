@@ -2,9 +2,15 @@ import { forwardRef, useEffect, useMemo, useState } from "react";
 import { NavLink, useLocation } from "react-router-dom";
 import {
   ChevronDown,
+  FileText,
   LayoutDashboard,
+  List,
   LogOut,
   Search,
+  Settings,
+  User,
+  Users,
+  Wallet,
   X,
 } from "lucide-react";
 
@@ -51,6 +57,26 @@ const writeOpenCategories = (ids) => {
 export const Sidebar = forwardRef(({ collapsed, onNavigate }, ref) => {
   const { currentUser, logout } = useAuth();
   const location = useLocation();
+  const role = currentUser?.role || "user";
+  const isTeamRole = role === "admin" || role === "staff";
+  const teamLinks =
+    role === "admin"
+      ? [
+          { to: "/admin", label: "Overview", icon: LayoutDashboard, end: true },
+          { to: "/admin/requests", label: "Requests", icon: List },
+          { to: "/admin/users", label: "Users", icon: Users },
+          { to: "/admin/staff", label: "Staff", icon: User },
+          { to: "/admin/wallet", label: "Wallet & Refunds", icon: Wallet },
+          { to: "/admin/services", label: "Services & Prices", icon: Settings },
+          { to: "/admin/audit", label: "Audit Log", icon: FileText },
+          { to: "/account", label: "Account", icon: User },
+        ]
+      : role === "staff"
+        ? [
+            { to: "/staff", label: "Queue", icon: LayoutDashboard, end: true },
+            { to: "/account", label: "Account", icon: User },
+          ]
+        : [];
 
   const activeService = getServiceByRoute(location.pathname);
   const activeCategoryId = activeService?.category || null;
@@ -220,6 +246,32 @@ export const Sidebar = forwardRef(({ collapsed, onNavigate }, ref) => {
     );
   };
 
+  const renderTeamItem = (item) => {
+    const Icon = item.icon;
+    return (
+      <NavLink
+        key={item.to}
+        to={item.to}
+        end={item.end}
+        onClick={onNavigate}
+        aria-label={item.label}
+        title={collapsed ? item.label : undefined}
+        className={({ isActive }) =>
+          cn(
+            "group flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface",
+            isActive
+              ? "bg-accent text-white shadow-lg shadow-accent/20"
+              : "text-muted hover:bg-surface-2 hover:text-ink",
+            collapsed && "md:justify-center md:px-0",
+          )
+        }
+      >
+        <Icon size={20} className="flex-shrink-0" />
+        {!collapsed && <span className="truncate">{item.label}</span>}
+      </NavLink>
+    );
+  };
+
   return (
     <aside
       ref={ref}
@@ -253,10 +305,14 @@ export const Sidebar = forwardRef(({ collapsed, onNavigate }, ref) => {
       </div>
 
       <div className="w-full px-4 pt-3">
-        {!collapsed && <p className="sidebar-group-title">Workspace</p>}
+        {!collapsed && (
+          <p className="sidebar-group-title">
+            {role === "admin" ? "Administration" : role === "staff" ? "Staff" : "Workspace"}
+          </p>
+        )}
       </div>
 
-      {!collapsed && (
+      {!collapsed && !isTeamRole && (
         <div className="w-full px-3 pt-2">
           <div className="relative">
             <Search
@@ -292,6 +348,9 @@ export const Sidebar = forwardRef(({ collapsed, onNavigate }, ref) => {
           collapsed && "md:items-center",
         )}
       >
+        {isTeamRole && teamLinks.map(renderTeamItem)}
+        {!isTeamRole && (
+          <>
         <NavLink
           to="/"
           end
@@ -385,6 +444,8 @@ export const Sidebar = forwardRef(({ collapsed, onNavigate }, ref) => {
 
         {!collapsed && normalizedQuery && visibleCategories.length === 0 && (
           <p className="px-3 py-4 text-sm text-muted">No services found.</p>
+        )}
+          </>
         )}
       </nav>
 

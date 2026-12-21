@@ -1,17 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { render, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 
-import AdminDashboardPage from "./dashboard";
+import AdminDashboardPage, { AdminOverviewPage } from "./dashboard";
 
-const state = vi.hoisted(() => ({ api: null, user: null }));
+const state = vi.hoisted(() => ({ api: null }));
 
 vi.mock("@/contexts/ApiContext", () => ({
   useApi: () => state.api,
-}));
-
-vi.mock("@/contexts/AuthContext", () => ({
-  useAuth: () => state.user,
 }));
 
 vi.mock("react-toastify", () => ({
@@ -21,7 +17,6 @@ vi.mock("react-toastify", () => ({
 afterEach(() => {
   vi.clearAllMocks();
   state.api = null;
-  state.user = null;
 });
 
 describe("admin dashboard queue status counters", () => {
@@ -49,21 +44,22 @@ describe("admin dashboard queue status counters", () => {
       mockMode: false,
       apiConfigured: true,
     };
-    state.user = { currentUser: { id: "admin-1", role: "admin" } };
-
     render(
       <MemoryRouter>
-        <AdminDashboardPage />
+        <Routes>
+          <Route path="/" element={<AdminDashboardPage />}>
+            <Route index element={<AdminOverviewPage />} />
+          </Route>
+        </Routes>
       </MemoryRouter>,
     );
 
-    const counters = document.querySelector(
-      '[aria-label="Queue status counters"]',
-    );
     await waitFor(() => {
-      expect(counters.textContent).toContain("Pending5");
-      expect(counters.textContent).toContain("Processing4");
-      expect(counters.textContent).toContain("Pending too long1");
+      expect(screen.getByText("Pending requests")).toBeTruthy();
+      expect(screen.getByText("5")).toBeTruthy();
+      expect(screen.getByText("Processing requests")).toBeTruthy();
+      expect(screen.getByText("Pending too long")).toBeTruthy();
+      expect(screen.getByText("1")).toBeTruthy();
     });
     expect(get).toHaveBeenCalledWith("/staff/queue/stats");
   });

@@ -23,11 +23,18 @@ export const filterNavbarLinks = (groups, user) =>
 export const filterLinks = (links, user) =>
   (links || []).filter((link) => canAccessLink(link, user));
 
+export const getRoleHomePath = (role) => {
+  if (role === "admin") return "/admin";
+  if (role === "staff") return "/staff";
+  if (role === "user") return "/";
+  return "/unauthorized";
+};
+
 export const getHeaderAccess = (user) => {
   const role = user?.role;
 
   return {
-    canAccessWallet: ["user", "staff", "admin"].includes(role),
+    canAccessWallet: role === "user",
     canAccessSettings: role === "staff" || role === "admin",
   };
 };

@@ -32,6 +32,8 @@ npm run dev
 
 The server listens on `127.0.0.1:4000` by default. `GET /health` returns `{ "status": "ok" }`.
 
+`npm run dev` runs the server with Nodemon and restarts it automatically when files in `server/src` or `shared` change. Use `npm start` for a plain, non-watching Node process.
+
 ## Environment variables
 
 All configuration comes from environment variables. `.env` is gitignored; only placeholder values belong in `.env.example`.

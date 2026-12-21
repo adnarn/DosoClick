@@ -5,6 +5,7 @@ import { asyncHandler } from "../middleware/asyncHandler.js";
 import { createAuthenticate } from "../middleware/auth.js";
 import {
   buildCompletedResponse,
+  buildPendingResponse,
   buildRefundResponse,
   executeServiceRequest,
   listServiceHistory,
@@ -94,6 +95,7 @@ export const createServicesRouter = (deps) => {
           available: enabled && (entry.requiredRoles || []).includes(req.user.role),
           requiredRoles: entry.requiredRoles || [],
           requestable: Boolean(entry.requestable),
+          fulfilment: entry.fulfilment || "manual",
         };
       });
       res.status(200).json({ success: true, services: list });
@@ -264,6 +266,11 @@ export const createServicesRouter = (deps) => {
         idempotencyKey,
       });
 
+      if (result.outcome === "pending") {
+        return res
+          .status(200)
+          .json(buildPendingResponse(result.request, result.replay));
+      }
       if (result.outcome === "completed") {
         return res
           .status(200)

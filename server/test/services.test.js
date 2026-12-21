@@ -1,7 +1,11 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { ObjectId } from "mongodb";
 
-import { defaultCatalogue } from "../src/config/catalogue.js";
+import { AUTO_SERVICE_IDS, defaultCatalogue } from "../src/config/catalogue.js";
+import {
+  AUTO_SERVICE_IDS as CLIENT_AUTO_SERVICE_IDS,
+  services as clientCatalogueServices,
+} from "../../client/src/config/services.js";
 import {
   PROVIDER_METHODS,
   createProviderAdapter,
@@ -31,6 +35,40 @@ const makeSpyAdapter = () => {
   });
   return createProviderAdapter(adapter);
 };
+
+const totalAdapterCalls = (adapter) =>
+  PROVIDER_METHODS.reduce(
+    (total, method) => total + (adapter[method]?.mock?.calls?.length || 0),
+    0,
+  );
+
+const VALID_INPUT_VALUES = {
+  nin: "12345678901",
+  bvn: "22345678901",
+  phone: "08012345678",
+  examNumber: "W1234567",
+  registrationNumber: "1234567890AB",
+  year: "2025",
+  verificationCode: "CODE1234",
+  candidateName: "Ada Lovelace",
+  firstName: "Ada",
+  lastName: "Lovelace",
+  dateOfBirth: "1990-01-01",
+  modNumber: "MOD12345",
+  network: "MTN",
+  bundle: "1GB",
+};
+
+const buildValidInputs = (service) =>
+  Object.fromEntries(
+    (service.inputs || []).map((field) => {
+      const value = VALID_INPUT_VALUES[field.name];
+      if (value === undefined) {
+        throw new Error(`Missing test input value for field ${field.name}`);
+      }
+      return [field.name, value];
+    }),
+  );
 
 const dumpDatabase = async (db) => {
   const collections = await db.listCollections().toArray();
@@ -630,7 +668,7 @@ describe("services endpoint", () => {
     expect(nimc.available).toBe(false);
   });
 
-  it("allows NIMC services when ENABLE_NIMC_SERVICES=true", async () => {
+  it("keeps NIMC services pending for manual fulfilment when ENABLE_NIMC_SERVICES=true", async () => {
     const user = await createAndLogin(ctx, ctx.request);
     await fundWalletDirect(ctx, user.user._id, 6000);
     const providerAdapter = makeSpyAdapter();
@@ -638,19 +676,25 @@ describe("services endpoint", () => {
       env: { ENABLE_NIMC_SERVICES: "true" },
       providerAdapter,
     });
+    const key = `nimc-on-${Date.now()}`;
 
     const allowed = await built.request
       .post("/api/services/nimc-nin-validation")
       .set(user.authHeader)
-      .set("Idempotency-Key", `nimc-on-${Date.now()}`)
+      .set("Idempotency-Key", key)
       .send({ inputs: { nin: "12345678901" } });
     expect(allowed.status).toBe(200);
+    expect(allowed.body.status).toBe("pending");
     expect(allowed.body.amount).toBe(1000);
-    expect(allowed.body.result.mock).toBe(true);
-    expect(providerAdapter.ninValidation).toHaveBeenCalledTimes(1);
+    expect(providerAdapter.ninValidation).not.toHaveBeenCalled();
+    expect(totalAdapterCalls(providerAdapter)).toBe(0);
     expect(
       (await ctx.db.collection("wallets").findOne({ userId: user.user._id })).balance,
     ).toBe(5000);
+    const stored = await ctx.db
+      .collection("service_requests")
+      .findOne({ idempotencyKey: key });
+    expect(stored.status).toBe("pending");
   });
 
   it("enforces catalogue role restrictions and disabled services", async () => {
@@ -694,7 +738,8 @@ describe("services endpoint", () => {
       .set("Idempotency-Key", `role-allowed-${Date.now()}`)
       .send({ inputs: { examNumber: "W1234567", year: "2025" } });
     expect(allowed.status).toBe(200);
-    expect(providerAdapter.checkResult).toHaveBeenCalledTimes(1);
+    expect(allowed.body.status).toBe("pending");
+    expect(providerAdapter.checkResult).not.toHaveBeenCalled();
 
     const disabled = await built.request
       .post("/api/services/data-services")
@@ -705,5 +750,101 @@ describe("services endpoint", () => {
       });
     expect(disabled.status).toBe(403);
     expect(disabled.body.error.code).toBe("SERVICE_DISABLED");
+  });
+
+  it("keeps every non-allowlisted catalogue service manual/pending with one debit and no adapter call, and only allowlisted services call the adapter", async () => {
+    const user = await createAndLogin(ctx, ctx.request, { role: "admin" });
+    await fundWalletDirect(ctx, user.user._id, 100000);
+    const providerAdapter = makeSpyAdapter();
+    const built = buildApp(ctx, {
+      env: { ENABLE_NIMC_SERVICES: "true" },
+      providerAdapter,
+    });
+
+    for (const service of defaultCatalogue.services) {
+      const key = `catalogue-split-${service.id}-${Date.now()}`;
+      const isAuto = AUTO_SERVICE_IDS.includes(service.id);
+      const callsBefore = totalAdapterCalls(providerAdapter);
+      const response = await built.request
+        .post(`/api/services/${service.id}`)
+        .set(user.authHeader)
+        .set("Idempotency-Key", key)
+        .send({ inputs: buildValidInputs(service) });
+
+      if (!service.requestable) {
+        expect(response.status, service.id).toBe(400);
+        expect(response.body.error.code, service.id).toBe(
+          "SERVICE_NOT_REQUESTABLE",
+        );
+        expect(totalAdapterCalls(providerAdapter), service.id).toBe(
+          callsBefore,
+        );
+        expect(
+          await ctx.db
+            .collection("transactions")
+            .countDocuments({ idempotencyKey: key, type: "debit" }),
+          service.id,
+        ).toBe(0);
+        continue;
+      }
+
+      const expectedStatus = isAuto ? "completed" : "pending";
+      expect(response.status, service.id).toBe(200);
+      expect(response.body.status, service.id).toBe(expectedStatus);
+
+      const stored = await ctx.db
+        .collection("service_requests")
+        .findOne({ idempotencyKey: key });
+      expect(stored, service.id).toBeTruthy();
+      expect(stored.status, service.id).toBe(expectedStatus);
+      expect(stored.fulfilment, service.id).toBe(
+        isAuto ? "auto" : "manual",
+      );
+
+      const debits = await ctx.db
+        .collection("transactions")
+        .find({ idempotencyKey: key, type: "debit" })
+        .toArray();
+      expect(debits, service.id).toHaveLength(1);
+
+      const callsAfter = totalAdapterCalls(providerAdapter);
+      if (isAuto) {
+        expect(callsAfter, service.id).toBeGreaterThan(callsBefore);
+      } else {
+        expect(callsAfter, service.id).toBe(callsBefore);
+        expect(stored.result, service.id).toBeUndefined();
+        expect(response.body.result, service.id).toBeNull();
+      }
+    }
+  });
+
+  it("keeps client and server catalogues aligned on ids and the same manual/auto split", () => {
+    expect([...AUTO_SERVICE_IDS].sort()).toEqual([
+      "bvn-verification",
+      "nin-verification",
+    ]);
+    expect([...CLIENT_AUTO_SERVICE_IDS].sort()).toEqual(
+      [...AUTO_SERVICE_IDS].sort(),
+    );
+
+    const serverIds = defaultCatalogue.services.map((service) => service.id).sort();
+    const clientIds = clientCatalogueServices.map((service) => service.id).sort();
+    expect(clientIds).toEqual(serverIds);
+
+    for (const serverService of defaultCatalogue.services) {
+      const clientService = clientCatalogueServices.find(
+        (service) => service.id === serverService.id,
+      );
+      expect(clientService, serverService.id).toBeTruthy();
+      const expected = AUTO_SERVICE_IDS.includes(serverService.id)
+        ? "auto"
+        : "manual";
+      expect(serverService.fulfilment, serverService.id).toBe(expected);
+      expect(clientService.fulfilment, serverService.id).toBe(expected);
+      expect(serverService.manual, serverService.id).toBe(expected === "manual");
+      expect(clientService.manual, serverService.id).toBe(
+        expected === "manual",
+      );
+    }
   });
 });

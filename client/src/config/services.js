@@ -24,6 +24,14 @@ import {
   Wallet,
 } from "lucide-react";
 
+import {
+  AUTO_SERVICE_IDS,
+  getServiceFulfilment,
+  isAutoService,
+} from "../../../shared/serviceFulfilment.mjs";
+
+export { AUTO_SERVICE_IDS, getServiceFulfilment, isAutoService };
+
 /**
  * Single source of truth for the DosaClick service catalogue.
  *
@@ -182,7 +190,7 @@ const BUNDLE_FIELD = {
   required: true,
 };
 
-export const services = [
+const serviceDefinitions = [
   // Identity Verification
   {
     id: "nin-verification",
@@ -221,7 +229,6 @@ export const services = [
     inputs: [PHONE_FIELD],
     requiredRole: "all",
     providerKey: "identity.phone",
-    fulfilment: "manual",
     enabled: true,
   },
 
@@ -411,7 +418,6 @@ export const services = [
     ],
     requiredRole: "all",
     providerKey: "nimc.personalization",
-    fulfilment: "manual",
     enabled: true,
   },
   {
@@ -512,6 +518,14 @@ export const services = [
     page: "feedback",
   },
 ];
+
+// Derive fulfilment from the shared allowlist: auto only for AUTO_SERVICE_IDS,
+// manual for every other service.
+export const services = serviceDefinitions.map((service) => ({
+  ...service,
+  fulfilment: getServiceFulfilment(service.id),
+  manual: !isAutoService(service.id),
+}));
 
 const SERVICE_BY_ID = new Map(services.map((service) => [service.id, service]));
 const CATEGORY_BY_ID = new Map(

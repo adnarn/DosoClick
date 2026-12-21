@@ -4,6 +4,10 @@ import { runInTransaction } from "../db/mongo.js";
 import {
   validateServiceInputs,
 } from "../config/serviceValidation.js";
+import {
+  getServiceFulfilment,
+  isAutoService,
+} from "../../../shared/serviceFulfilment.mjs";
 import { executeProviderOperation } from "../providers/index.js";
 import {
   AppError,
@@ -50,6 +54,22 @@ export const listServiceHistory = async (db, userId, { limit = 50 } = {}) => {
     refundedAt: doc.refundedAt || null,
   }));
 };
+
+export const buildPendingResponse = (request, replay = false) => ({
+  success: true,
+  requestId: toObjectIdString(request._id),
+  serviceId: request.serviceId,
+  serviceName: request.serviceName,
+  status: request.status,
+  amount: request.amount,
+  currency: request.currency,
+  balance: request.balanceAfterDebit,
+  reference: request.providerReference || null,
+  maskedInputs: displayServiceInputs(request.maskedInputs || {}),
+  result: request.result || null,
+  message: "Request submitted and awaiting fulfilment.",
+  ...(replay ? { idempotentReplay: true } : {}),
+});
 
 export const buildCompletedResponse = (request, replay = false) => ({
   success: true,
@@ -147,6 +167,20 @@ const handleExistingRequest = async ({
     throw conflict(
       "REQUEST_IN_PROGRESS",
       "A request with this idempotency key is already being processed. Please retry shortly.",
+    );
+  }
+
+  if (existing.status === "pending") {
+    if (!isAutoService(existing.serviceId)) {
+      logger.info("Returning idempotent pending service request", {
+        requestId: toObjectIdString(existing._id),
+        serviceId: existing.serviceId,
+      });
+      return { outcome: "pending", replay: true, request: existing };
+    }
+    throw conflict(
+      "REQUEST_IN_PROGRESS",
+      "A request with this idempotency key is already in progress. Please retry shortly.",
     );
   }
 
@@ -369,6 +403,7 @@ export const executeServiceRequest = async ({
         maskedInputs,
         sensitiveHashes,
         providerKey: service.providerKey,
+        fulfilment: getServiceFulfilment(service.id),
         createdAt: now,
         updatedAt: now,
       };
@@ -443,18 +478,16 @@ export const executeServiceRequest = async ({
     throw error;
   }
 
-  // Manual services skip provider execution and remain pending for staff fulfilment.
-  // Fulfilment determines flow: "auto" runs provider immediately; "manual"
-  // keeps the request pending after wallet debit, for staff to claim/complete.
-  // Status flow: pending → claimed → processing → completed | (failed → auto-refund)
-  if (service.fulfilment === "manual") {
+  // Manual services (anything outside AUTO_SERVICE_IDS) never call a provider
+  // or mock adapter at submit time. The request stays pending after the wallet
+  // debit until staff/admin completes it or rejects it with an automatic refund.
+  if (!isAutoService(service.id)) {
     return {
-      outcome: "completed",
+      outcome: "pending",
       replay: false,
       request: {
         ...reservation.requestDoc,
         status: "pending",
-        manual: true,
       },
     };
   }

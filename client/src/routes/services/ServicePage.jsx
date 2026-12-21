@@ -29,7 +29,10 @@ import {
   validateServiceInputs,
 } from "@/config/serviceValidation";
 import { formatNaira } from "@/utils/formatNaira";
-import { maskIdentifier } from "@/utils/mask";
+import {
+  isSensitiveField,
+  maskSensitiveValue,
+} from "@/utils/mask";
 
 const getInitialValues = (inputs = []) =>
   (inputs || []).reduce((accumulator, field) => {
@@ -553,7 +556,7 @@ const ServicePage = ({ service }) => {
           />
         )}
 
-        {field.sensitive && (
+        {isSensitiveField(field) && (
           <p className="mt-1 text-xs text-muted">
             Masked in confirmations, results and history.
           </p>
@@ -915,8 +918,8 @@ const ServicePage = ({ service }) => {
                     >
                       <dt>{field.label}</dt>
                       <dd className="break-all text-right font-medium text-ink">
-                        {field.sensitive
-                          ? maskIdentifier(values[field.name])
+                        {isSensitiveField(field)
+                          ? maskSensitiveValue(field, values[field.name])
                           : values[field.name]}
                       </dd>
                     </div>

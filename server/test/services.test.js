@@ -21,6 +21,7 @@ import {
   displayServiceInputs,
   maskServiceInputs,
 } from "../src/utils/encryption.js";
+import { maskServiceInputs as maskPlainServiceInputs } from "../src/utils/mask.js";
 import { hashServiceInputs } from "../src/utils/hash.js";
 import { makeConfig } from "./helpers.js";
 import {
@@ -247,6 +248,33 @@ describe("services endpoint", () => {
         "identifier-hash-test-secret",
       ),
     ).toEqual({});
+
+    const validationOnlyPassword = maskServiceInputs(
+      [{ name: "secret", validation: "password" }],
+      { secret: password },
+      "0123456789abcdef0123456789abcdef",
+    );
+    expect(validationOnlyPassword.secret).toMatchObject({
+      encrypted: true,
+      redactOnDisplay: true,
+      masked: "[REDACTED]",
+    });
+    expect(displayServiceInputs(validationOnlyPassword)).toEqual({
+      secret: "[REDACTED]",
+    });
+    expect(
+      hashServiceInputs(
+        [{ name: "secret", validation: "password", sensitive: true }],
+        { secret: password },
+        "identifier-hash-test-secret",
+      ),
+    ).toEqual({});
+    expect(
+      maskPlainServiceInputs(
+        [{ name: "secret", validation: "password" }],
+        { secret: password },
+      ),
+    ).toEqual({ secret: "[REDACTED]" });
 
     const config = loadConfig({
       NODE_ENV: "test",
@@ -1085,6 +1113,7 @@ describe("services endpoint", () => {
           sensitive: Boolean(
             field.sensitive ||
               field.type === "password" ||
+              field.validation === "password" ||
               /password/i.test(field.name),
           ),
           required: field.required !== false,

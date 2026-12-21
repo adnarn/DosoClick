@@ -17,16 +17,24 @@ export const STAFF_ROLES = ["staff", "admin"];
 const NIN_FIELD = {
   name: "nin",
   label: "NIN",
-  validation: "nin",
+  placeholder: "Enter 11-digit NIN",
+  inputMode: "numeric",
+  maxLength: 11,
+  autoComplete: "off",
   sensitive: true,
+  validation: "nin",
   required: true,
 };
 
 const BVN_FIELD = {
   name: "bvn",
   label: "BVN",
-  validation: "bvn",
+  placeholder: "Enter 11-digit BVN",
+  inputMode: "numeric",
+  maxLength: 11,
+  autoComplete: "off",
   sensitive: true,
+  validation: "bvn",
   required: true,
 };
 
@@ -34,8 +42,10 @@ const PHONE_FIELD = {
   name: "phone",
   label: "Phone number",
   type: "tel",
-  validation: "phone",
+  placeholder: "08012345678",
+  autoComplete: "off",
   sensitive: true,
+  validation: "phone",
   required: true,
 };
 
@@ -43,8 +53,10 @@ const EMAIL_FIELD = {
   name: "email",
   label: "Email",
   type: "email",
-  validation: "email",
+  placeholder: "you@example.com",
+  autoComplete: "off",
   sensitive: true,
+  validation: "email",
   required: true,
 };
 
@@ -52,8 +64,10 @@ const DELIVERY_EMAIL_FIELD = {
   name: "deliveryEmail",
   label: "Delivery email",
   type: "email",
-  validation: "email",
+  placeholder: "you@example.com",
+  autoComplete: "off",
   sensitive: true,
+  validation: "email",
   required: false,
   requiredGroup: "deliveryContact",
 };
@@ -62,8 +76,11 @@ const DELIVERY_PHONE_FIELD = {
   name: "deliveryPhone",
   label: "Delivery phone",
   type: "tel",
-  validation: "phone",
+  placeholder: "08012345678",
+  inputMode: "numeric",
+  autoComplete: "off",
   sensitive: true,
+  validation: "phone",
   required: false,
   requiredGroup: "deliveryContact",
 };
@@ -71,6 +88,8 @@ const DELIVERY_PHONE_FIELD = {
 const EXAM_NUMBER_FIELD = {
   name: "examNumber",
   label: "Exam number",
+  placeholder: "e.g. 12345678",
+  autoComplete: "off",
   validation: "examNumber",
   required: true,
 };
@@ -78,6 +97,10 @@ const EXAM_NUMBER_FIELD = {
 const EXAM_NUMBER_10_FIELD = {
   name: "examNumber",
   label: "Exam number",
+  placeholder: "e.g. 0123456789",
+  inputMode: "numeric",
+  maxLength: 10,
+  autoComplete: "off",
   validation: "examNumber10",
   required: true,
 };
@@ -85,6 +108,8 @@ const EXAM_NUMBER_10_FIELD = {
 const REGISTRATION_NUMBER_FIELD = {
   name: "registrationNumber",
   label: "Registration number",
+  placeholder: "e.g. 1234567890AB",
+  autoComplete: "off",
   validation: "examNumber",
   required: true,
 };
@@ -92,6 +117,8 @@ const REGISTRATION_NUMBER_FIELD = {
 const REG_NUMBER_FIELD = {
   name: "regNumber",
   label: "Registration number",
+  placeholder: "e.g. 1234567890AB",
+  autoComplete: "off",
   validation: "examNumber",
   required: true,
 };
@@ -99,6 +126,10 @@ const REG_NUMBER_FIELD = {
 const YEAR_FIELD = {
   name: "year",
   label: "Exam year",
+  placeholder: "e.g. 2025",
+  inputMode: "numeric",
+  maxLength: 4,
+  autoComplete: "off",
   validation: "year",
   required: true,
 };
@@ -106,6 +137,10 @@ const YEAR_FIELD = {
 const EXAM_YEAR_FIELD = {
   name: "examYear",
   label: "Exam year",
+  placeholder: "e.g. 2025",
+  inputMode: "numeric",
+  maxLength: 4,
+  autoComplete: "off",
   validation: "year",
   required: true,
 };
@@ -131,16 +166,20 @@ const NECO_EXAM_TYPE_FIELD = {
 const TOKEN_FIELD = {
   name: "verificationCode",
   label: "Verification code",
-  validation: "token",
+  placeholder: "Enter verification code",
+  autoComplete: "off",
   sensitive: true,
+  validation: "token",
   required: true,
 };
 
 const VERIFICATION_CODE_FIELD = {
   name: "verificationCode",
   label: "Verification code",
-  validation: "token",
+  placeholder: "Enter verification code",
+  autoComplete: "off",
   sensitive: true,
+  validation: "token",
   required: true,
 };
 
@@ -156,6 +195,8 @@ const SERVICE_TYPE_FIELD = {
 const IDENTIFIER_FIELD = {
   name: "identifier",
   label: "Identifier",
+  placeholder: "e.g. NYSC/2025/123456",
+  autoComplete: "off",
   validation: "examNumber",
   required: true,
 };
@@ -163,6 +204,8 @@ const IDENTIFIER_FIELD = {
 const FIRST_NAME_FIELD = {
   name: "firstName",
   label: "First name",
+  placeholder: "Enter first name",
+  autoComplete: "off",
   validation: "name",
   required: true,
 };
@@ -170,6 +213,8 @@ const FIRST_NAME_FIELD = {
 const LAST_NAME_FIELD = {
   name: "lastName",
   label: "Last name",
+  placeholder: "Enter last name",
+  autoComplete: "off",
   validation: "name",
   required: true,
 };
@@ -177,6 +222,8 @@ const LAST_NAME_FIELD = {
 const DATE_OF_BIRTH_FIELD = {
   name: "dateOfBirth",
   label: "Date of birth",
+  type: "date",
+  autoComplete: "off",
   validation: "dob",
   required: true,
 };
@@ -184,6 +231,8 @@ const DATE_OF_BIRTH_FIELD = {
 const MOD_NUMBER_FIELD = {
   name: "modNumber",
   label: "MOD number",
+  placeholder: "Enter MOD number",
+  autoComplete: "off",
   validation: "token",
   required: true,
 };

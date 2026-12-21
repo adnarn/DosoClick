@@ -18,8 +18,27 @@ export const maskIdentifier = (value) => {
 };
 
 /**
- * Return a display-safe copy of form values. Fields marked `sensitive` (and
- * any password field) are masked; everything else is kept as-is.
+ * Any password field is always treated as sensitive, even if a schema forgets
+ * to set the sensitive flag.
+ */
+export const isPasswordField = (field) =>
+  field?.type === "password" ||
+  field?.validation === "password" ||
+  /password/i.test(String(field?.name || ""));
+
+export const isSensitiveField = (field) =>
+  Boolean(field?.sensitive || isPasswordField(field));
+
+/**
+ * Mask sensitive values for display. Password fields are fully redacted;
+ * other sensitive identifiers keep only their first and last characters.
+ */
+export const maskSensitiveValue = (field, value) =>
+  isPasswordField(field) ? "[REDACTED]" : maskIdentifier(value);
+
+/**
+ * Return a display-safe copy of form values. Sensitive fields (and any
+ * password field) are masked; everything else is kept as-is.
  */
 export const maskFields = (inputs = [], values = {}) => {
   const masked = {};
@@ -27,17 +46,9 @@ export const maskFields = (inputs = [], values = {}) => {
   (inputs || []).forEach((field) => {
     const value = values?.[field.name];
     if (value === undefined || value === null) return;
-    const password =
-      field.type === "password" || /password/i.test(String(field.name || ""));
-    const sensitive = Boolean(
-      field.sensitive ||
-        password,
-    );
-    masked[field.name] = password
-      ? "[REDACTED]"
-      : sensitive
-        ? maskIdentifier(value)
-        : String(value);
+    masked[field.name] = isSensitiveField(field)
+      ? maskSensitiveValue(field, value)
+      : String(value);
   });
 
   return masked;

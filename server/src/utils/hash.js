@@ -1,7 +1,9 @@
 import crypto from "node:crypto";
 
 const isPasswordField = (field) =>
-  field?.type === "password" || /password/i.test(String(field?.name || ""));
+  field?.type === "password" ||
+  field?.validation === "password" ||
+  /password/i.test(String(field?.name || ""));
 
 const isPinOrSerialField = (field) =>
   /(^|[^a-z])(pin|serial)(?=$|[^a-z])/i.test(

@@ -240,6 +240,18 @@ describe("service catalogue config", () => {
         { portalPassword: "password-sentinel-for-test" },
       ),
     ).toEqual({ portalPassword: "[REDACTED]" });
+    expect(
+      maskFields(
+        [{ name: "secret", validation: "password" }],
+        { secret: "password-sentinel-for-test" },
+      ),
+    ).toEqual({ secret: "[REDACTED]" });
+    expect(
+      maskFields(
+        [{ name: "nin", sensitive: true }],
+        { nin: "12345678901" },
+      ),
+    ).toEqual({ nin: "12*******01" });
   });
 
   it("gates NIMC services behind VITE_ENABLE_NIMC_SERVICES", () => {

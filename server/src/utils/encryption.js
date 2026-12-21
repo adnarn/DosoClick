@@ -58,7 +58,9 @@ export const maskIdentifier = (value) => {
 };
 
 const isPasswordField = (field) =>
-  field?.type === "password" || /password/i.test(String(field?.name || ""));
+  field?.type === "password" ||
+  field?.validation === "password" ||
+  /password/i.test(String(field?.name || ""));
 
 /**
  * Sensitive fields are encrypted and masked. Any password field is always

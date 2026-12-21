@@ -85,6 +85,14 @@ describe("Sidebar", () => {
     expect(screen.getByRole("link", { name: "Feedback" })).toBeTruthy();
   });
 
+  it("labels service subgroups as Buy PIN and We do it", () => {
+    renderSidebar({ role: "user" });
+
+    fireEvent.click(screen.getByRole("button", { name: "WAEC" }));
+    expect(screen.getByText("Buy PIN")).toBeTruthy();
+    expect(screen.getByText("We do it")).toBeTruthy();
+  });
+
   it("auto-expands the active group and marks the active item", () => {
     renderSidebar(
       { role: "user" },

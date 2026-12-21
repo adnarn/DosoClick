@@ -16,9 +16,17 @@ export const maskIdentifier = (value) => {
   )}`;
 };
 
+const isPasswordField = (field) =>
+  field?.type === "password" ||
+  field?.validation === "password" ||
+  /password/i.test(String(field?.name || ""));
+
+const isSensitiveField = (field) =>
+  Boolean(field?.sensitive || isPasswordField(field));
+
 /**
- * Build masked inputs for storage. Any field marked `sensitive` in the
- * catalogue is masked; everything else is kept as a string.
+ * Build masked inputs for storage. Any field marked `sensitive` (and any
+ * password field) in the catalogue is masked; others are kept as strings.
  */
 export const maskServiceInputs = (inputs = [], normalizedValues = {}) => {
   const masked = {};
@@ -26,11 +34,9 @@ export const maskServiceInputs = (inputs = [], normalizedValues = {}) => {
   (inputs || []).forEach((field) => {
     const value = normalizedValues?.[field.name];
     if (value === undefined || value === null || value === "") return;
-    const password =
-      field.type === "password" || /password/i.test(String(field.name || ""));
-    masked[field.name] = password
+    masked[field.name] = isPasswordField(field)
       ? "[REDACTED]"
-      : field.sensitive
+      : isSensitiveField(field)
         ? maskIdentifier(value)
         : String(value);
   });

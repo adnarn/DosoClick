@@ -284,6 +284,7 @@ const buildQueueFilter = ({
 const serializeServiceRequest = (doc) => ({
   id: toObjectIdString(doc._id),
   serviceId: doc.serviceId,
+  resultType: doc.resultType || null,
   serviceName: doc.serviceName,
   category: doc.category || null,
   amount: doc.amount,
@@ -395,6 +396,7 @@ export const createStaffRouter = (deps) => {
           .project({
             _id: 1,
             serviceId: 1,
+            resultType: 1,
             serviceName: 1,
             category: 1,
             amount: 1,

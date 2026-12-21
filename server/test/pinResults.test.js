@@ -53,6 +53,10 @@ describe("PIN results", () => {
     expect(
       pendingQueue.body.requests.find((item) => item.id === requestId).result,
     ).toBeNull();
+    expect(
+      pendingQueue.body.requests.find((item) => item.id === requestId)
+        .resultType,
+    ).toBe("pin");
 
     const claimed = await ctx.request
       .post(`/api/staff/queue/${requestId}/claim`)
@@ -130,6 +134,14 @@ describe("PIN results", () => {
       status: "completed",
       message: "PIN ready",
       hasResult: true,
+    });
+    expect(adminList.body.requests[0]).toMatchObject({
+      serviceId: "waec-checker-pin",
+      resultType: "pin",
+    });
+    expect(adminDetail.body.request).toMatchObject({
+      serviceId: "waec-checker-pin",
+      resultType: "pin",
     });
     expect(receipt.status).toBe(200);
     const receiptText = Buffer.isBuffer(receipt.body)

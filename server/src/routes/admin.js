@@ -184,6 +184,7 @@ const serializeAdminRequest = (doc, usersById, pendingTooLongCutoff) => {
     id,
     reference: getServiceRequestReference(doc) || id,
     serviceId: doc.serviceId || null,
+    resultType: doc.resultType || null,
     serviceName: doc.serviceName || null,
     userName: user?.name || null,
     userEmail: user?.email || null,
@@ -311,6 +312,8 @@ export const createAdminRouter = (deps) => {
       );
       const projection = {
         _id: 1,
+        serviceId: 1,
+        resultType: 1,
         providerReference: 1,
         reference: 1,
         serviceName: 1,
@@ -369,6 +372,8 @@ export const createAdminRouter = (deps) => {
 
       const projection = {
         _id: 1,
+        serviceId: 1,
+        resultType: 1,
         providerReference: 1,
         reference: 1,
         serviceName: 1,

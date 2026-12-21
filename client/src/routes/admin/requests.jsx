@@ -23,6 +23,10 @@ const formatDate = (value) =>
 
 const getErrorMessage = (error, fallback) => error?.message || fallback;
 
+const isPinRequest = (request) =>
+  request?.resultType === "pin" ||
+  getServiceById(request?.serviceId)?.resultType === "pin";
+
 const actionButtonClass =
   "inline-flex min-h-9 items-center justify-center rounded-lg px-3 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50";
 
@@ -227,8 +231,7 @@ export default function AdminRequestsPage() {
 
   const handleComplete = (event) => {
     event.preventDefault();
-    const isPinResult =
-      getServiceById(selectedRequest?.serviceId)?.resultType === "pin";
+    const isPinResult = isPinRequest(selectedRequest);
     let result;
     if (isPinResult) {
       const serial = completionSerial.trim();
@@ -599,7 +602,7 @@ export default function AdminRequestsPage() {
                   </section>
                 )}
 
-                {catalogueService?.resultType === "pin" &&
+                {isPinRequest(request) &&
                   request.status === "completed" && (
                     <section
                       aria-label="PIN result"
@@ -720,7 +723,7 @@ export default function AdminRequestsPage() {
                     onSubmit={handleComplete}
                     className="mt-4 space-y-3 rounded-xl border border-line bg-surface p-4"
                   >
-                    {catalogueService?.resultType === "pin" ? (
+                    {isPinRequest(request) ? (
                       <>
                         <label className="flex flex-col gap-1 text-xs font-medium text-muted">
                           Serial
@@ -786,7 +789,7 @@ export default function AdminRequestsPage() {
                       type="submit"
                       disabled={
                         Boolean(acting) ||
-                        (catalogueService?.resultType === "pin"
+                        (isPinRequest(request)
                           ? !completionSerial.trim() || !completionPin.trim()
                           : !completionNote.trim())
                       }

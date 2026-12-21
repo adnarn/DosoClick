@@ -28,7 +28,8 @@ describe("staff PIN completion", () => {
   it("requires typed serial and PIN values instead of a free-text prompt", async () => {
     const request = {
       id: "request-pin",
-      serviceId: "waec-checker-pin",
+      serviceId: "catalogue-entry-unavailable",
+      resultType: "pin",
       serviceName: "Checker PIN",
       status: "processing",
       amount: 3500,

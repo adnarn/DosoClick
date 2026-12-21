@@ -25,6 +25,7 @@ const makePinRequest = (status) => ({
   id: "request-pin",
   reference: "PIN-REF-1",
   serviceId: "waec-checker-pin",
+  resultType: "pin",
   serviceName: "Checker PIN",
   userName: "Test User",
   userEmail: "owner@example.test",
@@ -80,7 +81,10 @@ afterEach(() => {
 
 describe("admin PIN request details", () => {
   it("requires serial and PIN fields for completion without free text or uploads", async () => {
-    const request = makePinRequest("processing");
+    const request = {
+      ...makePinRequest("processing"),
+      serviceId: "catalogue-entry-unavailable",
+    };
     const { post } = renderPage(request);
     await openDetails();
 

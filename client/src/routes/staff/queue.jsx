@@ -21,6 +21,9 @@ const STATUS_CLASSES = {
 };
 
 const PAGE_SIZE = 10;
+const isPinRequest = (request) =>
+  request?.resultType === "pin" ||
+  getServiceById(request?.serviceId)?.resultType === "pin";
 const EMPTY_STATS = {
   pending: 0,
   processing: 0,
@@ -120,7 +123,7 @@ export default function StaffQueuePage() {
   };
 
   const handleComplete = async (request) => {
-    if (getServiceById(request.serviceId)?.resultType === "pin") {
+    if (isPinRequest(request)) {
       setCompletionSerial("");
       setCompletionPin("");
       setCompletionRequest(request);

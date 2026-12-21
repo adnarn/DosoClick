@@ -1,3 +1,4 @@
+import bcrypt from "bcryptjs";
 import crypto from "node:crypto";
 import { ObjectId } from "mongodb";
 
@@ -97,7 +98,6 @@ export const consumePasswordResetToken = async ({ db, token }) => {
 };
 
 export const resetUserPassword = async (db, userId, password, bcryptRounds = 12) => {
-  const bcrypt = await import("bcryptjs");
   const passwordHash = await bcrypt.hash(password, bcryptRounds);
   await db
     .collection("users")

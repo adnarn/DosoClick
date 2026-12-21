@@ -290,7 +290,6 @@ export const createAuthRouter = (deps) => {
         throw unauthorized("USER_NOT_FOUND", "User not found.");
       }
 
-      const bcrypt = await import("bcryptjs");
       const valid = await bcrypt.compare(
         req.body.currentPassword,
         user.passwordHash,

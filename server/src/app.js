@@ -32,7 +32,7 @@ const createCorsMiddleware = (origins) => (req, res, next) => {
         "Access-Control-Allow-Headers",
         "Content-Type, Authorization, Idempotency-Key, X-Requested-With",
       );
-      res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+      res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
       if (req.method === "OPTIONS") {
         return res.status(204).end();
       }

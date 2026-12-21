@@ -10,6 +10,7 @@ import {
 const mocks = vi.hoisted(() => ({
   get: vi.fn(),
   post: vi.fn(),
+  patch: vi.fn(),
   put: vi.fn(),
   del: vi.fn(),
   currentUser: { role: "admin" },
@@ -79,6 +80,88 @@ describe("Team Management", () => {
         password: "SafePassword987!",
         role: "staff",
       });
+    });
+  });
+
+  it("updates staff details and password", async () => {
+    mocks.get.mockResolvedValue({
+      success: true,
+      users: [
+        {
+          id: "staff-id",
+          name: "Support staff",
+          email: "staff@example.test",
+          phone: "08011111111",
+          role: "staff",
+          status: "active",
+        },
+      ],
+    });
+    mocks.patch.mockResolvedValue({ success: true });
+    mocks.post.mockResolvedValue({ success: true });
+
+    const { container } = render(<UsersPage />);
+    expect(await screen.findByText("staff@example.test")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Edit Support staff" }));
+
+    fireEvent.change(container.querySelector('input[name="username"]'), {
+      target: { value: "Support Lead" },
+    });
+    fireEvent.change(container.querySelector('input[name="email"]'), {
+      target: { value: "lead@example.test" },
+    });
+    fireEvent.change(container.querySelector('input[name="phone"]'), {
+      target: { value: "08099999999" },
+    });
+    fireEvent.change(container.querySelector('input[name="password"]'), {
+      target: { value: "NewPassword123!" },
+    });
+    fireEvent.change(container.querySelector('select[name="role"]'), {
+      target: { value: "admin" },
+    });
+    fireEvent.change(container.querySelector('select[name="status"]'), {
+      target: { value: "suspended" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+
+    await waitFor(() => {
+      expect(mocks.patch).toHaveBeenCalledWith("/admin/users/staff-id", {
+        name: "Support Lead",
+        email: "lead@example.test",
+        phone: "08099999999",
+        role: "admin",
+        status: "suspended",
+      });
+      expect(mocks.post).toHaveBeenCalledWith(
+        "/admin/users/staff-id/password",
+        { password: "NewPassword123!" },
+      );
+    });
+  });
+
+  it("deletes staff only after confirmation", async () => {
+    mocks.get.mockResolvedValue({
+      success: true,
+      users: [
+        {
+          id: "staff-id",
+          name: "Support staff",
+          email: "staff@example.test",
+          role: "staff",
+          status: "active",
+        },
+      ],
+    });
+    mocks.del.mockResolvedValue({ success: true, deleted: true });
+
+    render(<UsersPage />);
+    expect(await screen.findByText("staff@example.test")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Delete Support staff" }));
+    expect(mocks.del).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    await waitFor(() => {
+      expect(mocks.del).toHaveBeenCalledWith("/admin/users/staff-id");
     });
   });
 });

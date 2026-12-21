@@ -2,8 +2,9 @@ import { useState, useEffect, useCallback } from "react";
 import { NavLink, Outlet, useOutletContext } from "react-router-dom";
 import { useApi } from "@/contexts/ApiContext";
 import { toast } from "react-toastify";
-import { User, Shield, Wallet, List, Clock, FileText, Search, RefreshCw } from "lucide-react";
+import { RefreshCw } from "lucide-react";
 import { cn } from "@/utils/cn";
+import ManagedUsersSection from "@/components/ManagedUsersSection";
 
 export { default as AdminRequestsPage } from "./requests";
 
@@ -18,7 +19,7 @@ const ADMIN_SECTIONS = [
 ];
 
 export default function AdminDashboardPage() {
-  const { get, post, mockMode, apiConfigured } = useApi();
+  const { get, post, patch, del, mockMode, apiConfigured } = useApi();
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
@@ -88,6 +89,41 @@ export default function AdminDashboardPage() {
       loadAdminData();
     } catch (err) {
       toast.error(err?.message || "Failed to change role.");
+    }
+  };
+
+  const handleUpdateUser = async (userId, updates) => {
+    try {
+      await patch(`/admin/users/${userId}`, updates, { auth: true });
+      toast.success("User updated.");
+      await loadAdminData();
+      return true;
+    } catch (err) {
+      toast.error(err?.message || "Failed to update user.");
+      return false;
+    }
+  };
+
+  const handlePasswordReset = async (userId, password) => {
+    try {
+      await post(`/admin/users/${userId}/password`, { password }, { auth: true });
+      toast.success("Password updated.");
+      return true;
+    } catch (err) {
+      toast.error(err?.message || "Failed to update password.");
+      return false;
+    }
+  };
+
+  const handleDeleteUser = async (userId) => {
+    try {
+      await del(`/admin/users/${userId}`, { auth: true });
+      toast.success("User deleted.");
+      await loadAdminData();
+      return true;
+    } catch (err) {
+      toast.error(err?.message || "Failed to delete user.");
+      return false;
     }
   };
 
@@ -184,6 +220,9 @@ export default function AdminDashboardPage() {
             queueStats,
             handleSuspend,
             handleRoleChange,
+            handleUpdateUser,
+            handlePasswordReset,
+            handleDeleteUser,
             handleServiceUpdate,
             handleWalletAdjust,
             loading,
@@ -224,25 +263,44 @@ export const AdminOverviewPage = () => {
 };
 
 export const AdminUsersPage = () => {
-  const { users, handleSuspend, handleRoleChange, handleWalletAdjust } =
-    useOutletContext();
+  const {
+    users,
+    handleSuspend,
+    handleUpdateUser,
+    handlePasswordReset,
+    handleDeleteUser,
+  } = useOutletContext();
   return (
-    <UsersSection
+    <ManagedUsersSection
+      title="Users"
       users={users}
       onSuspend={handleSuspend}
-      onRoleChange={handleRoleChange}
-      onWalletAdjust={handleWalletAdjust}
+      onUpdate={handleUpdateUser}
+      onPasswordReset={handlePasswordReset}
+      onDelete={handleDeleteUser}
     />
   );
 };
 
 export const AdminStaffPage = () => {
-  const { users, handleSuspend, handleRoleChange } = useOutletContext();
+  const {
+    users,
+    handleSuspend,
+    handleUpdateUser,
+    handlePasswordReset,
+    handleDeleteUser,
+  } = useOutletContext();
+  const staffUsers = (users || []).filter(
+    (user) => user.role === "staff" || user.role === "admin",
+  );
   return (
-    <StaffSection
-      users={users}
+    <ManagedUsersSection
+      title="Staff & Access"
+      users={staffUsers}
       onSuspend={handleSuspend}
-      onRoleChange={handleRoleChange}
+      onUpdate={handleUpdateUser}
+      onPasswordReset={handlePasswordReset}
+      onDelete={handleDeleteUser}
     />
   );
 };
@@ -264,129 +322,6 @@ export const AdminAuditPage = () => {
   const { auditLogs } = useOutletContext();
   return <AuditSection logs={auditLogs} />;
 };
-
-const UsersSection = ({ users, onSuspend, onRoleChange, onWalletAdjust }) => (
-  <section className="rounded-xl border border-line bg-surface">
-    <div className="border-b border-line bg-surface-2 px-4 py-3">
-      <h2 className="font-semibold text-ink">Users</h2>
-    </div>
-    <div className="overflow-x-auto">
-      <table className="w-full text-sm divide-y divide-line">
-        <thead>
-          <tr>
-            <th className="px-4 py-3 text-left text-xs font-semibold text-muted uppercase">Name</th>
-            <th className="px-4 py-3 text-left text-xs font-semibold text-muted uppercase">Email</th>
-            <th className="px-4 py-3 text-left text-xs font-semibold text-muted uppercase">Role</th>
-            <th className="px-4 py-3 text-left text-xs font-semibold text-muted uppercase">Status</th>
-            <th className="px-4 py-3 text-left text-xs font-semibold text-muted uppercase">Actions</th>
-          </tr>
-        </thead>
-        <tbody>
-          {(users || []).map((user) => (
-            <tr key={user.id} className="hover:bg-surface-2 transition-colors">
-              <td className="px-4 py-3">
-                <div className="font-medium text-ink">{user.name}</div>
-                <div className="text-xs text-muted">{user.id.slice(0, 8)}…</div>
-              </td>
-              <td className="px-4 py-3 text-muted">{user.email}</td>
-              <td className="px-4 py-3">
-                <span className="text-xs font-medium capitalize">{user.role}</span>
-              </td>
-              <td className="px-4 py-3">
-                <span
-                  className={cn(
-                    "inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-medium",
-                    user.status === "suspended"
-                      ? "bg-rose-500/10 text-rose-500"
-                      : "bg-emerald-500/10 text-emerald-500",
-                  )}
-                >
-                  {user.status}
-                </span>
-              </td>
-              <td className="px-4 py-3">
-                <div className="flex gap-1">
-                  <button
-                    type="button"
-                    onClick={() => onSuspend(user.id, user.status === "suspended" ? "active" : "suspended")}
-                    className="h-8 px-3 rounded-lg text-xs font-medium border border-line bg-surface text-ink hover:bg-surface-2"
-                  >
-                    {user.status === "suspended" ? "Reactivate" : "Suspend"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const nextRole = user.role === "admin" ? "staff" : user.role === "staff" ? "user" : "admin";
-                      onRoleChange(user.id, nextRole);
-                    }}
-                    className="h-8 px-3 rounded-lg text-xs font-medium border border-line bg-surface text-ink hover:bg-surface-2"
-                  >
-                    {user.role}
-                  </button>
-                </div>
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  </section>
-);
-
-const StaffSection = ({ users, onSuspend, onRoleChange }) => (
-  <section className="rounded-xl border border-line bg-surface">
-    <div className="border-b border-line bg-surface-2 px-4 py-3">
-      <h2 className="font-semibold text-ink">Staff &amp; Access</h2>
-    </div>
-    <div className="overflow-x-auto">
-      <table className="w-full text-sm divide-y divide-line">
-        <thead>
-          <tr>
-            <th className="px-4 py-3 text-left text-xs font-semibold text-muted uppercase">Name</th>
-            <th className="px-4 py-3 text-left text-xs font-semibold text-muted uppercase">Email</th>
-            <th className="px-4 py-3 text-left text-xs font-semibold text-muted uppercase">Role</th>
-            <th className="px-4 py-3 text-left text-xs font-semibold text-muted uppercase">Status</th>
-            <th className="px-4 py-3 text-left text-xs font-semibold text-muted uppercase">Actions</th>
-          </tr>
-        </thead>
-        <tbody>
-          {(users || [])
-            .filter((u) => u.role === "staff" || u.role === "admin")
-            .map((user) => (
-              <tr key={user.id} className="hover:bg-surface-2 transition-colors">
-                <td className="px-4 py-3 font-medium text-ink">{user.name}</td>
-                <td className="px-4 py-3 text-muted">{user.email}</td>
-                <td className="px-4 py-3">
-                  <span className="text-xs font-medium capitalize">{user.role}</span>
-                </td>
-                <td className="px-4 py-3">
-                  <span
-                    className={cn(
-                      "inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-medium",
-                      user.status === "suspended"
-                        ? "bg-rose-500/10 text-rose-500"
-                        : "bg-emerald-500/10 text-emerald-500",
-                    )}
-                  >
-                    {user.status}
-                  </span>
-                </td>
-                <td className="px-4 py-3">
-                  <button
-                    type="button"
-                    onClick={() => onSuspend(user.id, user.status === "suspended" ? "active" : "suspended")}
-                    className="h-8 px-3 rounded-lg text-xs font-medium border border-line bg-surface text-ink hover:bg-surface-2"
-                  >
-                    {user.status === "suspended" ? "Reactivate" : "Suspend"}
-                  </button>
-                </td>
-              </tr>
-            ))}
-        </tbody>
-      </table>
-    </div>
-  </section>
-);
 
 const ServiceRow = ({ service, onUpdate }) => {
   const [priceInput, setPriceInput] = useState(service.price?.toString() || "");

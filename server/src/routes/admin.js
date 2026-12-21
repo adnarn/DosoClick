@@ -8,12 +8,14 @@ import {
   badRequest,
   conflict,
   forbidden,
+  isDuplicateKeyError,
   notFound,
   paymentRequired,
 } from "../utils/errors.js";
 import {
   createUser,
   findUserByEmail,
+  normalizeEmail,
   updateUserStatus,
   clearFailedLogins,
   validatePassword,
@@ -24,6 +26,7 @@ import { toObjectId, toObjectIdString } from "../utils/ids.js";
 import { defaultCatalogue } from "../config/catalogue.js";
 import { refundFailedRequest } from "../services/serviceRequests.js";
 import { displayServiceInputs } from "../utils/encryption.js";
+import { resetUserPassword } from "../services/emailVerification.js";
 
 const emailSchema = z
   .string()
@@ -98,6 +101,22 @@ const resetPasswordSchema = z
     password: passwordSchema,
   })
   .strict();
+
+const updateUserSchema = z
+  .object({
+    name: z.string().trim().min(1, "Name is required.").max(80).optional(),
+    email: emailSchema.optional(),
+    phone: z
+      .union([z.string().trim().max(20, "Phone number is too long."), z.null()])
+      .optional(),
+    role: roleSchema.optional(),
+    status: statusSchema.optional(),
+    password: passwordSchema.optional(),
+  })
+  .strict()
+  .refine((value) => Object.keys(value).length > 0, {
+    message: "At least one field must be provided.",
+  });
 
 const adjustWalletSchema = z
   .object({
@@ -648,22 +667,12 @@ export const createAdminRouter = (deps) => {
         throw badRequest("WEAK_PASSWORD", passwordErrors.join(" "));
       }
 
-      const bcrypt = await import("bcryptjs");
-      const passwordHash = await bcrypt.hash(password, config.bcryptRounds);
+      await resetUserPassword(db, userId, password, config.bcryptRounds);
 
-      await db.collection("users").updateOne(
-        { _id: userId },
-        {
-          $set: {
-            passwordHash,
-            failedLoginCount: 0,
-            lockedUntil: null,
-            updatedAt: new Date(),
-          },
-        },
+      await db.collection("refresh_tokens").updateMany(
+        { userId, revokedAt: null },
+        { $set: { revokedAt: new Date() } },
       );
-
-      await clearFailedLogins(db, userId);
 
       await auditAdmin({
         db,
@@ -676,6 +685,231 @@ export const createAdminRouter = (deps) => {
       });
 
       res.status(200).json({ success: true, message: "Password reset." });
+    }),
+  );
+
+  // ---- Update a user's details, role, status, or password ----
+
+  const updateUserHandler = asyncHandler(async (req, res) => {
+    const userId = toObjectId(req.params.id);
+    if (!userId) {
+      throw badRequest("INVALID_USER_ID", "Invalid user ID.");
+    }
+
+    const existing = await db.collection("users").findOne({ _id: userId });
+    if (!existing) {
+      throw notFound("USER_NOT_FOUND", "User not found.");
+    }
+
+    const updates = req.body;
+    const setFields = { updatedAt: new Date() };
+    const before = {};
+    const after = {};
+
+    if (updates.name !== undefined && updates.name !== existing.name) {
+      setFields.name = updates.name;
+      before.name = existing.name;
+      after.name = updates.name;
+    }
+
+    if (updates.email !== undefined) {
+      const normalizedEmail = normalizeEmail(updates.email);
+      if (normalizedEmail !== existing.emailNormalized) {
+        const duplicate = await db.collection("users").findOne({
+          emailNormalized: normalizedEmail,
+          _id: { $ne: userId },
+        });
+        if (duplicate) {
+          throw conflict(
+            "EMAIL_TAKEN",
+            "An account with this email already exists.",
+          );
+        }
+        setFields.email = updates.email.trim();
+        setFields.emailNormalized = normalizedEmail;
+        before.email = existing.email;
+        after.email = setFields.email;
+      }
+    }
+
+    if (updates.phone !== undefined) {
+      const nextPhone =
+        typeof updates.phone === "string" && updates.phone.trim()
+          ? updates.phone.trim()
+          : null;
+      if (nextPhone !== (existing.phone || null)) {
+        setFields.phone = nextPhone;
+        before.phone = existing.phone || null;
+        after.phone = nextPhone;
+      }
+    }
+
+    if (updates.role !== undefined && updates.role !== existing.role) {
+      if (existing.role === "admin" && updates.role !== "admin") {
+        const adminCount = await countAdmins(db);
+        if (adminCount <= 1) {
+          throw forbidden(
+            "CANNOT_DEMOTE_LAST_ADMIN",
+            "Cannot demote the last admin account.",
+          );
+        }
+      }
+      setFields.role = updates.role;
+      before.role = existing.role;
+      after.role = updates.role;
+    }
+
+    if (updates.status !== undefined && updates.status !== existing.status) {
+      if (updates.status === "suspended" && existing.role === "admin") {
+        const adminCount = await countAdmins(db);
+        if (adminCount <= 1) {
+          throw forbidden(
+            "CANNOT_SUSPEND_LAST_ADMIN",
+            "Cannot suspend the last admin account.",
+          );
+        }
+      }
+      setFields.status = updates.status;
+      before.status = existing.status;
+      after.status = updates.status;
+    }
+
+    const passwordChanged = updates.password !== undefined;
+    if (passwordChanged) {
+      const passwordErrors = validatePassword(updates.password);
+      if (passwordErrors.length > 0) {
+        throw badRequest("WEAK_PASSWORD", passwordErrors.join(" "));
+      }
+    }
+
+    if (Object.keys(setFields).length > 1) {
+      try {
+        await db
+          .collection("users")
+          .updateOne({ _id: userId }, { $set: setFields });
+      } catch (error) {
+        if (isDuplicateKeyError(error)) {
+          throw conflict(
+            "EMAIL_TAKEN",
+            "An account with this email already exists.",
+          );
+        }
+        throw error;
+      }
+    }
+
+    if (passwordChanged) {
+      await resetUserPassword(db, userId, updates.password, config.bcryptRounds);
+      await clearFailedLogins(db, userId);
+      await db.collection("refresh_tokens").updateMany(
+        { userId, revokedAt: null },
+        { $set: { revokedAt: new Date() } },
+      );
+      await auditAdmin({
+        db,
+        actorId: req.user.id,
+        actorRole: req.user.role,
+        action: "admin.user.password_reset",
+        targetUserId: userId,
+        before: null,
+        after: null,
+      });
+    }
+
+    if (Object.keys(after).length > 0) {
+      await auditAdmin({
+        db,
+        actorId: req.user.id,
+        actorRole: req.user.role,
+        action: "admin.user.updated",
+        targetUserId: userId,
+        before,
+        after,
+      });
+    }
+
+    const updated = await db.collection("users").findOne({ _id: userId });
+    res.status(200).json({
+      success: true,
+      user: serializeUser(updated),
+    });
+  });
+
+  router.patch(
+    "/users/:id",
+    validateBody(updateUserSchema),
+    updateUserHandler,
+  );
+  router.put("/users/:id", validateBody(updateUserSchema), updateUserHandler);
+
+  // ---- Delete a user ----
+
+  router.delete(
+    "/users/:id",
+    asyncHandler(async (req, res) => {
+      const userId = toObjectId(req.params.id);
+      if (!userId) {
+        throw badRequest("INVALID_USER_ID", "Invalid user ID.");
+      }
+
+      const user = await db.collection("users").findOne({ _id: userId });
+      if (!user) {
+        throw notFound("USER_NOT_FOUND", "User not found.");
+      }
+
+      if (user.role === "admin") {
+        const adminCount = await countAdmins(db);
+        if (adminCount <= 1) {
+          throw forbidden(
+            "CANNOT_DELETE_LAST_ADMIN",
+            "Cannot delete the last admin account.",
+          );
+        }
+      }
+
+      if (String(req.user.id) === userId.toHexString()) {
+        throw forbidden(
+          "CANNOT_DELETE_SELF",
+          "You cannot delete your own admin account.",
+        );
+      }
+
+      const deletion = await db.collection("users").deleteOne({ _id: userId });
+      if (deletion.deletedCount === 0) {
+        throw notFound("USER_NOT_FOUND", "User not found.");
+      }
+
+      await Promise.all([
+        db.collection("refresh_tokens").deleteMany({ userId }),
+        db.collection("notifications").deleteMany({ userId }),
+        db.collection("email_verification_tokens").deleteMany({ userId }),
+        db.collection("password_reset_tokens").deleteMany({ userId }),
+      ]);
+
+      await auditAdmin({
+        db,
+        actorId: req.user.id,
+        actorRole: req.user.role,
+        action: "admin.user.deleted",
+        targetUserId: userId,
+        before: {
+          id: userId.toHexString(),
+          email: user.email,
+          name: user.name,
+          role: user.role,
+          status: user.status || "active",
+          phone: user.phone || null,
+        },
+        after: null,
+      });
+
+      res.status(200).json({
+        success: true,
+        deleted: true,
+        id: userId.toHexString(),
+        user: serializeUser(user),
+        message: "User deleted.",
+      });
     }),
   );
 

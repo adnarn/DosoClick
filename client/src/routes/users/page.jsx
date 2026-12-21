@@ -11,6 +11,7 @@ import {
   Search,
   X,
   Loader2,
+  Trash2,
 } from "lucide-react";
 
 const ROLE_LABELS = {
@@ -22,13 +23,15 @@ const ROLE_LABELS = {
 const EMPTY_FORM = {
   username: "",
   email: "",
+  phone: "",
   password: "",
   role: "staff",
+  status: "active",
 };
 
 const UsersPage = () => {
   const { currentUser } = useAuth();
-  const { get, post } = useApi();
+  const { get, post, patch, del } = useApi();
 
   const [users, setUsers] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -39,6 +42,8 @@ const UsersPage = () => {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [userToUpdateStatus, setUserToUpdateStatus] = useState(null);
   const [isUpdatingStatus, setIsUpdatingStatus] = useState(false);
+  const [userToDelete, setUserToDelete] = useState(null);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   const fetchUsers = useCallback(async () => {
     try {
@@ -70,7 +75,8 @@ const UsersPage = () => {
     return (
       (user.username || "").toLowerCase().includes(term) ||
       (user.email || "").toLowerCase().includes(term) ||
-      (user.role || "").toLowerCase().includes(term)
+      (user.role || "").toLowerCase().includes(term) ||
+      (user.phone || "").toLowerCase().includes(term)
     );
   });
 
@@ -85,8 +91,10 @@ const UsersPage = () => {
     setFormData({
       username: user.username || "",
       email: user.email || "",
+      phone: user.phone || "",
       password: "",
       role: user.role || "staff",
+      status: user.status || "active",
     });
     setIsModalOpen(true);
   };
@@ -104,31 +112,46 @@ const UsersPage = () => {
 
     try {
       if (editingUser) {
-        const roleChanged = formData.role !== editingUser.role;
+        const updates = {};
+        if (formData.username.trim() !== (editingUser.username || "")) {
+          updates.name = formData.username.trim();
+        }
+        if (formData.email.trim() !== (editingUser.email || "")) {
+          updates.email = formData.email.trim();
+        }
+        if ((formData.phone || "").trim() !== (editingUser.phone || "")) {
+          updates.phone = formData.phone.trim() || null;
+        }
+        if (formData.role !== (editingUser.role || "staff")) {
+          updates.role = formData.role;
+        }
+        if (formData.status !== (editingUser.status || "active")) {
+          updates.status = formData.status;
+        }
         const passwordChanged = Boolean(formData.password);
 
-        if (roleChanged) {
-          await post(`/admin/users/${editingUser._id}/role`, {
-            role: formData.role,
-          });
+        if (Object.keys(updates).length > 0) {
+          await patch(`/admin/users/${editingUser._id}`, updates);
         }
         if (passwordChanged) {
           await post(`/admin/users/${editingUser._id}/password`, {
             password: formData.password,
           });
         }
-        if (!roleChanged && !passwordChanged) {
+        if (Object.keys(updates).length === 0 && !passwordChanged) {
           closeModal(true);
           return;
         }
         toast.success("Staff member updated successfully");
       } else {
-        await post("/admin/users", {
+        const payload = {
           name: formData.username,
           email: formData.email,
           password: formData.password,
-          role: "staff",
-        });
+          role: formData.role,
+        };
+        if (formData.phone.trim()) payload.phone = formData.phone.trim();
+        await post("/admin/users", payload);
         toast.success("Staff member added successfully");
       }
       closeModal(true);
@@ -157,6 +180,21 @@ const UsersPage = () => {
       toast.error(error?.message || "Failed to update staff status");
     } finally {
       setIsUpdatingStatus(false);
+    }
+  };
+
+  const handleDeleteUser = async () => {
+    if (!userToDelete) return;
+    setIsDeleting(true);
+    try {
+      await del(`/admin/users/${userToDelete._id}`);
+      toast.success("Staff member deleted");
+      setUserToDelete(null);
+      fetchUsers();
+    } catch (error) {
+      toast.error(error?.message || "Failed to delete staff member");
+    } finally {
+      setIsDeleting(false);
     }
   };
 
@@ -248,6 +286,14 @@ const UsersPage = () => {
                             <Ban size={16} />
                           )}
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => setUserToDelete(user)}
+                          className="rounded p-1.5 text-red-600 hover:bg-red-50 dark:hover:bg-slate-800"
+                          aria-label={`Delete ${user.username}`}
+                        >
+                          <Trash2 size={16} />
+                        </button>
                       </div>
                     </td>
                   </tr>
@@ -291,7 +337,6 @@ const UsersPage = () => {
                     }))
                   }
                   required
-                  disabled={Boolean(editingUser)}
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-50"
                 />
               </div>
@@ -307,7 +352,20 @@ const UsersPage = () => {
                     setFormData((prev) => ({ ...prev, email: e.target.value }))
                   }
                   required
-                  disabled={Boolean(editingUser)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-50"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-sm font-medium text-slate-700 dark:text-slate-300">
+                  Phone (optional)
+                </label>
+                <input
+                  type="tel"
+                  name="phone"
+                  value={formData.phone}
+                  onChange={(e) =>
+                    setFormData((prev) => ({ ...prev, phone: e.target.value }))
+                  }
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-50"
                 />
               </div>
@@ -330,7 +388,7 @@ const UsersPage = () => {
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-50"
                 />
               </div>
-              {editingUser && (
+              <div className="grid gap-4 sm:grid-cols-2">
                 <div>
                   <label className="mb-1 block text-sm font-medium text-slate-700 dark:text-slate-300">
                     Account role
@@ -351,7 +409,28 @@ const UsersPage = () => {
                     <option value="user">User</option>
                   </select>
                 </div>
-              )}
+                {editingUser && (
+                  <div>
+                    <label className="mb-1 block text-sm font-medium text-slate-700 dark:text-slate-300">
+                      Account status
+                    </label>
+                    <select
+                      name="status"
+                      value={formData.status}
+                      onChange={(e) =>
+                        setFormData((prev) => ({
+                          ...prev,
+                          status: e.target.value,
+                        }))
+                      }
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-50"
+                    >
+                      <option value="active">Active</option>
+                      <option value="suspended">Suspended</option>
+                    </select>
+                  </div>
+                )}
+              </div>
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
@@ -394,6 +473,23 @@ const UsersPage = () => {
         onConfirm={handleStatusChange}
         onCancel={() => {
           if (!isUpdatingStatus) setUserToUpdateStatus(null);
+        }}
+      />
+
+      <ConfirmModal
+        open={Boolean(userToDelete)}
+        title="Delete staff member?"
+        message={
+          userToDelete
+            ? `Permanently delete ${userToDelete.username} (${userToDelete.email})? This action cannot be undone.`
+            : ""
+        }
+        confirmLabel="Delete"
+        loadingLabel="Deleting..."
+        loading={isDeleting}
+        onConfirm={handleDeleteUser}
+        onCancel={() => {
+          if (!isDeleting) setUserToDelete(null);
         }}
       />
     </div>

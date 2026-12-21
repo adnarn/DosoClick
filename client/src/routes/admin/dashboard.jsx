@@ -27,6 +27,7 @@ export default function AdminDashboardPage() {
   const [users, setUsers] = useState([]);
   const [services, setServices] = useState([]);
   const [auditLogs, setAuditLogs] = useState([]);
+  const [webhookEvents, setWebhookEvents] = useState([]);
   const [queueStats, setQueueStats] = useState({
     pending: 0,
     processing: 0,
@@ -43,16 +44,28 @@ export default function AdminDashboardPage() {
     setLoading(true);
     setError(null);
     try {
-      const [usersRes, servicesRes, auditRes, queueStatsRes] = await Promise.all([
+      const [
+        usersRes,
+        servicesRes,
+        auditRes,
+        webhookEventsRes,
+        queueStatsRes,
+      ] = await Promise.all([
         get("/admin/users?limit=50"),
         get("/services"),
         get("/audit-logs?limit=50"),
+        get("/admin/webhook-events?limit=50"),
         get("/staff/queue/stats"),
       ]);
 
       setUsers(Array.isArray(usersRes) ? usersRes : usersRes?.users || []);
       setServices(Array.isArray(servicesRes) ? servicesRes : servicesRes?.services || []);
       setAuditLogs(Array.isArray(auditRes) ? auditRes : auditRes?.logs || []);
+      setWebhookEvents(
+        Array.isArray(webhookEventsRes)
+          ? webhookEventsRes
+          : webhookEventsRes?.events || [],
+      );
       setQueueStats(queueStatsRes?.stats || {
         pending: 0,
         processing: 0,
@@ -147,6 +160,24 @@ export default function AdminDashboardPage() {
     }
   };
 
+  const handleSyncPayments = async (userId) => {
+    try {
+      const result = await post(
+        `/admin/users/${userId}/sync-payments`,
+        {},
+        { auth: true },
+      );
+      toast.success(
+        `Payment sync complete: ${result.credited || 0} credited, ${result.alreadyCredited || 0} already credited, ${result.ignored || 0} ignored.`,
+      );
+      await loadAdminData();
+      return true;
+    } catch (err) {
+      toast.error(err?.message || "Payment sync unavailable.");
+      return false;
+    }
+  };
+
   return (
     <div className="flex flex-col gap-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
@@ -217,6 +248,7 @@ export default function AdminDashboardPage() {
             users,
             services,
             auditLogs,
+            webhookEvents,
             queueStats,
             handleSuspend,
             handleRoleChange,
@@ -225,6 +257,7 @@ export default function AdminDashboardPage() {
             handleDeleteUser,
             handleServiceUpdate,
             handleWalletAdjust,
+            handleSyncPayments,
             loading,
           }}
         />
@@ -269,6 +302,7 @@ export const AdminUsersPage = () => {
     handleUpdateUser,
     handlePasswordReset,
     handleDeleteUser,
+    handleSyncPayments,
   } = useOutletContext();
   return (
     <ManagedUsersSection
@@ -278,6 +312,7 @@ export const AdminUsersPage = () => {
       onUpdate={handleUpdateUser}
       onPasswordReset={handlePasswordReset}
       onDelete={handleDeleteUser}
+      onSyncPayments={handleSyncPayments}
     />
   );
 };
@@ -319,8 +354,13 @@ export const AdminServicesPage = () => {
 };
 
 export const AdminAuditPage = () => {
-  const { auditLogs } = useOutletContext();
-  return <AuditSection logs={auditLogs} />;
+  const { auditLogs, webhookEvents } = useOutletContext();
+  return (
+    <div className="flex flex-col gap-5">
+      <AuditSection logs={auditLogs} />
+      <WebhookReviewSection events={webhookEvents} />
+    </div>
+  );
 };
 
 const ServiceRow = ({ service, onUpdate }) => {
@@ -431,5 +471,65 @@ const AuditSection = ({ logs }) => (
         </tbody>
       </table>
     </div>
+  </section>
+);
+
+const WebhookReviewSection = ({ events }) => (
+  <section className="rounded-xl border border-line bg-surface">
+    <div className="border-b border-line bg-surface-2 px-4 py-3">
+      <h2 className="font-semibold text-ink">Webhook events flagged for review</h2>
+    </div>
+    {!events?.length ? (
+      <p className="px-4 py-6 text-sm text-muted">
+        No webhook events need review.
+      </p>
+    ) : (
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm divide-y divide-line">
+          <thead>
+            <tr>
+              <th className="px-4 py-3 text-left text-xs font-semibold uppercase text-muted">
+                Reason
+              </th>
+              <th className="px-4 py-3 text-left text-xs font-semibold uppercase text-muted">
+                Transaction reference
+              </th>
+              <th className="px-4 py-3 text-left text-xs font-semibold uppercase text-muted">
+                Account reference
+              </th>
+              <th className="px-4 py-3 text-left text-xs font-semibold uppercase text-muted">
+                Source
+              </th>
+              <th className="px-4 py-3 text-left text-xs font-semibold uppercase text-muted">
+                Time
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {events.map((event) => (
+              <tr key={event.id}>
+                <td className="px-4 py-3 font-medium text-ink">
+                  {event.metadata?.reason || "Review required"}
+                </td>
+                <td className="px-4 py-3 font-mono text-xs text-muted">
+                  {event.metadata?.transactionReference || "—"}
+                </td>
+                <td className="px-4 py-3 font-mono text-xs text-muted">
+                  {event.metadata?.accountReference || "—"}
+                </td>
+                <td className="px-4 py-3 text-muted">
+                  {event.metadata?.source || "webhook"}
+                </td>
+                <td className="px-4 py-3 text-muted">
+                  {event.createdAt
+                    ? new Date(event.createdAt).toLocaleString()
+                    : "—"}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    )}
   </section>
 );

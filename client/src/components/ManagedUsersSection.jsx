@@ -1,6 +1,13 @@
 import { useState } from "react";
 import PropTypes from "prop-types";
-import { Pencil, Trash2, X, Loader2, Search } from "lucide-react";
+import {
+  Pencil,
+  Trash2,
+  X,
+  Loader2,
+  Search,
+  RefreshCw,
+} from "lucide-react";
 
 import ConfirmModal from "@/components/ConfirmModal";
 import { cn } from "@/utils/cn";
@@ -21,6 +28,7 @@ const ManagedUsersSection = ({
   onUpdate,
   onPasswordReset,
   onDelete,
+  onSyncPayments,
 }) => {
   const [search, setSearch] = useState("");
   const [editingUser, setEditingUser] = useState(null);
@@ -28,6 +36,7 @@ const ManagedUsersSection = ({
   const [submitting, setSubmitting] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [deleting, setDeleting] = useState(false);
+  const [syncingUserId, setSyncingUserId] = useState(null);
 
   const filteredUsers = (users || []).filter((user) => {
     const term = search.trim().toLowerCase();
@@ -104,6 +113,15 @@ const ManagedUsersSection = ({
       if (deleted !== false) setDeleteTarget(null);
     } finally {
       setDeleting(false);
+    }
+  };
+
+  const handleSyncPayments = async (userId) => {
+    setSyncingUserId(userId);
+    try {
+      await onSyncPayments(userId);
+    } finally {
+      setSyncingUserId(null);
     }
   };
 
@@ -199,6 +217,24 @@ const ManagedUsersSection = ({
                         <Trash2 className="h-3.5 w-3.5" />
                         Delete
                       </button>
+                      {onSyncPayments && user.role === "user" && (
+                        <button
+                          type="button"
+                          onClick={() => handleSyncPayments(user.id)}
+                          disabled={syncingUserId === user.id}
+                          className="inline-flex h-8 items-center gap-1 rounded-lg border border-line bg-surface px-3 text-xs font-medium text-ink hover:bg-surface-2 disabled:opacity-60"
+                        >
+                          <RefreshCw
+                            className={cn(
+                              "h-3.5 w-3.5",
+                              syncingUserId === user.id && "animate-spin",
+                            )}
+                          />
+                          {syncingUserId === user.id
+                            ? "Syncing..."
+                            : "Sync payments"}
+                        </button>
+                      )}
                     </div>
                   </td>
                 </tr>
@@ -385,6 +421,7 @@ ManagedUsersSection.propTypes = {
   onUpdate: PropTypes.func.isRequired,
   onPasswordReset: PropTypes.func.isRequired,
   onDelete: PropTypes.func.isRequired,
+  onSyncPayments: PropTypes.func,
 };
 
 export default ManagedUsersSection;

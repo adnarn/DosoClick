@@ -4,6 +4,7 @@ import {
   ArrowDownLeft,
   ArrowLeft,
   ArrowUpRight,
+  Copy,
   CreditCard,
   Loader2,
   RefreshCw,
@@ -37,16 +38,23 @@ const formatReason = (tx) => {
 };
 
 const WalletPage = () => {
-  const { get, mockMode, apiConfigured } = useApi();
+  const { get, post, mockMode, apiConfigured } = useApi();
   const [wallet, setWallet] = useState({
     balance: null,
     currency: "NGN",
     updatedAt: null,
   });
   const [transactions, setTransactions] = useState([]);
+  const [account, setAccount] = useState(null);
+  const [fundingFeeNaira, setFundingFeeNaira] = useState(0);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [bvn, setBvn] = useState("");
+  const [nin, setNin] = useState("");
+  const [consent, setConsent] = useState(false);
+  const [creatingAccount, setCreatingAccount] = useState(false);
 
   const loadWalletData = useCallback(
     async ({ silent = false } = {}) => {
@@ -67,9 +75,10 @@ const WalletPage = () => {
       setError("");
 
       try {
-        const [walletRes, txRes] = await Promise.all([
+        const [walletRes, txRes, accountRes] = await Promise.all([
           get("/wallet"),
           get("/wallet/transactions?limit=50"),
+          get("/wallet/account"),
         ]);
 
         const walletData = walletRes?.wallet || walletRes || {};
@@ -83,6 +92,8 @@ const WalletPage = () => {
         setTransactions(
           Array.isArray(txRes) ? txRes : txRes?.transactions || [],
         );
+        setAccount(accountRes?.account || null);
+        setFundingFeeNaira(Number(accountRes?.fundingFeeNaira) || 0);
       } catch (loadError) {
         setError(loadError?.message || "Failed to load wallet details.");
       } finally {
@@ -97,6 +108,70 @@ const WalletPage = () => {
     loadWalletData();
   }, [loadWalletData]);
 
+  const handleCreateAccount = async (event) => {
+    event.preventDefault();
+    if (!consent || (!bvn.trim() && !nin.trim())) {
+      setError("Enter a BVN or NIN and confirm consent to continue.");
+      return;
+    }
+
+    setCreatingAccount(true);
+    setError("");
+    setNotice("");
+    try {
+      const payload = { consent: true };
+      if (bvn.trim()) payload.bvn = bvn.trim();
+      if (nin.trim()) payload.nin = nin.trim();
+      const result = await post("/wallet/account", payload);
+      setAccount(result?.account || null);
+      setFundingFeeNaira(Number(result?.fundingFeeNaira) || 0);
+      setNotice("Reserved account created.");
+      await loadWalletData({ silent: true });
+    } catch (createError) {
+      setError(createError?.message || "Could not create a reserved account.");
+    } finally {
+      setBvn("");
+      setNin("");
+      setConsent(false);
+      setCreatingAccount(false);
+    }
+  };
+
+  const handleRefreshBalance = async () => {
+    if (!account) {
+      await loadWalletData({ silent: true });
+      return;
+    }
+    setRefreshing(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = await post("/wallet/sync", {});
+      await loadWalletData({ silent: true });
+      setNotice(
+        result?.credited
+          ? `Balance refreshed. ${result.credited} missing payment(s) were credited.`
+          : "Balance refreshed.",
+      );
+    } catch (refreshError) {
+      setError(refreshError?.message || "Could not refresh wallet balance.");
+      setRefreshing(false);
+    }
+  };
+
+  const handleCopyAccountNumber = async (accountNumber) => {
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error("Copy is unavailable in this browser.");
+      }
+      await navigator.clipboard.writeText(accountNumber);
+      setNotice("Account number copied.");
+      setError("");
+    } catch (copyError) {
+      setError(copyError?.message || "Could not copy account number.");
+    }
+  };
+
   return (
     <div className="flex flex-col gap-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
@@ -110,17 +185,19 @@ const WalletPage = () => {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => loadWalletData({ silent: true })}
-          disabled={loading || refreshing}
-          className="inline-flex h-10 items-center justify-center gap-2 rounded-xl border border-line bg-surface px-4 text-sm font-medium text-ink transition-colors hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-60"
-        >
-          <RefreshCw
-            className={cn("size-4", refreshing && "animate-spin")}
-          />
-          Refresh
-        </button>
+        {account && (
+          <button
+            type="button"
+            onClick={handleRefreshBalance}
+            disabled={loading || refreshing}
+            className="inline-flex h-10 items-center justify-center gap-2 rounded-xl border border-line bg-surface px-4 text-sm font-medium text-ink transition-colors hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            <RefreshCw
+              className={cn("size-4", refreshing && "animate-spin")}
+            />
+            {refreshing ? "Refreshing..." : "Refresh balance"}
+          </button>
+        )}
       </div>
 
       {mockMode && (
@@ -138,6 +215,14 @@ const WalletPage = () => {
           className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-400"
         >
           {error}
+        </div>
+      )}
+      {notice && (
+        <div
+          role="status"
+          className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-500"
+        >
+          {notice}
         </div>
       )}
 
@@ -179,20 +264,107 @@ const WalletPage = () => {
                 id="fund-wallet-heading"
                 className="text-base font-semibold text-ink"
               >
-                Fund wallet
+                Reserved bank account
               </h2>
-              <p className="mt-1 text-sm text-muted">
-                Online wallet funding is coming soon. A payment provider has not
-                been selected yet, so deposits cannot be initiated from this
-                screen.
-              </p>
-              <button
-                type="button"
-                disabled
-                className="mt-4 inline-flex h-10 w-full cursor-not-allowed items-center justify-center rounded-xl border border-line bg-surface-2 px-4 text-sm font-medium text-muted opacity-70"
-              >
-                Payment provider coming soon
-              </button>
+              {loading ? (
+                <p className="mt-2 text-sm text-muted">Loading account...</p>
+              ) : account ? (
+                <div className="mt-3 space-y-4">
+                  {account.accounts?.length ? (
+                    account.accounts.map((bankAccount, index) => (
+                      <div
+                        key={`${bankAccount.bankName}-${bankAccount.accountNumber}-${index}`}
+                        className="rounded-xl border border-line bg-surface-2 p-3"
+                      >
+                        <p className="text-sm font-medium text-ink">
+                          {bankAccount.bankName}
+                        </p>
+                        <div className="mt-2 flex items-center justify-between gap-2">
+                          <p className="font-mono text-lg text-ink">
+                            {bankAccount.accountNumber}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleCopyAccountNumber(bankAccount.accountNumber)
+                            }
+                            aria-label={`Copy ${bankAccount.bankName} account number`}
+                            className="inline-flex h-9 items-center gap-2 rounded-lg border border-line bg-surface px-3 text-sm text-ink hover:bg-surface-2"
+                          >
+                            <Copy size={15} />
+                            Copy
+                          </button>
+                        </div>
+                      </div>
+                    ))
+                  ) : (
+                    <p className="text-sm text-muted">
+                      Your reserved account is {account.status.toLowerCase()}.
+                      Account details will appear when ready.
+                    </p>
+                  )}
+                  {fundingFeeNaira > 0 && (
+                    <p className="text-xs text-muted">
+                      A funding fee of {formatNaira(fundingFeeNaira)} is
+                      deducted from each verified deposit.
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <form onSubmit={handleCreateAccount} className="mt-3 space-y-3">
+                  <p className="text-sm text-muted">
+                    Create a dedicated bank account to fund your wallet. Enter
+                    your BVN, NIN, or both.
+                  </p>
+                  <label className="block text-sm font-medium text-ink">
+                    BVN
+                    <input
+                      value={bvn}
+                      onChange={(event) => setBvn(event.target.value)}
+                      inputMode="numeric"
+                      maxLength={11}
+                      pattern="[0-9]{11}"
+                      autoComplete="off"
+                      className="mt-1 h-10 w-full rounded-lg border border-line bg-surface px-3 font-normal text-ink"
+                    />
+                  </label>
+                  <label className="block text-sm font-medium text-ink">
+                    NIN
+                    <input
+                      value={nin}
+                      onChange={(event) => setNin(event.target.value)}
+                      inputMode="numeric"
+                      maxLength={11}
+                      pattern="[0-9]{11}"
+                      autoComplete="off"
+                      className="mt-1 h-10 w-full rounded-lg border border-line bg-surface px-3 font-normal text-ink"
+                    />
+                  </label>
+                  <label className="flex items-start gap-2 text-xs text-muted">
+                    <input
+                      type="checkbox"
+                      checked={consent}
+                      onChange={(event) => setConsent(event.target.checked)}
+                      className="mt-0.5"
+                    />
+                    <span>
+                      I consent to DosaClick sending the BVN/NIN I entered to
+                      Monnify to create this account. DosaClick does not retain
+                      these values.
+                    </span>
+                  </label>
+                  <button
+                    type="submit"
+                    disabled={creatingAccount || loading || !consent}
+                    className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-accent px-4 text-sm font-medium text-white disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {creatingAccount && (
+                      <Loader2 className="size-4 animate-spin" />
+                    )}
+                    Create bank account
+                  </button>
+                </form>
+              )}
             </div>
           </div>
         </section>
@@ -267,6 +439,12 @@ const WalletPage = () => {
                             {formatNaira(tx.balanceAfter)}
                           </p>
                         )}
+                      {tx.fee > 0 && tx.grossAmount !== undefined && (
+                        <p className="mt-0.5 text-[11px] text-muted tabular-nums">
+                          Gross {formatNaira(tx.grossAmount)} · fee{" "}
+                          {formatNaira(tx.fee)}
+                        </p>
+                      )}
                     </div>
                   </div>
 

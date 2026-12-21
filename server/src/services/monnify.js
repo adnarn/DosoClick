@@ -2,6 +2,8 @@ import { AppError } from "../utils/errors.js";
 
 const AUTH_PATH = "/api/v1/auth/login";
 const RESERVED_ACCOUNTS_PATH = "/api/v2/bank-transfer/reserved-accounts";
+const RESERVED_ACCOUNT_TRANSACTIONS_PATH =
+  "/api/v1/bank-transfer/reserved-accounts/transactions";
 const TRANSACTION_QUERY_PATH = "/api/v2/merchant/transactions/query";
 const TOKEN_RENEWAL_BUFFER_MS = 60_000;
 
@@ -149,6 +151,18 @@ export class MonnifyClient {
         getAllAvailableBanks: true,
       },
     });
+  }
+
+  listReservedAccountTransactions(accountReference, page, size) {
+    const query = new URLSearchParams({
+      accountReference,
+      page: String(page),
+      size: String(size),
+    });
+    return this.request(
+      `${RESERVED_ACCOUNT_TRANSACTIONS_PATH}?${query.toString()}`,
+      { method: "GET" },
+    );
   }
 
   verifyTransaction(transactionReference) {

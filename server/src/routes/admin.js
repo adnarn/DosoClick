@@ -5,6 +5,7 @@ import { asyncHandler } from "../middleware/asyncHandler.js";
 import { createAuthenticate, requireRole } from "../middleware/auth.js";
 import { validateBody } from "../middleware/validate.js";
 import {
+  AppError,
   badRequest,
   conflict,
   forbidden,
@@ -30,6 +31,8 @@ import {
 } from "../services/serviceRequests.js";
 import { displayServiceInputs } from "../utils/encryption.js";
 import { resetUserPassword } from "../services/emailVerification.js";
+import { serializeAuditLog } from "../services/audit.js";
+import { syncReservedAccountTransactions } from "../services/monnifyPayments.js";
 
 const emailSchema = z
   .string()
@@ -63,6 +66,12 @@ const listUsersSchema = z
     search: z.string().trim().max(100).optional(),
     role: roleSchema.optional(),
     status: statusSchema.optional(),
+  })
+  .strict();
+
+const webhookEventsQuerySchema = z
+  .object({
+    limit: z.coerce.number().int().min(1).max(100).default(50),
   })
   .strict();
 
@@ -248,12 +257,34 @@ const redactForAudit = (value) => {
 };
 
 export const createAdminRouter = (deps) => {
-  const { db, client, config, logger } = deps;
+  const { db, client, config, logger, monnifyClient } = deps;
   const authenticate = createAuthenticate({ db, config });
   const router = Router();
 
   router.use(authenticate);
   router.use(requireRole("admin"));
+
+  router.get(
+    "/webhook-events",
+    asyncHandler(async (req, res) => {
+      const parsed = webhookEventsQuerySchema.safeParse({
+        limit: req.query.limit,
+      });
+      if (!parsed.success) {
+        throw badRequest("VALIDATION_ERROR", "Invalid query parameters.");
+      }
+      const events = await db
+        .collection("audit_logs")
+        .find({ action: "wallet.funding.review_required" })
+        .sort({ createdAt: -1, _id: -1 })
+        .limit(parsed.data.limit)
+        .toArray();
+      res.status(200).json({
+        success: true,
+        events: events.map(serializeAuditLog),
+      });
+    }),
+  );
 
   router.get(
     "/requests",
@@ -547,6 +578,46 @@ export const createAdminRouter = (deps) => {
       }
 
       res.status(200).json({ success: true, user: serializeUser(user) });
+    }),
+  );
+
+  router.post(
+    "/users/:id/sync-payments",
+    asyncHandler(async (req, res) => {
+      const userId = toObjectId(req.params.id);
+      if (!userId) {
+        throw badRequest("INVALID_USER_ID", "Invalid user ID.");
+      }
+      const user = await db.collection("users").findOne({ _id: userId });
+      if (!user) {
+        throw notFound("USER_NOT_FOUND", "User not found.");
+      }
+      const account = await db.collection("wallet_accounts").findOne({ userId });
+      if (!account) {
+        throw notFound(
+          "WALLET_ACCOUNT_NOT_FOUND",
+          "This user has no reserved wallet account.",
+        );
+      }
+      if (!monnifyClient?.configured) {
+        throw new AppError(
+          503,
+          "MONNIFY_NOT_CONFIGURED",
+          "Payment sync is not configured.",
+        );
+      }
+
+      const result = await syncReservedAccountTransactions({
+        db,
+        client,
+        config,
+        monnifyClient,
+        account,
+        actorId: req.user.id,
+        actorRole: req.user.role,
+        source: "admin_sync",
+      });
+      res.status(200).json({ success: true, ...result });
     }),
   );
 

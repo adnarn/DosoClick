@@ -83,6 +83,7 @@ const INITIAL_DEMO_NOTIFICATIONS = [
 
 let mockWalletBalance = DEMO_WALLET.balance;
 let mockTransactions = [...INITIAL_DEMO_TRANSACTIONS];
+let mockWalletAccount = null;
 let mockHistory = [];
 let mockNotifications = INITIAL_DEMO_NOTIFICATIONS.map((item) => ({ ...item }));
 const mockIdempotency = new Map();
@@ -90,6 +91,7 @@ const mockIdempotency = new Map();
 export const resetMockState = () => {
   mockWalletBalance = DEMO_WALLET.balance;
   mockTransactions = [...INITIAL_DEMO_TRANSACTIONS];
+  mockWalletAccount = null;
   mockHistory = [];
   mockNotifications = INITIAL_DEMO_NOTIFICATIONS.map((item) => ({ ...item }));
   mockIdempotency.clear();
@@ -141,6 +143,41 @@ export async function mockRequest(endpoint, options = {}) {
 
   if (path === "/auth/me" && method === "GET") {
     return { success: true, user: { ...DEMO_USER } };
+  }
+
+  if (path === "/wallet/account" && method === "POST") {
+    mockWalletAccount = {
+      accountReference: "MOCK-RESERVED-ACCOUNT",
+      status: "ACTIVE",
+      accounts: [
+        {
+          accountNumber: "0000000000",
+          bankName: "Demo Bank",
+        },
+      ],
+      createdAt: new Date().toISOString(),
+    };
+    return {
+      success: true,
+      account: { ...mockWalletAccount },
+      fundingFeeNaira: 0,
+    };
+  }
+
+  if (path === "/wallet/sync" && method === "POST") {
+    return {
+      success: true,
+      checked: 0,
+      credited: 0,
+      alreadyCredited: 0,
+      ignored: 0,
+      flagged: 0,
+      wallet: {
+        balance: mockWalletBalance,
+        currency: "NGN",
+        updatedAt: DEMO_WALLET.updatedAt,
+      },
+    };
   }
 
   if (path === "/notifications" && method === "GET") {
@@ -440,6 +477,13 @@ export async function mockRequest(endpoint, options = {}) {
       balance: mockWalletBalance,
       currency: "NGN",
       updatedAt: DEMO_WALLET.updatedAt,
+    };
+  }
+  if (path === "/wallet/account") {
+    return {
+      success: true,
+      account: mockWalletAccount ? { ...mockWalletAccount } : null,
+      fundingFeeNaira: 0,
     };
   }
   if (path === "/wallet/transactions") {

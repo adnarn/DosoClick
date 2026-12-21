@@ -8,6 +8,7 @@ import { getWallet, listTransactions } from "../services/ledger.js";
 import { isDuplicateKeyError, AppError, unauthorized } from "../utils/errors.js";
 import { toObjectId, toObjectIdString } from "../utils/ids.js";
 import { validateBody } from "../middleware/validate.js";
+import { syncReservedAccountTransactions } from "../services/monnifyPayments.js";
 
 const reservedAccountSchema = z
   .object({
@@ -48,17 +49,37 @@ const serializeReservedAccount = (account) => ({
   updatedAt: account.updatedAt,
 });
 
-const sendExistingAccount = (res, account) =>
+const sendExistingAccount = (res, account, fundingFeeNaira) =>
   res
     .status(account.status === "PROCESSING" ? 202 : 200)
-    .json({ success: true, account: serializeReservedAccount(account) });
+    .json({
+      success: true,
+      account: serializeReservedAccount(account),
+      fundingFeeNaira,
+    });
 
 export const createWalletRouter = (deps) => {
-  const { db, config, monnifyClient } = deps;
+  const { db, client, config, monnifyClient } = deps;
   const authenticate = createAuthenticate({ db, config });
   const router = Router();
 
   router.use(authenticate);
+
+  const walletSyncLimiter = rateLimit({
+    windowMs: 60_000,
+    max: 1,
+    keyGenerator: (req) => `wallet-sync:${req.user.id}`,
+    standardHeaders: true,
+    legacyHeaders: false,
+    handler: (req, res) =>
+      res.status(429).json({
+        success: false,
+        error: {
+          code: "WALLET_SYNC_RATE_LIMITED",
+          message: "Please wait before refreshing your wallet again.",
+        },
+      }),
+  });
 
   router.get(
     "/account",
@@ -69,11 +90,16 @@ export const createWalletRouter = (deps) => {
         .collection("wallet_accounts")
         .findOne({ userId }, { projection: { _id: 0 } });
       if (!account) {
-        return res.status(200).json({ success: true, account: null });
+        return res.status(200).json({
+          success: true,
+          account: null,
+          fundingFeeNaira: config.fundingFeeNaira,
+        });
       }
       return res.status(200).json({
         success: true,
         account: serializeReservedAccount(account),
+        fundingFeeNaira: config.fundingFeeNaira,
       });
     }),
   );
@@ -106,7 +132,8 @@ export const createWalletRouter = (deps) => {
         userId,
         accountReference,
       });
-      if (existing) return sendExistingAccount(res, existing);
+      if (existing)
+        return sendExistingAccount(res, existing, config.fundingFeeNaira);
 
       const now = new Date();
       const reservation = {
@@ -126,7 +153,7 @@ export const createWalletRouter = (deps) => {
           accountReference,
         });
         if (!duplicate) throw error;
-        return sendExistingAccount(res, duplicate);
+        return sendExistingAccount(res, duplicate, config.fundingFeeNaira);
       }
 
       let providerAccount;
@@ -188,7 +215,45 @@ export const createWalletRouter = (deps) => {
       return res.status(201).json({
         success: true,
         account: serializeReservedAccount(created),
+        fundingFeeNaira: config.fundingFeeNaira,
       });
+    }),
+  );
+
+  router.post(
+    "/sync",
+    walletSyncLimiter,
+    asyncHandler(async (req, res) => {
+      const userId = toObjectId(req.user.id);
+      if (!userId) throw unauthorized("AUTH_REQUIRED", "Authentication required.");
+      const account = await db.collection("wallet_accounts").findOne({ userId });
+      if (!account) {
+        throw new AppError(
+          404,
+          "WALLET_ACCOUNT_NOT_FOUND",
+          "Create a reserved account before syncing payments.",
+        );
+      }
+      if (!monnifyClient?.configured) {
+        throw new AppError(
+          503,
+          "MONNIFY_NOT_CONFIGURED",
+          "Payment sync is not configured.",
+        );
+      }
+
+      const result = await syncReservedAccountTransactions({
+        db,
+        client,
+        config,
+        monnifyClient,
+        account,
+        actorId: req.user.id,
+        actorRole: req.user.role,
+        source: "wallet_refresh",
+      });
+      const wallet = await getWallet(db, userId);
+      res.status(200).json({ success: true, ...result, wallet });
     }),
   );
 

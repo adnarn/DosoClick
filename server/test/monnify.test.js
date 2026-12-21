@@ -124,4 +124,35 @@ describe("Monnify client", () => {
     expect(options.method).toBe("GET");
     expect(options.headers.Authorization).toBe("Bearer verify-token");
   });
+
+  it("uses the documented zero-based reserved-account transaction endpoint", async () => {
+    const fetchImpl = vi.fn(async (url) => {
+      if (url.endsWith("/api/v1/auth/login")) {
+        return jsonResponse(200, {
+          requestSuccessful: true,
+          responseBody: { accessToken: "sync-token", expiresIn: 3600 },
+        });
+      }
+      return jsonResponse(200, {
+        requestSuccessful: true,
+        responseBody: { content: [] },
+      });
+    });
+    const client = makeClient(fetchImpl, () => 1_000_000);
+
+    await client.listReservedAccountTransactions("reserved/ref + 1", 0, 25);
+
+    const [url, options] = fetchImpl.mock.calls[1];
+    const parsedUrl = new URL(url);
+    expect(parsedUrl.pathname).toBe(
+      "/api/v1/bank-transfer/reserved-accounts/transactions",
+    );
+    expect(parsedUrl.searchParams.get("accountReference")).toBe(
+      "reserved/ref + 1",
+    );
+    expect(parsedUrl.searchParams.get("page")).toBe("0");
+    expect(parsedUrl.searchParams.get("size")).toBe("25");
+    expect(options.method).toBe("GET");
+    expect(options.headers.Authorization).toBe("Bearer sync-token");
+  });
 });

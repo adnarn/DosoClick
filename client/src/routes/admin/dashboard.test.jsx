@@ -3,8 +3,10 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 import AdminDashboardPage, {
+  AdminAuditPage,
   AdminOverviewPage,
   AdminStaffPage,
+  AdminUsersPage,
 } from "./dashboard";
 
 const state = vi.hoisted(() => ({ api: null }));
@@ -22,12 +24,32 @@ afterEach(() => {
   state.api = null;
 });
 
-describe("admin dashboard queue status counters", () => {
+const renderAdminRoute = (route, childRoutes) =>
+  render(
+    <MemoryRouter initialEntries={[route]}>
+      <Routes>
+        <Route path="/admin" element={<AdminDashboardPage />}>
+          {childRoutes}
+        </Route>
+      </Routes>
+    </MemoryRouter>,
+  );
+
+const commonAdminGet = async (endpoint) => {
+  if (endpoint === "/services") return { services: [] };
+  if (endpoint === "/audit-logs?limit=50") return { logs: [] };
+  if (endpoint === "/admin/webhook-events?limit=50") return { events: [] };
+  if (endpoint === "/staff/queue/stats") return { stats: {} };
+  throw new Error("Unexpected API endpoint");
+};
+
+describe("admin dashboard", () => {
   it("loads and displays queue statistics", async () => {
     const get = vi.fn(async (endpoint) => {
       if (endpoint === "/admin/users?limit=50") return { users: [] };
       if (endpoint === "/services") return { services: [] };
       if (endpoint === "/audit-logs?limit=50") return { logs: [] };
+      if (endpoint === "/admin/webhook-events?limit=50") return { events: [] };
       if (endpoint === "/staff/queue/stats") {
         return {
           stats: {
@@ -47,15 +69,8 @@ describe("admin dashboard queue status counters", () => {
       mockMode: false,
       apiConfigured: true,
     };
-    render(
-      <MemoryRouter>
-        <Routes>
-          <Route path="/" element={<AdminDashboardPage />}>
-            <Route index element={<AdminOverviewPage />} />
-          </Route>
-        </Routes>
-      </MemoryRouter>,
-    );
+
+    renderAdminRoute("/admin", <Route index element={<AdminOverviewPage />} />);
 
     await waitFor(() => {
       expect(screen.getByText("Pending requests")).toBeTruthy();
@@ -91,10 +106,7 @@ describe("admin dashboard queue status counters", () => {
           ],
         };
       }
-      if (endpoint === "/services") return { services: [] };
-      if (endpoint === "/audit-logs?limit=50") return { logs: [] };
-      if (endpoint === "/staff/queue/stats") return { stats: {} };
-      throw new Error("Unexpected API endpoint");
+      return commonAdminGet(endpoint);
     });
     const patch = vi.fn(async () => ({ success: true }));
     const post = vi.fn(async () => ({ success: true }));
@@ -108,18 +120,14 @@ describe("admin dashboard queue status counters", () => {
       apiConfigured: true,
     };
 
-    const { container } = render(
-      <MemoryRouter initialEntries={["/admin/staff"]}>
-        <Routes>
-          <Route path="/admin" element={<AdminDashboardPage />}>
-            <Route path="staff" element={<AdminStaffPage />} />
-          </Route>
-        </Routes>
-      </MemoryRouter>,
+    const { container } = renderAdminRoute(
+      "/admin/staff",
+      <Route path="staff" element={<AdminStaffPage />} />,
     );
 
     expect(await screen.findByText("Staff User")).toBeTruthy();
     expect(screen.queryByText("Regular User")).toBeNull();
+    expect(screen.queryByRole("button", { name: /sync payments/i })).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Edit Staff User" }));
     fireEvent.change(container.querySelector('input[name="name"]'), {
@@ -159,5 +167,78 @@ describe("admin dashboard queue status counters", () => {
     await waitFor(() => {
       expect(del).toHaveBeenCalledWith("/admin/users/staff-1", { auth: true });
     });
+  });
+
+  it("syncs a user's payments and displays safe webhook review events", async () => {
+    const user = {
+      id: "user-1",
+      name: "Regular User",
+      email: "user@example.test",
+      role: "user",
+      status: "active",
+    };
+    const get = vi.fn(async (endpoint) => {
+      if (endpoint === "/admin/users?limit=50") return { users: [user] };
+      if (endpoint === "/admin/webhook-events?limit=50") {
+        return {
+          events: [
+            {
+              id: "review-1",
+              createdAt: "2026-01-05T09:00:00.000Z",
+              metadata: {
+                reason: "SYNC_ACCOUNT_REFERENCE_MISMATCH",
+                transactionReference: "MNFY-REFERENCE",
+                accountReference: "stored-account",
+                observedAccountReference: "not-shown",
+                source: "admin_sync",
+              },
+            },
+          ],
+        };
+      }
+      return commonAdminGet(endpoint);
+    });
+    const post = vi.fn(async () => ({
+      success: true,
+      credited: 1,
+      alreadyCredited: 2,
+      ignored: 1,
+    }));
+    state.api = {
+      get,
+      post,
+      patch: vi.fn(),
+      del: vi.fn(),
+      mockMode: false,
+      apiConfigured: true,
+    };
+
+    renderAdminRoute(
+      "/admin/users",
+      <>
+        <Route path="users" element={<AdminUsersPage />} />
+        <Route path="audit" element={<AdminAuditPage />} />
+      </>,
+    );
+
+    expect(await screen.findByText("Regular User")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /sync payments/i }));
+    await waitFor(() => {
+      expect(post).toHaveBeenCalledWith(
+        "/admin/users/user-1/sync-payments",
+        {},
+        { auth: true },
+      );
+    });
+
+    fireEvent.click(screen.getByRole("link", { name: "Audit Log" }));
+    expect(
+      await screen.findByText("Webhook events flagged for review"),
+    ).toBeTruthy();
+    expect(
+      await screen.findByText("SYNC_ACCOUNT_REFERENCE_MISMATCH"),
+    ).toBeTruthy();
+    expect(screen.getByText("MNFY-REFERENCE")).toBeTruthy();
+    expect(screen.queryByText("not-shown")).toBeNull();
   });
 });

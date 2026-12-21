@@ -357,6 +357,7 @@ export async function mockRequest(endpoint, options = {}) {
         });
     const now = new Date().toISOString();
     const requestId = `mock-req-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const reference = `SRV-${requestId.replace(/^mock-req-/, "MOCK-").toUpperCase()}`;
 
     const response = {
       success: true,
@@ -367,7 +368,8 @@ export async function mockRequest(endpoint, options = {}) {
       amount,
       currency: "NGN",
       balance: balanceAfter,
-      reference: providerResult?.reference || null,
+      reference,
+      providerReference: providerResult?.reference || null,
       maskedInputs,
       result: providerResult,
       message: manual
@@ -385,6 +387,7 @@ export async function mockRequest(endpoint, options = {}) {
         currency: "NGN",
         status: response.status,
         reference: response.reference,
+        providerReference: response.providerReference,
         refundReference: null,
         maskedInputs,
         mock: true,

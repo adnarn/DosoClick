@@ -28,6 +28,12 @@ import { logAudit } from "./audit.js";
 import { creditWallet, debitWallet } from "./ledger.js";
 import { createRequestNotification } from "./notifications.js";
 
+export const createServiceRequestReference = (requestId) =>
+  `SRV-${toObjectIdString(requestId).toUpperCase()}`;
+
+export const getServiceRequestReference = (request) =>
+  request?.reference || request?.providerReference || null;
+
 export const listServiceHistory = async (db, userId, { limit = 50 } = {}) => {
   const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 100);
   const docs = await db
@@ -45,7 +51,7 @@ export const listServiceHistory = async (db, userId, { limit = 50 } = {}) => {
     amount: doc.amount,
     currency: doc.currency || "NGN",
     status: doc.status,
-    reference: doc.providerReference || null,
+    reference: getServiceRequestReference(doc),
     refundReference: doc.refundReference || null,
     maskedInputs: displayServiceInputs(doc.maskedInputs || {}),
     mock: Boolean(doc.result?.mock),
@@ -64,7 +70,8 @@ export const buildPendingResponse = (request, replay = false) => ({
   amount: request.amount,
   currency: request.currency,
   balance: request.balanceAfterDebit,
-  reference: request.providerReference || null,
+  reference: getServiceRequestReference(request),
+  providerReference: request.providerReference || null,
   maskedInputs: displayServiceInputs(request.maskedInputs || {}),
   result: request.result || null,
   message: "Request submitted and awaiting staff/admin fulfilment.",
@@ -80,7 +87,8 @@ export const buildCompletedResponse = (request, replay = false) => ({
   amount: request.amount,
   currency: request.currency,
   balance: request.balanceAfterDebit,
-  reference: request.providerReference,
+  reference: getServiceRequestReference(request),
+  providerReference: request.providerReference || null,
   maskedInputs: displayServiceInputs(request.maskedInputs || {}),
   result: request.result || null,
   ...(replay ? { idempotentReplay: true } : {}),
@@ -94,6 +102,7 @@ export const buildRefundResponse = (request, replay = false) => ({
   },
   status: "refunded",
   requestId: toObjectIdString(request._id),
+  reference: getServiceRequestReference(request),
   serviceId: request.serviceId,
   serviceName: request.serviceName,
   requestedAmount: request.amount,
@@ -385,6 +394,7 @@ export const executeServiceRequest = async ({
     config.identifierHashSecret,
   );
   const requestId = new ObjectId();
+  const reference = createServiceRequestReference(requestId);
   const now = new Date();
 
   let reservation;
@@ -398,6 +408,7 @@ export const executeServiceRequest = async ({
         category: service.category,
         amount,
         currency,
+        reference,
         status: "pending",
         idempotencyKey,
         maskedInputs,
@@ -451,6 +462,7 @@ export const executeServiceRequest = async ({
           status: "pending",
           metadata: {
             idempotencyKey,
+            reference,
             debitTransactionId: toObjectIdString(debit.transaction._id),
           },
         },

@@ -246,8 +246,13 @@ const buildQueueFilter = ({
     });
   }
   if (search) {
+    const referencePattern = new RegExp(escapeRegex(search), "i");
     clauses.push({
-      providerReference: new RegExp(escapeRegex(search), "i"),
+      $or: [
+        { reference: referencePattern },
+        { providerReference: referencePattern },
+        { refundReference: referencePattern },
+      ],
     });
   }
 
@@ -263,7 +268,7 @@ const serializeServiceRequest = (doc) => ({
   amount: doc.amount,
   currency: doc.currency || "NGN",
   status: doc.status,
-  reference: doc.providerReference || null,
+  reference: doc.reference || doc.providerReference || null,
   maskedInputs: displayServiceInputs(doc.maskedInputs || {}),
   claimedBy: doc.claimedBy || null,
   claimedAt: doc.claimedAt || null,
@@ -374,6 +379,7 @@ export const createStaffRouter = (deps) => {
             amount: 1,
             currency: 1,
             status: 1,
+            reference: 1,
             providerReference: 1,
             maskedInputs: 1,
             claimedBy: 1,

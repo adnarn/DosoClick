@@ -267,7 +267,11 @@ describe("services endpoint", () => {
     expect(response.body.amount).toBe(1000);
     expect(response.body.currency).toBe("NGN");
     expect(response.body.balance).toBe(4000);
-    expect(response.body.reference).toMatch(/^MOCK-NIN-/);
+    expect(response.body.reference).toMatch(/^SRV-/);
+    expect(response.body.reference).toBe(
+      `SRV-${response.body.requestId.toUpperCase()}`,
+    );
+    expect(response.body.providerReference).toMatch(/^MOCK-NIN-/);
     expect(response.body.result.mock).toBe(true);
     expect(response.body.result.message).toMatch(/mock|not real/i);
     expect(response.body.maskedInputs.nin).toBe("12*******01");
@@ -297,7 +301,8 @@ describe("services endpoint", () => {
       .findOne({ idempotencyKey: key });
     expect(stored.status).toBe("completed");
     expect(stored.amount).toBe(1000);
-    expect(stored.providerReference).toBe(response.body.reference);
+    expect(stored.reference).toBe(response.body.reference);
+    expect(stored.providerReference).toBe(response.body.providerReference);
     expect(stored.maskedInputs.nin).toMatchObject({
       encrypted: true,
       masked: "12*******01",
@@ -560,6 +565,7 @@ describe("services endpoint", () => {
     expect(failed.body.refunded).toBe(true);
     expect(failed.body.refundReference).toMatch(/^REFUND-/);
     expect(failed.body.requestId).toBeTruthy();
+    expect(failed.body.reference).toMatch(/^SRV-/);
     expect(JSON.stringify(failed.body)).not.toContain(rawBvn);
 
     const wallet = await ctx.db
@@ -589,6 +595,7 @@ describe("services endpoint", () => {
       .findOne({ idempotencyKey: key });
     expect(request.status).toBe("refunded");
     expect(request.error.code).toBe("PROVIDER_FAILED");
+    expect(request.reference).toBe(failed.body.reference);
     expect(request.refundTransactionId).toBeTruthy();
     expect(request.maskedInputs.bvn).toMatchObject({
       encrypted: true,
@@ -686,6 +693,9 @@ describe("services endpoint", () => {
     expect(allowed.status).toBe(200);
     expect(allowed.body.status).toBe("pending");
     expect(allowed.body.amount).toBe(1000);
+    expect(allowed.body.reference).toBe(
+      `SRV-${allowed.body.requestId.toUpperCase()}`,
+    );
     expect(providerAdapter.ninValidation).not.toHaveBeenCalled();
     expect(totalAdapterCalls(providerAdapter)).toBe(0);
     expect(
@@ -695,6 +705,7 @@ describe("services endpoint", () => {
       .collection("service_requests")
       .findOne({ idempotencyKey: key });
     expect(stored.status).toBe("pending");
+    expect(stored.reference).toBe(allowed.body.reference);
   });
 
   it("enforces catalogue role restrictions and disabled services", async () => {
@@ -800,6 +811,10 @@ describe("services endpoint", () => {
       expect(stored.fulfilment, service.id).toBe(
         isAuto ? "auto" : "manual",
       );
+      expect(stored.reference, service.id).toBe(
+        `SRV-${stored._id.toHexString().toUpperCase()}`,
+      );
+      expect(response.body.reference, service.id).toBe(stored.reference);
 
       const debits = await ctx.db
         .collection("transactions")

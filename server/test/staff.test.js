@@ -103,6 +103,7 @@ describe("staff manual fulfilment", () => {
     );
     expect(firstSubmission.status).toBe(200);
     expect(firstSubmission.body.status).toBe("pending");
+    expect(firstSubmission.body.reference).toMatch(/^SRV-/);
     const completedRequestId = firstSubmission.body.requestId;
 
     const pendingHistory = await ctx.request
@@ -110,7 +111,12 @@ describe("staff manual fulfilment", () => {
       .set(customer.authHeader);
     expect(pendingHistory.status).toBe(200);
     expect(pendingHistory.body.requests).toEqual(
-      expect.arrayContaining([expect.objectContaining({ status: "pending" })]),
+      expect.arrayContaining([
+        expect.objectContaining({
+          status: "pending",
+          reference: firstSubmission.body.reference,
+        }),
+      ]),
     );
 
     const claimed = await ctx.request
@@ -149,6 +155,9 @@ describe("staff manual fulfilment", () => {
         });
       expect(completed.status).toBe(200);
       expect(completed.body.request.status).toBe("completed");
+      expect(completed.body.request.reference).toBe(
+        firstSubmission.body.reference,
+      );
       expect(completed.body.request.fileReference).toBe(
         `/api/downloads/${filename}`,
       );

@@ -45,7 +45,7 @@ const requestMessage = (doc) =>
   ].find((message) => typeof message === "string" && message.trim()) || null;
 
 const serializeUserServiceRequest = (doc) => ({
-  reference: doc.providerReference || null,
+  reference: doc.reference || doc.providerReference || null,
   serviceName: doc.serviceName,
   status: doc.status,
   maskedInputs: displayServiceInputs(doc.maskedInputs || {}),
@@ -140,6 +140,7 @@ export const createServicesRouter = (deps) => {
       if (search) {
         const referencePattern = new RegExp(escapeRegex(search), "i");
         filter.$or = [
+          { reference: referencePattern },
           { providerReference: referencePattern },
           { refundReference: referencePattern },
         ];
@@ -151,6 +152,7 @@ export const createServicesRouter = (deps) => {
           .collection("service_requests")
           .find(filter)
           .project({
+            reference: 1,
             providerReference: 1,
             serviceName: 1,
             status: 1,

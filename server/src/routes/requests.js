@@ -26,6 +26,7 @@ export const createRequestsRouter = ({ db, config }) => {
           projection: {
             _id: 1,
             userId: 1,
+            reference: 1,
             providerReference: 1,
             serviceName: 1,
             status: 1,

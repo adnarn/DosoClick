@@ -51,7 +51,7 @@ const makeReceiptLines = (request) => {
   const lines = [
     "DosaClick Service Request Receipt",
     "",
-    `Reference: ${request.providerReference || request._id.toString()}`,
+    `Reference: ${request.reference || request.providerReference || request._id.toString()}`,
     `Service: ${request.serviceName || "—"}`,
     `Status: ${request.status || "unknown"}`,
     `Amount: ${formatAmount(request.amount, request.currency)}`,

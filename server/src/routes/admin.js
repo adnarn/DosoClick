@@ -179,7 +179,7 @@ const serializeAdminRequest = (doc, usersById, pendingTooLongCutoff) => {
 
   return {
     id,
-    reference: doc.providerReference || doc.reference || id,
+    reference: doc.reference || doc.providerReference || id,
     serviceName: doc.serviceName || null,
     userName: user?.name || null,
     userEmail: user?.email || null,

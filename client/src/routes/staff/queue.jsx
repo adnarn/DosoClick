@@ -304,6 +304,9 @@ export default function StaffQueuePage() {
                   <td className="px-4 py-3">
                     <div className="font-medium text-ink">{req.serviceName}</div>
                     <div className="text-xs text-muted">{req.serviceId}</div>
+                    <div className="mt-1 break-all font-mono text-[11px] text-muted">
+                      {req.reference || "No reference"}
+                    </div>
                     {req.pendingTooLong && (
                       <span className="mt-1 inline-flex rounded-full bg-rose-500/10 px-2 py-0.5 text-[10px] font-semibold text-rose-400">
                         Pending too long

@@ -163,13 +163,16 @@ Success response (`200`):
   "amount": 1000,
   "currency": "NGN",
   "balance": 4000,
-  "reference": "MOCK-NIN-0001",
+  "reference": "SRV-65F1A2C3D4E5F6A7B8C9D0E1",
+  "providerReference": "MOCK-NIN-0001",
   "maskedInputs": { "nin": "12*******01" },
   "result": { "mock": true, "title": "Mock NIN verification result", "details": [] }
 }
 ```
 
 Replaying the same `Idempotency-Key` returns the stored result with `idempotentReplay: true`, without a second debit or provider call. A concurrent in-progress duplicate returns `409 REQUEST_IN_PROGRESS`.
+
+Every new service request receives a unique `SRV-<requestId>` reference at creation, including manual services that remain `pending`. Provider-backed services keep their provider's identifier in `providerReference`.
 
 #### Ledger, transactions and refunds
 
@@ -206,7 +209,8 @@ The event is stored in `webhook_events` with a unique `eventId` and credited in 
   - sensitive `inputs` in `maskedInputs` as AES-256-GCM ciphertext with a random 12-byte IV and separately stored authentication tag; `FIELD_ENCRYPTION_KEY` must be exactly 32 UTF-8 bytes
   - non-sensitive `inputs` in masked form in `maskedInputs`
   - `sensitiveHashes` — deterministic HMAC-SHA256 using `IDENTIFIER_HASH_SECRET`, used for duplicate detection
-  - `providerReference` — provider transaction/reference id, plus the sanitized mock result
+  - `reference` - unique DosaClick service request reference created for every request (`SRV-...`)
+  - `providerReference` - provider transaction/reference id for provider-backed services, plus the sanitized mock result
 - Provider results are defensively sanitized before storage/response; raw identifiers are replaced with masked values.
 - Logs use a JSON logger that redacts sensitive keys (`password`, `token`, `authorization`, `signature`, `nin`, `bvn`, `phone`, etc.) and masks 11-digit identifiers/Nigerian phone numbers inside strings. Request logs contain only method, path, status, duration, and user id.
 - `audit_logs` is append-only and records actor, role, action, resource, amount/status, and redacted metadata for registrations, logins, user creation, service requests, refunds, completions, wallet credits, and admin actions.

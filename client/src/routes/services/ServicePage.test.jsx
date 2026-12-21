@@ -129,17 +129,19 @@ describe("Generic ServicePage form", () => {
     expect(screen.getByText("Mock result (demo only)")).toBeTruthy();
     expect(document.body.textContent).toContain("12*******01");
     expect(document.body.textContent).not.toContain(rawNin);
-    const table = await screen.findByRole("table");
-    const requestRow = within(table)
-      .getAllByRole("row")
-      .find((row) => row.textContent.includes("MOCK-NIN-0001"));
-    expect(requestRow.textContent).toContain("Completed");
-
     const history = await mockRequest("/services/history");
     expect(history.entries).toHaveLength(1);
     expect(history.entries[0].serviceId).toBe("nin-verification");
+    expect(history.entries[0].reference).toMatch(/^SRV-MOCK-/);
+    expect(history.entries[0].providerReference).toMatch(/^MOCK-NIN-/);
     expect(history.entries[0].maskedInputs.nin).toBe("12*******01");
     expect(JSON.stringify(history)).not.toContain(rawNin);
+
+    const table = await screen.findByRole("table");
+    const requestRow = within(table)
+      .getAllByRole("row")
+      .find((row) => row.textContent.includes(history.entries[0].reference));
+    expect(requestRow.textContent).toContain("Completed");
 
     const wallet = await mockRequest("/wallet");
     expect(wallet.balance).toBe(DEMO_WALLET.balance - service.priceMock);
@@ -191,6 +193,8 @@ describe("Generic ServicePage form", () => {
     );
     expect(requests.requests).toHaveLength(1);
     expect(requests.requests[0].status).toBe("pending");
+    expect(requests.requests[0].reference).toMatch(/^SRV-MOCK-/);
+    expect(screen.getAllByText(requests.requests[0].reference).length).toBeGreaterThan(0);
     expect(requests.requests[0].message).toBe(
       "Request submitted and awaiting staff/admin fulfilment.",
     );

@@ -34,6 +34,7 @@ describe("service request receipt endpoint", () => {
       serviceId: "phone-verification",
       serviceName: "Phone Number Verification",
       status: "rejected",
+      reference: "SRV-RECEIPT-001",
       providerReference: "MANUAL-RECEIPT-001",
       amount: 500,
       currency: "NGN",
@@ -58,7 +59,7 @@ describe("service request receipt endpoint", () => {
     expect(ownerResponse.headers["content-disposition"]).toContain(".pdf");
     const pdf = ownerResponse.body.toString("ascii");
     expect(pdf).toContain("%PDF-1.4");
-    expect(pdf).toContain("Reference: MANUAL-RECEIPT-001");
+    expect(pdf).toContain("Reference: SRV-RECEIPT-001");
     expect(pdf).toContain("Service: Phone Number Verification");
     expect(pdf).toContain("Status: rejected");
     expect(pdf).toContain("Amount: 500 NGN");

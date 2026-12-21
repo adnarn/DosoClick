@@ -124,12 +124,12 @@ describe("admin service requests page", () => {
   });
 
   it.each([
-    ["pending", ["Start processing"], ["Assign to staff", "Mark completed", "Cancel and refund", "Refund only"]],
-    ["processing", ["Assign to staff", "Mark completed", "Cancel and refund"], ["Start processing", "Refund only"]],
-    ["completed", ["Refund only"], ["Start processing", "Assign to staff", "Mark completed", "Cancel and refund"]],
-    ["rejected", [], ["Start processing", "Assign to staff", "Mark completed", "Cancel and refund", "Refund only"]],
-    ["refunded", [], ["Start processing", "Assign to staff", "Mark completed", "Cancel and refund", "Refund only"]],
-    ["cancelled", [], ["Start processing", "Assign to staff", "Mark completed", "Cancel and refund", "Refund only"]],
+    ["pending", ["Start processing"], ["Assign to staff", "Mark completed", "Mark failed & refund", "Refund only"]],
+    ["processing", ["Assign to staff", "Mark completed", "Mark failed & refund"], ["Start processing", "Refund only"]],
+    ["completed", ["Refund only"], ["Start processing", "Assign to staff", "Mark completed", "Mark failed & refund"]],
+    ["rejected", [], ["Start processing", "Assign to staff", "Mark completed", "Mark failed & refund", "Refund only"]],
+    ["refunded", [], ["Start processing", "Assign to staff", "Mark completed", "Mark failed & refund", "Refund only"]],
+    ["cancelled", [], ["Start processing", "Assign to staff", "Mark completed", "Mark failed & refund", "Refund only"]],
   ])("shows only status-valid actions for %s requests", async (status, visible, hidden) => {
     renderPage(makeRequest(status));
     await openDetails();
@@ -143,21 +143,21 @@ describe("admin service requests page", () => {
     });
   });
 
-  it("requires a reason and confirms the amount before cancelling and refunding", async () => {
+  it("requires a reason and confirms the amount before marking a request failed and refunding", async () => {
     const post = vi.fn().mockResolvedValue({ success: true });
     const { get } = renderPage(makeRequest("processing"), { post });
     await openDetails();
 
-    fireEvent.click(screen.getByRole("button", { name: "Cancel and refund" }));
+    fireEvent.click(screen.getByRole("button", { name: "Mark failed & refund" }));
     const confirmation = await screen.findByRole("dialog", {
-      name: "Cancel and refund confirmation",
+      name: "Mark failed and refund confirmation",
     });
     expect(confirmation.textContent).toContain("5,000");
     const confirmButton = screen.getByRole("button", {
-      name: "Confirm cancel and refund",
+      name: "Confirm mark failed & refund",
     });
     expect(confirmButton.disabled).toBe(true);
-    fireEvent.change(screen.getByLabelText("Refund reason"), {
+    fireEvent.change(screen.getByLabelText("Failure reason"), {
       target: { value: "Duplicate request" },
     });
     fireEvent.click(confirmButton);
@@ -169,7 +169,7 @@ describe("admin service requests page", () => {
         { auth: true },
       );
       expect(state.success).toHaveBeenCalledWith(
-        "Request cancelled and refunded.",
+        "Request marked failed and refunded.",
       );
     });
     await waitFor(() => {

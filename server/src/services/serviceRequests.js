@@ -67,7 +67,7 @@ export const buildPendingResponse = (request, replay = false) => ({
   reference: request.providerReference || null,
   maskedInputs: displayServiceInputs(request.maskedInputs || {}),
   result: request.result || null,
-  message: "Request submitted and awaiting fulfilment.",
+  message: "Request submitted and awaiting staff/admin fulfilment.",
   ...(replay ? { idempotentReplay: true } : {}),
 });
 

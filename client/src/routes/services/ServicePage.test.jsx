@@ -165,6 +165,21 @@ describe("Generic ServicePage form", () => {
       within(dialog).getByRole("button", { name: "Pay & continue" }),
     );
 
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { name: "Request pending" }),
+      ).toBeTruthy();
+    });
+    expect(
+      screen.getAllByText(
+        "Request submitted and awaiting staff/admin fulfilment.",
+      ).length,
+    ).toBeGreaterThan(0);
+    expect(
+      screen.getByText(/Pending - awaiting staff\/admin fulfilment/i),
+    ).toBeTruthy();
+    expect(screen.queryByText("Request completed.")).toBeNull();
+
     const table = await screen.findByRole("table");
     const requestRow = within(table)
       .getAllByRole("row")
@@ -176,6 +191,9 @@ describe("Generic ServicePage form", () => {
     );
     expect(requests.requests).toHaveLength(1);
     expect(requests.requests[0].status).toBe("pending");
+    expect(requests.requests[0].message).toBe(
+      "Request submitted and awaiting staff/admin fulfilment.",
+    );
   });
 
   it("sends a fresh Idempotency-Key per submit and handles 402 insufficient balance", async () => {

@@ -131,14 +131,14 @@ export default function StaffQueuePage() {
   };
 
   const handleReject = async (id) => {
-    const reason = window.prompt("Enter a reason for rejection:");
+    const reason = window.prompt("Enter a reason for failure:");
     if (!reason) return;
     try {
       await post(`/staff/queue/${id}/reject`, { reason }, { auth: true });
-      toast.success("Request rejected and refunded.");
+      toast.success("Request marked failed and refunded.");
       loadQueue();
     } catch (err) {
-      toast.error(err?.message || "Failed to reject request.");
+      toast.error(err?.message || "Failed to update request.");
     }
   };
 
@@ -374,7 +374,7 @@ export default function StaffQueuePage() {
                           disabled={loading}
                           className="h-8 px-3 rounded-lg text-xs font-medium bg-rose-500 text-white hover:bg-rose-600 disabled:opacity-60"
                         >
-                          Reject
+                          Mark failed
                         </button>
                       </div>
                     ) : (

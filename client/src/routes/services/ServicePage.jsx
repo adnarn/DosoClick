@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   CheckCircle2,
+  Clock,
   Construction,
   Loader2,
   Lock,
@@ -453,14 +454,21 @@ const ServicePage = ({ service }) => {
       idempotencyKeyRef.current = null;
 
       const payload = response?.result || {};
+      const resultStatus = response?.status || payload?.status || "";
       setResult({
         ...payload,
+        requestId: response?.requestId || payload?.requestId || null,
         serviceName: response?.serviceName || service.name,
         amount:
           response?.amount !== undefined ? Number(response.amount) : displayPrice,
-        status: response?.status || payload?.status || "completed",
+        status:
+          resultStatus ||
+          (String(payload?.status || "").toLowerCase() === "pending"
+            ? "pending"
+            : "completed"),
         reference: response?.reference || payload?.reference || null,
         maskedInputs: response?.maskedInputs || {},
+        message: response?.message || payload?.message || null,
         mock: Boolean(payload?.mock),
         idempotentReplay: Boolean(response?.idempotentReplay),
       });
@@ -635,6 +643,9 @@ const ServicePage = ({ service }) => {
     );
   };
 
+  const isPendingResult =
+    result !== null && String(result.status || "").toLowerCase() === "pending";
+
   return (
     <div className="flex flex-col gap-5">
       <div className="flex flex-col gap-1">
@@ -657,22 +668,42 @@ const ServicePage = ({ service }) => {
           {result ? (
             <section
               aria-labelledby="service-result-heading"
-              className="rounded-2xl border border-emerald-500/30 bg-surface p-5 sm:p-6"
+              className={
+                isPendingResult
+                  ? "rounded-2xl border border-amber-500/30 bg-surface p-5 sm:p-6"
+                  : "rounded-2xl border border-emerald-500/30 bg-surface p-5 sm:p-6"
+              }
             >
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="flex items-start gap-3">
-                  <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-emerald-500/10 text-emerald-500">
-                    <CheckCircle2 size={22} />
+                  <span
+                    className={
+                      isPendingResult
+                        ? "grid size-11 shrink-0 place-items-center rounded-xl bg-amber-500/10 text-amber-500"
+                        : "grid size-11 shrink-0 place-items-center rounded-xl bg-emerald-500/10 text-emerald-500"
+                    }
+                  >
+                    {isPendingResult ? (
+                      <Clock size={22} />
+                    ) : (
+                      <CheckCircle2 size={22} />
+                    )}
                   </span>
                   <div>
                     <h2
                       id="service-result-heading"
                       className="text-lg font-semibold text-ink"
                     >
-                      {result.title || `${service.name} result`}
+                      {result.title ||
+                        (isPendingResult
+                          ? "Request pending"
+                          : `${service.name} result`)}
                     </h2>
                     <p className="mt-1 text-sm text-muted">
-                      {result.message || "Request completed."}
+                      {result.message ||
+                        (isPendingResult
+                          ? "Request submitted and awaiting staff/admin fulfilment."
+                          : "Request completed.")}
                     </p>
                   </div>
                 </div>
@@ -693,7 +724,12 @@ const ServicePage = ({ service }) => {
                 <div className="rounded-xl border border-line bg-app p-3">
                   <dt className="text-xs text-muted">Status</dt>
                   <dd className="mt-0.5 font-medium capitalize text-ink">
-                    {String(result.status || "completed").replace(/_/g, " ")}
+                    {isPendingResult
+                      ? "Pending - awaiting staff/admin fulfilment"
+                      : String(result.status || "completed").replace(
+                          /_/g,
+                          " ",
+                        )}
                   </dd>
                 </div>
                 <div className="rounded-xl border border-line bg-app p-3">

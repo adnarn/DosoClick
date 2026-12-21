@@ -370,6 +370,9 @@ export async function mockRequest(endpoint, options = {}) {
       reference: providerResult?.reference || null,
       maskedInputs,
       result: providerResult,
+      message: manual
+        ? "Request submitted and awaiting staff/admin fulfilment."
+        : providerResult?.message || "Request completed.",
     };
 
     mockHistory = [
@@ -389,7 +392,7 @@ export async function mockRequest(endpoint, options = {}) {
         updatedAt: now,
         completedAt: manual ? null : now,
         refundedAt: null,
-        message: providerResult?.message || null,
+        message: response.message,
         result: providerResult,
       },
       ...mockHistory,

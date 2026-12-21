@@ -251,7 +251,7 @@ export default function AdminRequestsPage() {
             { reason },
             { auth: true },
           ),
-        "Request cancelled and refunded.",
+        "Request marked failed and refunded.",
         "reject",
       );
     }
@@ -601,7 +601,7 @@ export default function AdminRequestsPage() {
                         disabled={Boolean(acting)}
                         className={`${actionButtonClass} bg-rose-600 text-white`}
                       >
-                        Cancel and refund
+                        Mark failed & refund
                       </button>
                       {request.assignedTo && (
                         <div className="flex gap-2">
@@ -719,20 +719,20 @@ export default function AdminRequestsPage() {
           <form
             role="dialog"
             aria-modal="true"
-            aria-label={confirmationAction === "cancel" ? "Cancel and refund confirmation" : "Refund confirmation"}
+            aria-label={confirmationAction === "cancel" ? "Mark failed and refund confirmation" : "Refund confirmation"}
             onSubmit={handleConfirmation}
             className="w-full max-w-md space-y-4 rounded-2xl border border-line bg-surface p-5 shadow-2xl"
           >
             <h3 className="text-lg font-semibold text-ink">
-              {confirmationAction === "cancel" ? "Cancel and refund request?" : "Refund completed request?"}
+              {confirmationAction === "cancel" ? "Mark failed and refund request?" : "Refund completed request?"}
             </h3>
             <p className="text-sm text-muted">
               Amount: <strong className="text-ink">{formatPrice(request.price)}</strong>
             </p>
             <label className="flex flex-col gap-1 text-xs font-medium text-muted">
-              Reason
+              {confirmationAction === "cancel" ? "Failure reason" : "Refund reason"}
               <textarea
-                aria-label="Refund reason"
+                aria-label={confirmationAction === "cancel" ? "Failure reason" : "Refund reason"}
                 required
                 maxLength={500}
                 value={confirmationReason}
@@ -754,7 +754,7 @@ export default function AdminRequestsPage() {
                 disabled={Boolean(acting) || !confirmationReason.trim()}
                 className={`${actionButtonClass} bg-rose-600 text-white`}
               >
-                {acting ? "Submitting..." : confirmationAction === "cancel" ? "Confirm cancel and refund" : "Confirm refund"}
+                {acting ? "Submitting..." : confirmationAction === "cancel" ? "Confirm mark failed & refund" : "Confirm refund"}
               </button>
             </div>
           </form>

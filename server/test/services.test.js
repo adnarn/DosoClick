@@ -814,6 +814,9 @@ describe("services endpoint", () => {
         expect(callsAfter, service.id).toBe(callsBefore);
         expect(stored.result, service.id).toBeUndefined();
         expect(response.body.result, service.id).toBeNull();
+        expect(response.body.message, service.id).toBe(
+          "Request submitted and awaiting staff/admin fulfilment.",
+        );
       }
     }
   });

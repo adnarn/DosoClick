@@ -32,7 +32,50 @@ export const createServiceRequestReference = (requestId) =>
   `SRV-${toObjectIdString(requestId).toUpperCase()}`;
 
 export const getServiceRequestReference = (request) =>
-  request?.reference || request?.providerReference || null;
+  request?.reference ||
+  request?.providerReference ||
+  (request?._id ? createServiceRequestReference(request._id) : null);
+
+export const backfillServiceRequestReferences = async (db) => {
+  const collection = db.collection("service_requests");
+  const missing = await collection
+    .find(
+      {
+        $or: [
+          { reference: { $exists: false } },
+          { reference: null },
+          { reference: "" },
+        ],
+      },
+      { projection: { _id: 1 } },
+    )
+    .toArray();
+
+  if (missing.length === 0) return 0;
+
+  const result = await collection.bulkWrite(
+    missing.map((doc) => ({
+      updateOne: {
+        filter: {
+          _id: doc._id,
+          $or: [
+            { reference: { $exists: false } },
+            { reference: null },
+            { reference: "" },
+          ],
+        },
+        update: {
+          $set: {
+            reference: createServiceRequestReference(doc._id),
+          },
+        },
+      },
+    })),
+    { ordered: false },
+  );
+
+  return result.modifiedCount;
+};
 
 export const listServiceHistory = async (db, userId, { limit = 50 } = {}) => {
   const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 100);

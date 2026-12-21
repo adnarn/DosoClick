@@ -8,6 +8,7 @@ import {
   buildPendingResponse,
   buildRefundResponse,
   executeServiceRequest,
+  getServiceRequestReference,
   listServiceHistory,
 } from "../services/serviceRequests.js";
 import { displayServiceInputs } from "../utils/encryption.js";
@@ -45,7 +46,7 @@ const requestMessage = (doc) =>
   ].find((message) => typeof message === "string" && message.trim()) || null;
 
 const serializeUserServiceRequest = (doc) => ({
-  reference: doc.reference || doc.providerReference || null,
+  reference: getServiceRequestReference(doc),
   serviceName: doc.serviceName,
   status: doc.status,
   maskedInputs: displayServiceInputs(doc.maskedInputs || {}),

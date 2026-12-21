@@ -11,6 +11,7 @@ import { badRequest, conflict, forbidden, notFound } from "../utils/errors.js";
 import { logAudit } from "../services/audit.js";
 import { createEmailAdapter } from "../email/adapter.js";
 import { createRequestNotification } from "../services/notifications.js";
+import { getServiceRequestReference } from "../services/serviceRequests.js";
 import { toObjectId, toObjectIdString } from "../utils/ids.js";
 import {
   decryptServiceInputs,
@@ -268,7 +269,7 @@ const serializeServiceRequest = (doc) => ({
   amount: doc.amount,
   currency: doc.currency || "NGN",
   status: doc.status,
-  reference: doc.reference || doc.providerReference || null,
+  reference: getServiceRequestReference(doc),
   maskedInputs: displayServiceInputs(doc.maskedInputs || {}),
   claimedBy: doc.claimedBy || null,
   claimedAt: doc.claimedAt || null,

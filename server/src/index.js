@@ -3,6 +3,7 @@ import "dotenv/config";
 import { createApp } from "./app.js";
 import { loadConfig } from "./config/env.js";
 import { connectMongo } from "./db/mongo.js";
+import { backfillServiceRequestReferences } from "./services/serviceRequests.js";
 import { createLogger } from "./utils/logger.js";
 
 const start = async () => {
@@ -13,6 +14,13 @@ const start = async () => {
     uri: config.mongoUri,
     dbName: config.mongoDbName,
   });
+
+  const backfilledReferences = await backfillServiceRequestReferences(db);
+  if (backfilledReferences > 0) {
+    logger.info("Backfilled service request references", {
+      count: backfilledReferences,
+    });
+  }
 
   const app = createApp({ db, client, config, logger });
 

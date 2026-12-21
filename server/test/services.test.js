@@ -11,6 +11,7 @@ import {
   createProviderAdapter,
 } from "../src/providers/base.js";
 import mockAdapter from "../src/providers/mockAdapter.js";
+import { backfillServiceRequestReferences } from "../src/services/serviceRequests.js";
 import {
   buildApp,
   createAndLogin,
@@ -864,5 +865,41 @@ describe("services endpoint", () => {
         expected === "manual",
       );
     }
+  });
+
+  it("derives and backfills references for legacy requests that have none", async () => {
+    const user = await createAndLogin(ctx, ctx.request);
+    const legacyRequest = makeServiceRequestDoc({
+      userId: user.user._id,
+      reference: null,
+      status: "pending",
+    });
+    await ctx.db.collection("service_requests").insertOne(legacyRequest);
+    const expectedReference = `SRV-${legacyRequest._id.toHexString().toUpperCase()}`;
+
+    const beforeBackfill = await ctx.request
+      .get("/api/services/nin-verification/requests")
+      .set(user.authHeader);
+    expect(beforeBackfill.status).toBe(200);
+    expect(beforeBackfill.body.requests[0].reference).toBe(expectedReference);
+
+    const firstBackfill = await backfillServiceRequestReferences(ctx.db);
+    expect(firstBackfill).toBeGreaterThanOrEqual(1);
+    const updated = await ctx.db
+      .collection("service_requests")
+      .findOne({ _id: legacyRequest._id });
+    expect(updated.reference).toBe(expectedReference);
+
+    const secondBackfill = await backfillServiceRequestReferences(ctx.db);
+    expect(secondBackfill).toBe(0);
+
+    const search = await ctx.request
+      .get(
+        `/api/services/nin-verification/requests?search=${encodeURIComponent(expectedReference)}`,
+      )
+      .set(user.authHeader);
+    expect(search.status).toBe(200);
+    expect(search.body.requests).toHaveLength(1);
+    expect(search.body.requests[0].reference).toBe(expectedReference);
   });
 });

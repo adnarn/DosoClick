@@ -1,3 +1,4 @@
+import { createServiceRequestReference } from "../services/serviceRequests.js";
 import { displayServiceInputs } from "./encryption.js";
 
 const sanitizePdfText = (value) =>
@@ -51,7 +52,7 @@ const makeReceiptLines = (request) => {
   const lines = [
     "DosaClick Service Request Receipt",
     "",
-    `Reference: ${request.reference || request.providerReference || request._id.toString()}`,
+    `Reference: ${request.reference || request.providerReference || createServiceRequestReference(request._id)}`,
     `Service: ${request.serviceName || "—"}`,
     `Status: ${request.status || "unknown"}`,
     `Amount: ${formatAmount(request.amount, request.currency)}`,

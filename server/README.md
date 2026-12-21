@@ -172,7 +172,7 @@ Success response (`200`):
 
 Replaying the same `Idempotency-Key` returns the stored result with `idempotentReplay: true`, without a second debit or provider call. A concurrent in-progress duplicate returns `409 REQUEST_IN_PROGRESS`.
 
-Every new service request receives a unique `SRV-<requestId>` reference at creation, including manual services that remain `pending`. Provider-backed services keep their provider's identifier in `providerReference`.
+Every new service request receives a unique `SRV-<requestId>` reference at creation, including manual services that remain `pending`. Provider-backed services keep their provider's identifier in `providerReference`. Existing requests without a stored reference are backfilled on server startup (and serializers derive `SRV-<requestId>` as a fallback).
 
 #### Ledger, transactions and refunds
 

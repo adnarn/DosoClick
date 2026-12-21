@@ -24,7 +24,10 @@ import { creditWallet, debitWallet, getWallet } from "../services/ledger.js";
 import { logAudit } from "../services/audit.js";
 import { toObjectId, toObjectIdString } from "../utils/ids.js";
 import { defaultCatalogue } from "../config/catalogue.js";
-import { refundFailedRequest } from "../services/serviceRequests.js";
+import {
+  getServiceRequestReference,
+  refundFailedRequest,
+} from "../services/serviceRequests.js";
 import { displayServiceInputs } from "../utils/encryption.js";
 import { resetUserPassword } from "../services/emailVerification.js";
 
@@ -179,7 +182,7 @@ const serializeAdminRequest = (doc, usersById, pendingTooLongCutoff) => {
 
   return {
     id,
-    reference: doc.reference || doc.providerReference || id,
+    reference: getServiceRequestReference(doc) || id,
     serviceName: doc.serviceName || null,
     userName: user?.name || null,
     userEmail: user?.email || null,

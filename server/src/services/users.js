@@ -106,7 +106,7 @@ export const createUser = async ({
       await db.collection("wallets").insertOne(
         {
           userId: result.insertedId,
-          balance: 0,
+          balanceKobo: 0,
           currency: "NGN",
           createdAt: now,
           updatedAt: now,

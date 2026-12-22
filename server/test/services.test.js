@@ -474,7 +474,7 @@ describe("services endpoint", () => {
     const wallet = await ctx.db
       .collection("wallets")
       .findOne({ userId: user.user._id });
-    expect(wallet.balance).toBe(4000);
+    expect(wallet.balanceKobo).toBe(400000);
 
     const transactions = await ctx.db
       .collection("transactions")
@@ -483,9 +483,9 @@ describe("services endpoint", () => {
     expect(transactions).toHaveLength(1);
     expect(transactions[0]).toMatchObject({
       type: "debit",
-      amount: 1000,
-      balanceBefore: 5000,
-      balanceAfter: 4000,
+      amountKobo: 100000,
+      balanceBeforeKobo: 500000,
+      balanceAfterKobo: 400000,
       idempotencyKey: key,
       reason: "service_purchase",
     });
@@ -616,7 +616,7 @@ describe("services endpoint", () => {
     const wallet = await ctx.db
       .collection("wallets")
       .findOne({ userId: user.user._id });
-    expect(wallet.balance).toBe(5000);
+    expect(wallet.balanceKobo).toBe(500000);
     const debits = await ctx.db
       .collection("transactions")
       .countDocuments({ userId: user.user._id, type: "debit" });
@@ -697,7 +697,7 @@ describe("services endpoint", () => {
     const wallet = await ctx.db
       .collection("wallets")
       .findOne({ userId: user.user._id });
-    expect(wallet.balance).toBe(4000);
+    expect(wallet.balanceKobo).toBe(400000);
     const history = await built.request
       .get("/api/services/history")
       .set(user.authHeader);
@@ -732,7 +732,7 @@ describe("services endpoint", () => {
     const wallet = await ctx.db
       .collection("wallets")
       .findOne({ userId: user.user._id });
-    expect(wallet.balance).toBe(4000);
+    expect(wallet.balanceKobo).toBe(400000);
   });
 
   it("refunds automatically when the provider fails and keeps the failed request idempotent", async () => {
@@ -765,7 +765,7 @@ describe("services endpoint", () => {
     const wallet = await ctx.db
       .collection("wallets")
       .findOne({ userId: user.user._id });
-    expect(wallet.balance).toBe(5000);
+    expect(wallet.balanceKobo).toBe(500000);
 
     const transactions = await ctx.db
       .collection("transactions")
@@ -776,12 +776,12 @@ describe("services endpoint", () => {
       .sort({ _id: 1 })
       .toArray();
     expect(transactions).toHaveLength(2);
-    expect(transactions[0]).toMatchObject({ type: "debit", amount: 1500 });
+    expect(transactions[0]).toMatchObject({ type: "debit", amountKobo: 150000 });
     expect(transactions[1]).toMatchObject({
       type: "credit",
       reason: "refund",
-      amount: 1500,
-      balanceAfter: 5000,
+      amountKobo: 150000,
+      balanceAfterKobo: 500000,
     });
 
     const request = await ctx.db
@@ -823,8 +823,8 @@ describe("services endpoint", () => {
       }),
     ).toBe(2);
     expect(
-      (await ctx.db.collection("wallets").findOne({ userId: user.user._id })).balance,
-    ).toBe(5000);
+      (await ctx.db.collection("wallets").findOne({ userId: user.user._id })).balanceKobo,
+    ).toBe(500000);
   });
 
   it("returns 403 for NIMC services when the flag is off without debiting or calling providers", async () => {
@@ -859,8 +859,8 @@ describe("services endpoint", () => {
       }),
     ).toBe(0);
     expect(
-      (await ctx.db.collection("wallets").findOne({ userId: user.user._id })).balance,
-    ).toBe(6000);
+      (await ctx.db.collection("wallets").findOne({ userId: user.user._id })).balanceKobo,
+    ).toBe(600000);
 
     const list = await built.request.get("/api/services").set(user.authHeader);
     expect(list.status).toBe(200);
@@ -893,8 +893,8 @@ describe("services endpoint", () => {
     expect(providerAdapter.ninValidation).not.toHaveBeenCalled();
     expect(totalAdapterCalls(providerAdapter)).toBe(0);
     expect(
-      (await ctx.db.collection("wallets").findOne({ userId: user.user._id })).balance,
-    ).toBe(5000);
+      (await ctx.db.collection("wallets").findOne({ userId: user.user._id })).balanceKobo,
+    ).toBe(500000);
     const stored = await ctx.db
       .collection("service_requests")
       .findOne({ idempotencyKey: key });
@@ -938,8 +938,8 @@ describe("services endpoint", () => {
     expect(denied.body.error.code).toBe("FORBIDDEN");
     expect(providerAdapter.checkResult).not.toHaveBeenCalled();
     expect(
-      (await ctx.db.collection("wallets").findOne({ userId: user.user._id })).balance,
-    ).toBe(5000);
+      (await ctx.db.collection("wallets").findOne({ userId: user.user._id })).balanceKobo,
+    ).toBe(500000);
 
     const admin = await createAndLogin(ctx, ctx.request, { role: "admin" });
     await fundWalletDirect(ctx, admin.user._id, 5000);

@@ -76,7 +76,7 @@ describe("auth", () => {
     const wallet = await ctx.db.collection("wallets").findOne({
       userId: stored._id,
     });
-    expect(wallet.balance).toBe(0);
+    expect(wallet.balanceKobo).toBe(0);
   });
 
   it("rejects role escalation on public registration and duplicate emails", async () => {

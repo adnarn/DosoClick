@@ -4,6 +4,12 @@ import { runInTransaction } from "../db/mongo.js";
 import { creditWallet, getWallet } from "./ledger.js";
 import { logAudit } from "./audit.js";
 import { AppError, isDuplicateKeyError } from "../utils/errors.js";
+import {
+  formatKobo,
+  koboToNaira,
+  nairaToKobo,
+  parseVerifiedNairaAmount,
+} from "../utils/money.js";
 
 const RESERVED_ACCOUNT_PAGE_SIZE = 25;
 const RESERVED_ACCOUNT_MAX_PAGES = 10;
@@ -23,11 +29,54 @@ const isRecord = (value) =>
 const hasShortString = (value) =>
   typeof value === "string" && value.trim().length > 0 && value.length <= 200;
 
+const getReceivedFieldType = (record, field) => {
+  if (!Object.hasOwn(record, field)) return "missing";
+  const value = record[field];
+  if (value === null) return "null";
+  if (typeof value === "string") {
+    return value.length > 3
+      ? "string_length_4plus"
+      : `string_length_${value.length}`;
+  }
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) return "non_finite_number";
+    return value < 0 ? "negative_number" : "number";
+  }
+  if (Array.isArray(value)) return "array";
+  return typeof value;
+};
+
+const getVerificationShapeIssues = (verified) => {
+  if (!isRecord(verified)) {
+    return { fields: ["responseBody"], observedTypes: {}, amountKobo: null };
+  }
+
+  const amountKobo = parseVerifiedNairaAmount(verified.amountPaid);
+  const validators = {
+    transactionReference: (value) => hasShortString(value),
+    paymentStatus: (value) => TRANSACTION_STATUSES.has(value),
+    currency: (value) => value === "NGN",
+    amountPaid: () => amountKobo !== null,
+  };
+  const fields = Object.keys(validators).filter(
+    (field) => !validators[field](verified[field]),
+  );
+  return {
+    fields,
+    observedTypes: Object.fromEntries(
+      fields.map((field) => [field, getReceivedFieldType(verified, field)]),
+    ),
+    amountKobo,
+  };
+};
+
 const syncUnavailable = async ({
   db,
   accountReference,
   source,
   reason,
+  diagnosticFields,
+  diagnosticTypes,
   transactionReference,
   observedAccountReference,
 }) => {
@@ -38,11 +87,18 @@ const syncUnavailable = async ({
     accountReference,
     transactionReference,
     observedAccountReference,
+    diagnosticFields,
+    diagnosticTypes,
   });
   throw new AppError(
     502,
     "PAYMENT_SYNC_UNAVAILABLE",
     "Payment sync unavailable.",
+    {
+      reason,
+      ...(diagnosticFields ? { fields: diagnosticFields } : {}),
+      ...(diagnosticTypes ? { fieldTypes: diagnosticTypes } : {}),
+    },
   );
 };
 
@@ -115,6 +171,8 @@ export const recordMonnifyReview = async ({
   transactionReference,
   accountReference,
   observedAccountReference,
+  diagnosticFields,
+  diagnosticTypes,
 }) => {
   await logAudit(db, {
     actorRole: "system",
@@ -132,6 +190,52 @@ export const recordMonnifyReview = async ({
       ...(hasShortString(observedAccountReference)
         ? { observedAccountReference }
         : {}),
+      ...(Array.isArray(diagnosticFields)
+        ? {
+            diagnosticFields: diagnosticFields.filter((field) =>
+              [
+                "responseBody",
+                "transactionReference",
+                "paymentStatus",
+                "currency",
+                "currencyCode",
+                "amountPaid",
+              ].includes(field),
+            ),
+          }
+        : {}),
+      ...(isRecord(diagnosticTypes)
+        ? {
+            diagnosticTypes: Object.fromEntries(
+              Object.entries(diagnosticTypes).filter(([field, type]) =>
+                [
+                  "responseBody",
+                  "transactionReference",
+                  "paymentStatus",
+                  "currency",
+                  "currencyCode",
+                  "amountPaid",
+                ].includes(field) &&
+                [
+                  "missing",
+                  "null",
+                  "number",
+                  "negative_number",
+                  "non_finite_number",
+                  "string_length_0",
+                  "string_length_1",
+                  "string_length_2",
+                  "string_length_3",
+                  "string_length_4plus",
+                  "object",
+                  "array",
+                  "boolean",
+                  "undefined",
+                ].includes(type),
+              ),
+            ),
+          }
+        : {}),
     },
   });
 };
@@ -141,8 +245,8 @@ export const creditVerifiedMonnifyTransaction = async ({
   client,
   account,
   transactionReference,
-  grossAmount,
-  fee,
+  grossAmountKobo,
+  feeKobo,
   source,
 }) => {
   const duplicate = await getMonnifyDuplicateResult(db, transactionReference);
@@ -164,14 +268,17 @@ export const creditVerifiedMonnifyTransaction = async ({
         .collection("monnify_transactions")
         .insertOne(funding, { session });
 
-      const amount = grossAmount - fee;
+      const amountKobo = grossAmountKobo - feeKobo;
+      const grossAmount = koboToNaira(grossAmountKobo);
+      const fee = koboToNaira(feeKobo);
+      const creditedAmount = koboToNaira(amountKobo);
       const credit = await creditWallet({
         db,
         session,
         userId: account.userId,
-        amount,
-        grossAmount,
-        fee,
+        amountKobo,
+        grossAmountKobo,
+        feeKobo,
         idempotencyKey: `monnify:${transactionReference}`,
         reference: transactionReference,
         reason: "wallet_funding",
@@ -180,9 +287,9 @@ export const creditVerifiedMonnifyTransaction = async ({
       });
 
       const notificationBody =
-        fee > 0
-          ? `Your wallet was funded with NGN ${grossAmount}. A funding fee of NGN ${fee} was deducted.`
-          : `Your wallet was funded with NGN ${grossAmount}.`;
+        feeKobo > 0
+          ? `Your wallet was funded with NGN ${formatKobo(grossAmountKobo)}. A funding fee of NGN ${formatKobo(feeKobo)} was deducted.`
+          : `Your wallet was funded with NGN ${formatKobo(grossAmountKobo)}.`;
       await db.collection("notifications").insertOne(
         {
           userId: account.userId,
@@ -204,7 +311,7 @@ export const creditVerifiedMonnifyTransaction = async ({
           action: "wallet.credited",
           resourceType: "wallet",
           resourceId: account.userId,
-          amount,
+          amount: creditedAmount,
           currency: "NGN",
           status: "completed",
           metadata: {
@@ -214,7 +321,7 @@ export const creditVerifiedMonnifyTransaction = async ({
             accountReference: account.accountReference,
             grossAmount,
             fee,
-            creditedAmount: amount,
+            creditedAmount,
           },
           createdAt: now,
         },
@@ -230,7 +337,10 @@ export const creditVerifiedMonnifyTransaction = async ({
             transactionId,
             grossAmount,
             fee,
-            creditedAmount: amount,
+            creditedAmount,
+            grossAmountKobo,
+            feeKobo,
+            creditedAmountKobo: amountKobo,
             balanceAfter: credit.balanceAfter,
             processedAt: now,
           },
@@ -242,7 +352,7 @@ export const creditVerifiedMonnifyTransaction = async ({
         duplicate: false,
         transactionId: transactionId.toString(),
         balance: credit.balanceAfter,
-        creditedAmount: amount,
+        creditedAmount,
         fee,
       };
     });
@@ -265,6 +375,14 @@ export const syncReservedAccountTransactions = async ({
   source,
 }) => {
   const accountReference = account.accountReference;
+  const fundingFeeKobo = nairaToKobo(config.fundingFeeNaira);
+  if (!Number.isSafeInteger(fundingFeeKobo) || fundingFeeKobo < 0) {
+    throw new AppError(
+      500,
+      "INVALID_FUNDING_FEE",
+      "Funding fee is not configured correctly.",
+    );
+  }
   const pages = [];
   let totalPages;
   let totalElements;
@@ -331,21 +449,15 @@ export const syncReservedAccountTransactions = async ({
     const verified = await monnifyClient.verifyTransaction(
       listedTransaction.transactionReference,
     );
-    if (
-      !isRecord(verified) ||
-      !hasShortString(verified.transactionReference) ||
-      !TRANSACTION_STATUSES.has(verified.paymentStatus) ||
-      typeof verified.currencyCode !== "string" ||
-      verified.currencyCode.length !== 3 ||
-      typeof verified.amountPaid !== "number" ||
-      !Number.isFinite(verified.amountPaid) ||
-      verified.amountPaid < 0
-    ) {
+    const verificationShape = getVerificationShapeIssues(verified);
+    if (verificationShape.fields.length > 0) {
       return syncUnavailable({
         db,
         accountReference,
         source,
         reason: "SYNC_VERIFICATION_SHAPE_INVALID",
+        diagnosticFields: verificationShape.fields,
+        diagnosticTypes: verificationShape.observedTypes,
       });
     }
     if (
@@ -361,14 +473,18 @@ export const syncReservedAccountTransactions = async ({
         observedAccountReference: verified.transactionReference,
       });
     }
-    verifiedTransactions.push({ listedTransaction, verified });
+    verifiedTransactions.push({
+      listedTransaction,
+      verified,
+      amountKobo: verificationShape.amountKobo,
+    });
   }
 
   let credited = 0;
   let alreadyCredited = 0;
   let ignored = 0;
   let flagged = 0;
-  for (const { listedTransaction, verified } of verifiedTransactions) {
+  for (const { listedTransaction, verified, amountKobo } of verifiedTransactions) {
     const listedAccountMismatch = accountReferenceMismatch(
       listedTransaction,
       accountReference,
@@ -398,15 +514,15 @@ export const syncReservedAccountTransactions = async ({
       listedTransaction.paymentStatus !== "PAID" ||
       listedTransaction.currencyCode !== "NGN" ||
       verified.paymentStatus !== "PAID" ||
-      verified.currencyCode !== "NGN"
+      verified.currency !== "NGN"
     ) {
       ignored += 1;
       continue;
     }
 
     if (
-      !Number.isSafeInteger(verified.amountPaid) ||
-      verified.amountPaid <= config.fundingFeeNaira
+      !Number.isSafeInteger(amountKobo) ||
+      amountKobo <= fundingFeeKobo
     ) {
       await recordMonnifyReview({
         db,
@@ -424,8 +540,8 @@ export const syncReservedAccountTransactions = async ({
       client,
       account,
       transactionReference: listedTransaction.transactionReference,
-      grossAmount: verified.amountPaid,
-      fee: config.fundingFeeNaira,
+      grossAmountKobo: amountKobo,
+      feeKobo: fundingFeeKobo,
       source,
     });
     if (result.duplicate) alreadyCredited += 1;

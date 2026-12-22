@@ -73,15 +73,21 @@ const providerFetch = ({ listed = [], verified = {}, pageOverride } = {}) =>
     if (parsedUrl.pathname === "/api/v2/merchant/transactions/query") {
       const transactionReference =
         parsedUrl.searchParams.get("transactionReference");
+      const responseBody = {
+        transactionReference,
+        paymentStatus: "PAID",
+        currency: "NGN",
+        amountPaid: "5000.00",
+      };
+      for (const [field, value] of Object.entries(
+        verified[transactionReference] ?? {},
+      )) {
+        if (value === undefined) delete responseBody[field];
+        else responseBody[field] = value;
+      }
       return jsonResponse(200, {
         requestSuccessful: true,
-        responseBody: {
-          transactionReference,
-          paymentStatus: "PAID",
-          currencyCode: "NGN",
-          amountPaid: 5000,
-          ...verified[transactionReference],
-        },
+        responseBody,
       });
     }
     throw new Error("Unexpected Monnify endpoint.");
@@ -143,8 +149,8 @@ describe("reserved-account payment sync", () => {
       client: ctx.client,
       account,
       transactionReference: existingReference,
-      grossAmount: 5000,
-      fee: 100,
+      grossAmountKobo: 500000,
+      feeKobo: 10000,
       source: "webhook",
     });
 
@@ -223,7 +229,7 @@ describe("reserved-account payment sync", () => {
     );
     expect(
       await ctx.db.collection("wallets").findOne({ userId: other.user._id }),
-    ).toMatchObject({ balance: 0 });
+    ).toMatchObject({ balanceKobo: 0 });
     expect(
       await ctx.db.collection("monnify_transactions").findOne({
         transactionReference,
@@ -274,7 +280,7 @@ describe("reserved-account payment sync", () => {
     );
     expect(
       await ctx.db.collection("wallets").findOne({ userId: target.user._id }),
-    ).toMatchObject({ balance: 4900 });
+    ).toMatchObject({ balanceKobo: 490000 });
   });
 
   it("verifies every item across zero-based pages", async () => {
@@ -348,12 +354,168 @@ describe("reserved-account payment sync", () => {
       .send();
     expect(malformedResponse.status).toBe(502);
     expect(malformedResponse.body.error.message).toBe("Payment sync unavailable.");
+    expect(malformedResponse.body.error.details).toEqual({
+      reason: "SYNC_RESPONSE_SHAPE_INVALID",
+    });
     expect(
       await ctx.db.collection("transactions").countDocuments({
         userId: owner.user._id,
         reason: "wallet_funding",
       }),
     ).toBe(0);
+  });
+
+  it("reports only invalid field names for malformed verification responses", async () => {
+    const transactionReference = `MNFY-INVALID-VERIFY-${Date.now()}`;
+    const fetchImpl = providerFetch({
+      listed: [makeListedTransaction(transactionReference)],
+      verified: {
+        [transactionReference]: { amountPaid: "abc" },
+      },
+    });
+    const built = buildSyncApp(fetchImpl);
+    const owner = await createAndLogin(ctx, built.request);
+    await createStoredAccount(owner, `invalid-verify-${Date.now()}`);
+
+    const response = await built.request
+      .post("/api/wallet/sync")
+      .set(owner.authHeader)
+      .send();
+
+    expect(response.status).toBe(502);
+    expect(response.body.error.details).toEqual({
+      reason: "SYNC_VERIFICATION_SHAPE_INVALID",
+      fields: ["amountPaid"],
+      fieldTypes: { amountPaid: "string_length_3" },
+    });
+    expect(
+      await ctx.db.collection("transactions").countDocuments({
+        userId: owner.user._id,
+        reason: "wallet_funding",
+      }),
+    ).toBe(0);
+  });
+
+  it.each([
+    [
+      "a missing verify currency",
+      { currency: undefined },
+      ["currency"],
+      { currency: "missing" },
+    ],
+    [
+      "a non-NGN verify currency",
+      { currency: "USD" },
+      ["currency"],
+      { currency: "string_length_3" },
+    ],
+    [
+      "a non-numeric verify amount",
+      { amountPaid: "abc" },
+      ["amountPaid"],
+      { amountPaid: "string_length_3" },
+    ],
+    [
+      "a negative verify amount",
+      { amountPaid: "-5" },
+      ["amountPaid"],
+      { amountPaid: "string_length_2" },
+    ],
+    [
+      "a zero verify amount",
+      { amountPaid: "0" },
+      ["amountPaid"],
+      { amountPaid: "string_length_1" },
+    ],
+  ])(
+    "rejects %s from sync without crediting",
+    async (_label, verificationOverride, fields, fieldTypes) => {
+      const transactionReference = `MNFY-BAD-VERIFY-${Date.now()}-${Math.random()}`;
+      const fetchImpl = providerFetch({
+        listed: [makeListedTransaction(transactionReference)],
+        verified: {
+          [transactionReference]: verificationOverride,
+        },
+      });
+      const built = buildSyncApp(fetchImpl);
+      const owner = await createAndLogin(ctx, built.request);
+      await createStoredAccount(owner, `bad-verify-${Date.now()}`);
+
+      const response = await built.request
+        .post("/api/wallet/sync")
+        .set(owner.authHeader)
+        .send();
+
+      expect(response.status).toBe(502);
+      expect(response.body.error.details).toEqual({
+        reason: "SYNC_VERIFICATION_SHAPE_INVALID",
+        fields,
+        fieldTypes,
+      });
+      expect(
+        await ctx.db.collection("transactions").countDocuments({
+          userId: owner.user._id,
+          reason: "wallet_funding",
+        }),
+      ).toBe(0);
+      expect(
+        await ctx.db.collection("monnify_transactions").countDocuments({
+          transactionReference,
+        }),
+      ).toBe(0);
+    },
+  );
+
+  it("credits decimal-string verify amounts exactly in integer kobo", async () => {
+    const firstReference = `MNFY-DECIMAL-100-${Date.now()}`;
+    const secondReference = `MNFY-DECIMAL-100050-${Date.now()}`;
+    const fetchImpl = providerFetch({
+      listed: [
+        makeListedTransaction(firstReference),
+        makeListedTransaction(secondReference),
+      ],
+      verified: {
+        [firstReference]: { amountPaid: "100.00" },
+        [secondReference]: { amountPaid: "1000.50" },
+      },
+    });
+    const built = buildSyncApp(fetchImpl, 0);
+    const owner = await createAndLogin(ctx, built.request);
+    await createStoredAccount(owner, `decimal-verify-${Date.now()}`);
+
+    const response = await built.request
+      .post("/api/wallet/sync")
+      .set(owner.authHeader)
+      .send();
+
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({
+      checked: 2,
+      credited: 2,
+      alreadyCredited: 0,
+      ignored: 0,
+      flagged: 0,
+      wallet: { balance: 1100.5 },
+    });
+    expect(
+      await ctx.db.collection("wallets").findOne({ userId: owner.user._id }),
+    ).toMatchObject({ balanceKobo: 110050 });
+    const firstTransaction = await ctx.db
+      .collection("monnify_transactions")
+      .findOne({ transactionReference: firstReference });
+    expect(firstTransaction).toMatchObject({
+      grossAmountKobo: 10000,
+      creditedAmountKobo: 10000,
+      feeKobo: 0,
+    });
+    const secondTransaction = await ctx.db
+      .collection("monnify_transactions")
+      .findOne({ transactionReference: secondReference });
+    expect(secondTransaction).toMatchObject({
+      grossAmountKobo: 100050,
+      creditedAmountKobo: 100050,
+      feeKobo: 0,
+    });
   });
 
   it("does not query payments while reserved account setup is processing", async () => {

@@ -47,15 +47,19 @@ const createProviderFetch = ({
       await beforeVerify?.();
       const transactionReference =
         parsedUrl.searchParams.get("transactionReference");
+      const responseBody = {
+        transactionReference,
+        paymentStatus: "PAID",
+        currency: "NGN",
+        amountPaid: "5000.00",
+        ...verification,
+      };
+      for (const field of Object.keys(responseBody)) {
+        if (responseBody[field] === undefined) delete responseBody[field];
+      }
       return jsonResponse(verifyStatus, {
         requestSuccessful: verifyStatus < 300,
-        responseBody: {
-          transactionReference,
-          paymentStatus: "PAID",
-          currencyCode: "NGN",
-          amountPaid: 5000,
-          ...verification,
-        },
+        responseBody,
       });
     }
 
@@ -141,7 +145,7 @@ describe("Monnify wallet funding webhook", () => {
     const wallet = await ctx.db
       .collection("wallets")
       .findOne({ userId: user.user._id });
-    expect(wallet.balance).toBe(4900);
+    expect(wallet.balanceKobo).toBe(490000);
 
     const [transaction] = await ctx.db
       .collection("transactions")
@@ -150,11 +154,11 @@ describe("Monnify wallet funding webhook", () => {
     expect(transaction).toMatchObject({
       type: "credit",
       reason: "wallet_funding",
-      amount: 4900,
-      grossAmount: 5000,
-      fee: 100,
-      balanceBefore: 0,
-      balanceAfter: 4900,
+      amountKobo: 490000,
+      grossAmountKobo: 500000,
+      feeKobo: 10000,
+      balanceBeforeKobo: 0,
+      balanceAfterKobo: 490000,
       idempotencyKey: `monnify:${event.eventData.transactionReference}`,
       reference: event.eventData.transactionReference,
     });
@@ -192,7 +196,7 @@ describe("Monnify wallet funding webhook", () => {
     expect(replay.body.duplicate).toBe(true);
     expect(
       await ctx.db.collection("wallets").findOne({ userId: user.user._id }),
-    ).toMatchObject({ balance: 4900 });
+    ).toMatchObject({ balanceKobo: 490000 });
     expect(
       await ctx.db.collection("transactions").countDocuments({
         userId: user.user._id,
@@ -242,7 +246,7 @@ describe("Monnify wallet funding webhook", () => {
     ]);
     expect(
       await ctx.db.collection("wallets").findOne({ userId: user.user._id }),
-    ).toMatchObject({ balance: 4900 });
+    ).toMatchObject({ balanceKobo: 490000 });
     expect(
       await ctx.db.collection("transactions").countDocuments({
         userId: user.user._id,
@@ -313,7 +317,7 @@ describe("Monnify wallet funding webhook", () => {
     });
     expect(
       await ctx.db.collection("wallets").findOne({ userId: user.user._id }),
-    ).toMatchObject({ balance: 0 });
+    ).toMatchObject({ balanceKobo: 0 });
     expect(
       await ctx.db.collection("transactions").countDocuments({
         userId: user.user._id,
@@ -331,6 +335,138 @@ describe("Monnify wallet funding webhook", () => {
       },
     });
   });
+
+  it.each([
+    [
+      "decimal-string 100.00",
+      { amountPaid: "100.00" },
+      0,
+      {
+        balance: 100,
+        creditedAmount: 100,
+        fee: 0,
+        balanceKobo: 10000,
+        grossAmountKobo: 10000,
+        feeKobo: 0,
+        amountKobo: 10000,
+      },
+    ],
+    [
+      "decimal-string 1000.50",
+      { amountPaid: "1000.50" },
+      100,
+      {
+        balance: 900.5,
+        creditedAmount: 900.5,
+        fee: 100,
+        balanceKobo: 90050,
+        grossAmountKobo: 100050,
+        feeKobo: 10000,
+        amountKobo: 90050,
+      },
+    ],
+  ])(
+    "credits %s from the verify response exactly in integer kobo",
+    async (_label, verification, fundingFee, expected) => {
+      const fetchImpl = createProviderFetch({ verification });
+      const { request } = buildWebhookApp(fetchImpl, fundingFee);
+      const user = await createAndLogin(ctx, request);
+      const accountReference = `decimal-${Date.now()}-${Math.random()}`;
+      const accountNumber = await createAccountForUser(
+        user,
+        accountReference,
+      );
+      const event = createEvent({ accountReference, accountNumber });
+
+      const response = await sendWebhook(request, event);
+
+      expect(response.status).toBe(200);
+      expect(response.body).toMatchObject({
+        success: true,
+        duplicate: false,
+        balance: expected.balance,
+        creditedAmount: expected.creditedAmount,
+        fee: expected.fee,
+      });
+      expect(
+        await ctx.db.collection("wallets").findOne({ userId: user.user._id }),
+      ).toMatchObject({ balanceKobo: expected.balanceKobo });
+      const transaction = await ctx.db
+        .collection("transactions")
+        .findOne({ userId: user.user._id, type: "credit" });
+      expect(transaction).toMatchObject({
+        amountKobo: expected.amountKobo,
+        grossAmountKobo: expected.grossAmountKobo,
+        feeKobo: expected.feeKobo,
+        balanceAfterKobo: expected.balanceKobo,
+      });
+      const monnifyTransaction = await ctx.db
+        .collection("monnify_transactions")
+        .findOne({
+          transactionReference: event.eventData.transactionReference,
+        });
+      expect(monnifyTransaction).toMatchObject({
+        status: "processed",
+        grossAmountKobo: expected.grossAmountKobo,
+        creditedAmountKobo: expected.amountKobo,
+        feeKobo: expected.feeKobo,
+      });
+    },
+  );
+
+  it.each([
+    ["a missing verify currency", { currency: undefined }, "TRANSACTION_NOT_NGN"],
+    ["a non-NGN verify currency", { currency: "USD" }, "TRANSACTION_NOT_NGN"],
+    ["a non-numeric verify amount", { amountPaid: "abc" }, "INVALID_VERIFIED_AMOUNT"],
+    ["a negative verify amount", { amountPaid: "-5" }, "INVALID_VERIFIED_AMOUNT"],
+    ["a zero verify amount", { amountPaid: "0" }, "INVALID_VERIFIED_AMOUNT"],
+  ])(
+    "reviews %s without crediting",
+    async (_label, verification, expectedReason) => {
+      const fetchImpl = createProviderFetch({ verification });
+      const { request } = buildWebhookApp(fetchImpl, 0);
+      const user = await createAndLogin(ctx, request);
+      const accountReference = `invalid-${Date.now()}-${Math.random()}`;
+      const accountNumber = await createAccountForUser(
+        user,
+        accountReference,
+      );
+      const event = createEvent({ accountReference, accountNumber });
+
+      const response = await sendWebhook(request, event);
+
+      expect(response.status).toBe(200);
+      expect(response.body).toMatchObject({
+        reviewRequired: true,
+        reason: expectedReason,
+      });
+      expect(
+        await ctx.db.collection("wallets").findOne({ userId: user.user._id }),
+      ).toMatchObject({ balanceKobo: 0 });
+      expect(
+        await ctx.db.collection("transactions").countDocuments({
+          userId: user.user._id,
+        }),
+      ).toBe(0);
+      expect(
+        await ctx.db.collection("monnify_transactions").countDocuments({
+          transactionReference: event.eventData.transactionReference,
+        }),
+      ).toBe(0);
+      expect(
+        await ctx.db.collection("audit_logs").findOne({
+          action: "wallet.funding.review_required",
+          "metadata.transactionReference":
+            event.eventData.transactionReference,
+        }),
+      ).toMatchObject({
+        metadata: {
+          reason: expectedReason,
+          accountReference,
+        },
+      });
+    },
+  );
 
   it("records unknown reserved-account references for admin review without verifying or crediting", async () => {
     const fetchImpl = createProviderFetch();

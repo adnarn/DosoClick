@@ -1,4 +1,27 @@
+import { nairaToKobo } from "../utils/money.js";
+
+const migrateWalletBalancesToKobo = async (db) => {
+  const cursor = db.collection("wallets").find({
+    balance: { $exists: true },
+    balanceKobo: { $exists: false },
+  });
+
+  while (await cursor.hasNext()) {
+    const wallet = await cursor.next();
+    const balanceKobo = nairaToKobo(wallet.balance);
+    if (balanceKobo === null) {
+      throw new Error("Cannot migrate an invalid wallet balance to kobo.");
+    }
+
+    await db.collection("wallets").updateOne(
+      { _id: wallet._id, balanceKobo: { $exists: false } },
+      { $set: { balanceKobo }, $unset: { balance: "" } },
+    );
+  }
+};
+
 export const ensureIndexes = async (db) => {
+  await migrateWalletBalancesToKobo(db);
   await Promise.all([
     db.collection("users").createIndex(
       { emailNormalized: 1 },

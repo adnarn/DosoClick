@@ -2,13 +2,14 @@ import { ObjectId } from "mongodb";
 
 import { badRequest, notFound, paymentRequired } from "../utils/errors.js";
 import { toObjectIdString } from "../utils/ids.js";
+import { koboToNaira, nairaToKobo } from "../utils/money.js";
 
 /**
  * Append-only wallet ledger.
  *
  * Collections:
- * - wallets: { userId, balance, currency, updatedAt, createdAt }
- * - transactions: append-only credit/debit entries with balanceBefore/After
+ * - wallets: { userId, balanceKobo, currency, updatedAt, createdAt }
+ * - transactions: append-only credit/debit entries in integer kobo
  *
  * Every credit/debit requires an idempotencyKey; the unique index on
  * { userId, idempotencyKey } guarantees a debit can only be applied once.
@@ -16,11 +17,45 @@ import { toObjectIdString } from "../utils/ids.js";
  * ledger update atomically with related documents (service request, webhook).
  */
 
-const assertAmount = (amount) => {
-  if (!Number.isInteger(amount) || amount <= 0) {
-    throw badRequest("INVALID_AMOUNT", "Amount must be a positive integer.");
+const assertKoboAmount = (amountKobo) => {
+  if (!Number.isSafeInteger(amountKobo) || amountKobo <= 0) {
+    throw badRequest("INVALID_AMOUNT", "Amount must be a positive value.");
   }
 };
+
+const serializeWallet = (wallet) =>
+  wallet
+    ? {
+        userId: wallet.userId,
+        balance: koboToNaira(wallet.balanceKobo),
+        currency: wallet.currency || "NGN",
+        createdAt: wallet.createdAt,
+        updatedAt: wallet.updatedAt,
+      }
+    : null;
+
+const serializeLedgerTransaction = (transaction) => ({
+  _id: transaction._id,
+  userId: transaction.userId,
+  type: transaction.type,
+  reason: transaction.reason,
+  amount: koboToNaira(transaction.amountKobo),
+  currency: transaction.currency,
+  balanceBefore: koboToNaira(transaction.balanceBeforeKobo),
+  balanceAfter: koboToNaira(transaction.balanceAfterKobo),
+  status: transaction.status,
+  idempotencyKey: transaction.idempotencyKey,
+  reference: transaction.reference,
+  serviceRequestId: transaction.serviceRequestId,
+  metadata: transaction.metadata,
+  ...(transaction.grossAmountKobo === undefined
+    ? {}
+    : {
+        grossAmount: koboToNaira(transaction.grossAmountKobo),
+        fee: koboToNaira(transaction.feeKobo),
+      }),
+  createdAt: transaction.createdAt,
+});
 
 export const debitWallet = async ({
   db,
@@ -34,7 +69,8 @@ export const debitWallet = async ({
   metadata = {},
   now = new Date(),
 }) => {
-  assertAmount(amount);
+  const amountKobo = nairaToKobo(amount);
+  assertKoboAmount(amountKobo);
   if (!idempotencyKey) {
     throw badRequest(
       "IDEMPOTENCY_KEY_REQUIRED",
@@ -43,8 +79,8 @@ export const debitWallet = async ({
   }
 
   const wallet = await db.collection("wallets").findOneAndUpdate(
-    { userId, balance: { $gte: amount } },
-    { $inc: { balance: -amount }, $set: { updatedAt: now } },
+    { userId, balanceKobo: { $gte: amountKobo } },
+    { $inc: { balanceKobo: -amountKobo }, $set: { updatedAt: now } },
     { returnDocument: "after", session },
   );
 
@@ -59,17 +95,17 @@ export const debitWallet = async ({
     );
   }
 
-  const balanceAfter = wallet.balance;
-  const balanceBefore = balanceAfter + amount;
+  const balanceAfterKobo = wallet.balanceKobo;
+  const balanceBeforeKobo = balanceAfterKobo + amountKobo;
   const transaction = {
     _id: new ObjectId(),
     userId,
     type: "debit",
     reason: "service_purchase",
-    amount,
+    amountKobo,
     currency,
-    balanceBefore,
-    balanceAfter,
+    balanceBeforeKobo,
+    balanceAfterKobo,
     status: "completed",
     idempotencyKey,
     reference: reference || `DEBIT-${Date.now()}`,
@@ -80,7 +116,12 @@ export const debitWallet = async ({
 
   await db.collection("transactions").insertOne(transaction, { session });
 
-  return { transaction, balanceBefore, balanceAfter, wallet };
+  return {
+    transaction: serializeLedgerTransaction(transaction),
+    balanceBefore: koboToNaira(balanceBeforeKobo),
+    balanceAfter: koboToNaira(balanceAfterKobo),
+    wallet: serializeWallet(wallet),
+  };
 };
 
 export const creditWallet = async ({
@@ -96,16 +137,35 @@ export const creditWallet = async ({
   metadata = {},
   grossAmount = null,
   fee = 0,
+  amountKobo: specifiedAmountKobo,
+  grossAmountKobo: specifiedGrossAmountKobo,
+  feeKobo: specifiedFeeKobo,
   now = new Date(),
 }) => {
-  assertAmount(amount);
+  const amountKobo =
+    specifiedAmountKobo === undefined
+      ? nairaToKobo(amount)
+      : specifiedAmountKobo;
+  const grossAmountKobo =
+    specifiedGrossAmountKobo === undefined
+      ? grossAmount === null
+        ? null
+        : nairaToKobo(grossAmount)
+      : specifiedGrossAmountKobo;
+  const feeInKobo =
+    specifiedFeeKobo === undefined ? nairaToKobo(fee) : specifiedFeeKobo;
+
+  assertKoboAmount(amountKobo);
   if (
-    grossAmount !== null &&
-    (!Number.isInteger(grossAmount) || grossAmount - fee !== amount)
+    grossAmountKobo !== null &&
+    (!Number.isSafeInteger(grossAmountKobo) ||
+      !Number.isSafeInteger(feeInKobo) ||
+      feeInKobo < 0 ||
+      grossAmountKobo - feeInKobo !== amountKobo)
   ) {
     throw badRequest("INVALID_FUNDING_AMOUNT", "Funding amount details are invalid.");
   }
-  if (!Number.isInteger(fee) || fee < 0) {
+  if (!Number.isSafeInteger(feeInKobo) || feeInKobo < 0) {
     throw badRequest("INVALID_FUNDING_FEE", "Funding fee must be a non-negative integer.");
   }
   if (!idempotencyKey) {
@@ -118,36 +178,43 @@ export const creditWallet = async ({
   const wallet = await db.collection("wallets").findOneAndUpdate(
     { userId },
     {
-      $inc: { balance: amount },
+      $inc: { balanceKobo: amountKobo },
       $set: { updatedAt: now },
       $setOnInsert: { createdAt: now },
     },
     { upsert: true, returnDocument: "after", session },
   );
 
-  const balanceAfter = wallet.balance;
-  const balanceBefore = balanceAfter - amount;
+  const balanceAfterKobo = wallet.balanceKobo;
+  const balanceBeforeKobo = balanceAfterKobo - amountKobo;
   const transaction = {
     _id: new ObjectId(),
     userId,
     type: "credit",
     reason,
-    amount,
+    amountKobo,
     currency,
-    balanceBefore,
-    balanceAfter,
+    balanceBeforeKobo,
+    balanceAfterKobo,
     status: "completed",
     idempotencyKey,
     reference: reference || `CREDIT-${Date.now()}`,
     serviceRequestId: serviceRequestId || null,
     metadata,
-    ...(grossAmount === null ? {} : { grossAmount, fee }),
+    ...(grossAmountKobo === null
+      ? {}
+      : { grossAmountKobo, feeKobo: feeInKobo }),
     createdAt: now,
   };
 
   await db.collection("transactions").insertOne(transaction, { session });
 
-  return { transaction, balanceBefore, balanceAfter, wallet };
+  return {
+    transaction: serializeLedgerTransaction(transaction),
+    balanceBefore: koboToNaira(balanceBeforeKobo),
+    balanceAfter: koboToNaira(balanceAfterKobo),
+    wallet: serializeWallet(wallet),
+  };
 };
 
 export const getWallet = async (db, userId) => {
@@ -155,8 +222,15 @@ export const getWallet = async (db, userId) => {
   if (!wallet) {
     return { balance: 0, currency: "NGN", updatedAt: null };
   }
+  const balanceKobo =
+    wallet.balanceKobo === undefined
+      ? nairaToKobo(wallet.balance)
+      : wallet.balanceKobo;
+  if (!Number.isSafeInteger(balanceKobo) || balanceKobo < 0) {
+    throw new TypeError("Wallet balance is not a valid kobo amount.");
+  }
   return {
-    balance: wallet.balance,
+    balance: koboToNaira(balanceKobo),
     currency: wallet.currency || "NGN",
     updatedAt: wallet.updatedAt,
   };
@@ -175,16 +249,30 @@ export const listTransactions = async (db, userId, { limit = 50 } = {}) => {
     id: toObjectIdString(doc._id),
     type: doc.type,
     reason: doc.reason || null,
-    amount: doc.amount,
+    amount:
+      doc.amountKobo === undefined
+        ? doc.amount
+        : koboToNaira(doc.amountKobo),
     currency: doc.currency,
-    balanceBefore: doc.balanceBefore,
-    balanceAfter: doc.balanceAfter,
+    balanceBefore:
+      doc.balanceBeforeKobo === undefined
+        ? doc.balanceBefore
+        : koboToNaira(doc.balanceBeforeKobo),
+    balanceAfter:
+      doc.balanceAfterKobo === undefined
+        ? doc.balanceAfter
+        : koboToNaira(doc.balanceAfterKobo),
     status: doc.status,
     reference: doc.reference,
     serviceRequestId: toObjectIdString(doc.serviceRequestId),
-    ...(doc.grossAmount === undefined
-      ? {}
-      : { grossAmount: doc.grossAmount, fee: doc.fee || 0 }),
+    ...(doc.grossAmountKobo !== undefined
+      ? {
+          grossAmount: koboToNaira(doc.grossAmountKobo),
+          fee: koboToNaira(doc.feeKobo || 0),
+        }
+      : doc.grossAmount === undefined
+        ? {}
+        : { grossAmount: doc.grossAmount, fee: doc.fee || 0 }),
     createdAt: doc.createdAt,
   }));
 };

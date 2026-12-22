@@ -6,6 +6,7 @@ import {
   recordMonnifyReview,
 } from "./monnifyPayments.js";
 import { AppError } from "../utils/errors.js";
+import { nairaToKobo, parseVerifiedNairaAmount } from "../utils/money.js";
 
 const isShortString = (value) =>
   typeof value === "string" && value.trim().length > 0 && value.length <= 200;
@@ -178,7 +179,7 @@ export const processMonnifyWebhook = async ({
   }
   if (
     eventData.paymentStatus !== "PAID" ||
-    verified.paymentStatus !== "PAID"
+    verified?.paymentStatus !== "PAID"
   ) {
     return reviewWebhook({
       db,
@@ -188,7 +189,7 @@ export const processMonnifyWebhook = async ({
       accountReference,
     });
   }
-  if (eventData.currency !== "NGN" || verified.currencyCode !== "NGN") {
+  if (eventData.currency !== "NGN" || verified?.currency !== "NGN") {
     return reviewWebhook({
       db,
       reason: "TRANSACTION_NOT_NGN",
@@ -198,8 +199,8 @@ export const processMonnifyWebhook = async ({
     });
   }
 
-  const grossAmount = Number(verified.amountPaid);
-  if (!Number.isSafeInteger(grossAmount) || grossAmount <= 0) {
+  const grossAmountKobo = parseVerifiedNairaAmount(verified?.amountPaid);
+  if (grossAmountKobo === null) {
     return reviewWebhook({
       db,
       reason: "INVALID_VERIFIED_AMOUNT",
@@ -208,8 +209,15 @@ export const processMonnifyWebhook = async ({
       accountReference,
     });
   }
-  const fee = config.fundingFeeNaira;
-  if (grossAmount <= fee) {
+  const feeKobo = nairaToKobo(config.fundingFeeNaira);
+  if (!Number.isSafeInteger(feeKobo) || feeKobo < 0) {
+    throw new AppError(
+      500,
+      "INVALID_FUNDING_FEE",
+      "Funding fee is not configured correctly.",
+    );
+  }
+  if (grossAmountKobo <= feeKobo) {
     return reviewWebhook({
       db,
       reason: "FUNDING_FEE_EXCEEDS_AMOUNT",
@@ -224,8 +232,8 @@ export const processMonnifyWebhook = async ({
     client,
     account,
     transactionReference,
-    grossAmount,
-    fee,
+    grossAmountKobo,
+    feeKobo,
     source: "webhook",
   });
 };

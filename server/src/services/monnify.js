@@ -138,7 +138,11 @@ export class MonnifyClient {
         providerCode: safeProviderCode(data?.responseCode),
         requestSuccessful: data?.requestSuccessful === true,
       });
-      throw monnifyError("MONNIFY_REQUEST_FAILED");
+      const error = monnifyError("MONNIFY_REQUEST_FAILED");
+      error.providerRejected =
+        (response.status >= 400 && response.status < 500) ||
+        (response.ok && data?.requestSuccessful === false);
+      throw error;
     }
     return data.responseBody;
   }

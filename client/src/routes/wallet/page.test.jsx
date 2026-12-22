@@ -183,10 +183,83 @@ describe("WalletPage", () => {
     renderWallet(api);
 
     expect(
-      await screen.findByText(/reserved account is processing/i),
+      await screen.findByText(/previous account setup did not finish/i),
     ).toBeTruthy();
     expect(
       screen.queryByRole("button", { name: "Refresh balance" }),
     ).toBeNull();
+  });
+
+  it("requires checking Monnify before retrying incomplete account setup", async () => {
+    let account = {
+      accountReference: "reserved-account",
+      status: "PROCESSING",
+      accounts: [],
+    };
+    const api = {
+      loading: false,
+      error: null,
+      mockMode: false,
+      apiConfigured: true,
+      get: vi.fn(async (path) => {
+        if (path === "/wallet") return wallet;
+        if (path === "/wallet/account") {
+          return { account, fundingFeeNaira: 100 };
+        }
+        return { transactions: [] };
+      }),
+      post: vi.fn(async (path, body) => {
+        expect(body).toEqual({
+          bvn: "12345678901",
+          consent: true,
+          retryNoProviderAccount: true,
+        });
+        account = {
+          ...account,
+          status: "ACTIVE",
+          accounts: [{ accountNumber: "0123456789", bankName: "Demo Bank" }],
+        };
+        return { account, fundingFeeNaira: 100 };
+      }),
+      put: vi.fn(),
+      patch: vi.fn(),
+      del: vi.fn(),
+    };
+
+    renderWallet(api);
+    expect(
+      await screen.findByText(/previous account setup did not finish/i),
+    ).toBeTruthy();
+
+    fireEvent.change(screen.getAllByRole("textbox")[0], {
+      target: { value: "12345678901" },
+    });
+    fireEvent.click(
+      screen.getByRole("checkbox", {
+        name: /I consent to DosaClick sending the BVN\/NIN/i,
+      }),
+    );
+    const retryButton = screen.getByRole("button", {
+      name: "Retry account setup",
+    });
+    expect(retryButton.disabled).toBe(true);
+
+    fireEvent.click(
+      screen.getByRole("checkbox", {
+        name: /I checked Monnify and confirm no reserved account exists/i,
+      }),
+    );
+    expect(retryButton.disabled).toBe(false);
+    fireEvent.click(retryButton);
+
+    expect(await screen.findByText("Demo Bank")).toBeTruthy();
+    expect(api.post).toHaveBeenCalledWith(
+      "/wallet/account",
+      {
+        bvn: "12345678901",
+        consent: true,
+        retryNoProviderAccount: true,
+      },
+    );
   });
 });

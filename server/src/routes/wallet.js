@@ -15,6 +15,7 @@ const reservedAccountSchema = z
     bvn: z.string().regex(/^\d{11}$/).optional(),
     nin: z.string().regex(/^\d{11}$/).optional(),
     consent: z.literal(true),
+    retryNoProviderAccount: z.literal(true).optional(),
   })
   .strict()
   .refine((value) => Boolean(value.bvn || value.nin), {
@@ -51,7 +52,7 @@ const serializeReservedAccount = (account) => ({
 
 const sendExistingAccount = (res, account, fundingFeeNaira) =>
   res
-    .status(account.status === "PROCESSING" ? 202 : 200)
+    .status(["PROCESSING", "RETRYING"].includes(account.status) ? 202 : 200)
     .json({
       success: true,
       account: serializeReservedAccount(account),
@@ -132,28 +133,61 @@ export const createWalletRouter = (deps) => {
         userId,
         accountReference,
       });
-      if (existing)
-        return sendExistingAccount(res, existing, config.fundingFeeNaira);
+      let reservationStatus = "PROCESSING";
+      if (existing) {
+        const canRetryFailed = existing.status === "FAILED";
+        const canRetryStaleProcessing =
+          existing.status === "PROCESSING" &&
+          existing.updatedAt instanceof Date &&
+          existing.updatedAt.getTime() <= Date.now() - 5 * 60 * 1000;
+        if (
+          req.body.retryNoProviderAccount !== true ||
+          (!canRetryFailed && !canRetryStaleProcessing)
+        ) {
+          return sendExistingAccount(res, existing, config.fundingFeeNaira);
+        }
 
-      const now = new Date();
-      const reservation = {
-        userId,
-        accountReference,
-        accounts: [],
-        status: "PROCESSING",
-        createdAt: now,
-        updatedAt: now,
-      };
-      try {
-        await accounts.insertOne(reservation);
-      } catch (error) {
-        if (!isDuplicateKeyError(error)) throw error;
-        const duplicate = await accounts.findOne({
+        const retryClaim = await accounts.updateOne(
+          {
+            userId,
+            accountReference,
+            status: existing.status,
+            ...(canRetryStaleProcessing
+              ? { updatedAt: { $lte: new Date(Date.now() - 5 * 60 * 1000) } }
+              : {}),
+          },
+          { $set: { status: "RETRYING", updatedAt: new Date() } },
+        );
+        if (retryClaim.matchedCount !== 1) {
+          const current = await accounts.findOne({ userId, accountReference });
+          return sendExistingAccount(
+            res,
+            current || existing,
+            config.fundingFeeNaira,
+          );
+        }
+        reservationStatus = "RETRYING";
+      } else {
+        const now = new Date();
+        const reservation = {
           userId,
           accountReference,
-        });
-        if (!duplicate) throw error;
-        return sendExistingAccount(res, duplicate, config.fundingFeeNaira);
+          accounts: [],
+          status: reservationStatus,
+          createdAt: now,
+          updatedAt: now,
+        };
+        try {
+          await accounts.insertOne(reservation);
+        } catch (error) {
+          if (!isDuplicateKeyError(error)) throw error;
+          const duplicate = await accounts.findOne({
+            userId,
+            accountReference,
+          });
+          if (!duplicate) throw error;
+          return sendExistingAccount(res, duplicate, config.fundingFeeNaira);
+        }
       }
 
       let providerAccount;
@@ -167,6 +201,19 @@ export const createWalletRouter = (deps) => {
           nin: req.body.nin,
         });
       } catch (error) {
+        await accounts.updateOne(
+          {
+            userId,
+            accountReference,
+            status: { $in: ["PROCESSING", "RETRYING"] },
+          },
+          {
+            $set: {
+              status: error?.providerRejected ? "FAILED" : "PROCESSING",
+              updatedAt: new Date(),
+            },
+          },
+        );
         if (error instanceof AppError) throw error;
         throw new AppError(
           502,
@@ -188,6 +235,10 @@ export const createWalletRouter = (deps) => {
             typeof entry?.bankName !== "string",
         )
       ) {
+        await accounts.updateOne(
+          { userId, accountReference, status: "RETRYING" },
+          { $set: { status: "PROCESSING", updatedAt: new Date() } },
+        );
         throw new AppError(
           502,
           "MONNIFY_INVALID_ACCOUNT_RESPONSE",
@@ -196,7 +247,11 @@ export const createWalletRouter = (deps) => {
       }
 
       await accounts.updateOne(
-        { userId, accountReference, status: "PROCESSING" },
+        {
+          userId,
+          accountReference,
+          status: { $in: ["PROCESSING", "RETRYING"] },
+        },
         {
           $set: {
             accounts: providerAccounts.map(({ accountNumber, bankName }) => ({

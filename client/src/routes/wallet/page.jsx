@@ -54,7 +54,13 @@ const WalletPage = () => {
   const [bvn, setBvn] = useState("");
   const [nin, setNin] = useState("");
   const [consent, setConsent] = useState(false);
+  const [retryNoProviderAccount, setRetryNoProviderAccount] = useState(false);
   const [creatingAccount, setCreatingAccount] = useState(false);
+  const hasAccountDetails = Boolean(account?.accounts?.length);
+  const setupRetryRequired =
+    Boolean(account) &&
+    !hasAccountDetails &&
+    ["PROCESSING", "FAILED"].includes(account.status);
 
   const loadWalletData = useCallback(
     async ({ silent = false } = {}) => {
@@ -114,6 +120,12 @@ const WalletPage = () => {
       setError("Enter a BVN or NIN and confirm consent to continue.");
       return;
     }
+    if (setupRetryRequired && !retryNoProviderAccount) {
+      setError(
+        "Check Monnify and confirm no reserved account exists before retrying setup.",
+      );
+      return;
+    }
 
     setCreatingAccount(true);
     setError("");
@@ -122,17 +134,26 @@ const WalletPage = () => {
       const payload = { consent: true };
       if (bvn.trim()) payload.bvn = bvn.trim();
       if (nin.trim()) payload.nin = nin.trim();
+      if (setupRetryRequired) payload.retryNoProviderAccount = true;
       const result = await post("/wallet/account", payload);
       setAccount(result?.account || null);
       setFundingFeeNaira(Number(result?.fundingFeeNaira) || 0);
-      setNotice("Reserved account created.");
+      setNotice(
+        ["PROCESSING", "RETRYING"].includes(result?.account?.status)
+          ? "Reserved account setup is still processing."
+          : "Reserved account created.",
+      );
       await loadWalletData({ silent: true });
     } catch (createError) {
-      setError(createError?.message || "Could not create a reserved account.");
+      const message =
+        createError?.message || "Could not create a reserved account.";
+      await loadWalletData({ silent: true });
+      setError(message);
     } finally {
       setBvn("");
       setNin("");
       setConsent(false);
+      setRetryNoProviderAccount(false);
       setCreatingAccount(false);
     }
   };
@@ -187,6 +208,7 @@ const WalletPage = () => {
 
         {account &&
           account.status !== "PROCESSING" &&
+          account.status !== "RETRYING" &&
           account.accounts?.length > 0 && (
           <button
             type="button"
@@ -270,7 +292,7 @@ const WalletPage = () => {
               </h2>
               {loading ? (
                 <p className="mt-2 text-sm text-muted">Loading account...</p>
-              ) : account ? (
+              ) : account && !setupRetryRequired ? (
                 <div className="mt-3 space-y-4">
                   {account.accounts?.length ? (
                     account.accounts.map((bankAccount, index) => (
@@ -314,6 +336,12 @@ const WalletPage = () => {
                 </div>
               ) : (
                 <form onSubmit={handleCreateAccount} className="mt-3 space-y-3">
+                  {setupRetryRequired && (
+                    <p className="text-sm text-amber-500">
+                      Your previous account setup did not finish. Retry only
+                      after confirming in Monnify that no account was created.
+                    </p>
+                  )}
                   <p className="text-sm text-muted">
                     Create a dedicated bank account to fund your wallet. Enter
                     your BVN, NIN, or both.
@@ -355,16 +383,45 @@ const WalletPage = () => {
                       these values.
                     </span>
                   </label>
+                  {setupRetryRequired && (
+                    <label className="flex items-start gap-2 text-xs text-muted">
+                      <input
+                        type="checkbox"
+                        checked={retryNoProviderAccount}
+                        onChange={(event) =>
+                          setRetryNoProviderAccount(event.target.checked)
+                        }
+                        className="mt-0.5"
+                      />
+                      <span>
+                        I checked Monnify and confirm no reserved account exists
+                        for this account.
+                      </span>
+                    </label>
+                  )}
                   <button
                     type="submit"
-                    disabled={creatingAccount || loading || !consent}
+                    disabled={
+                      creatingAccount ||
+                      loading ||
+                      !consent ||
+                      (setupRetryRequired && !retryNoProviderAccount)
+                    }
                     className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-accent px-4 text-sm font-medium text-white disabled:cursor-not-allowed disabled:opacity-60"
                   >
                     {creatingAccount && (
                       <Loader2 className="size-4 animate-spin" />
                     )}
-                    Create bank account
+                    {setupRetryRequired
+                      ? "Retry account setup"
+                      : "Create bank account"}
                   </button>
+                  {fundingFeeNaira > 0 && (
+                    <p className="text-xs text-muted">
+                      A funding fee of {formatNaira(fundingFeeNaira)} is
+                      deducted only from verified deposits, not account setup.
+                    </p>
+                  )}
                 </form>
               )}
             </div>

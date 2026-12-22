@@ -18,6 +18,7 @@ import { createNotificationsRouter } from "./routes/notifications.js";
 import { createLogger } from "./utils/logger.js";
 import { notFound } from "./utils/errors.js";
 import { MonnifyClient } from "./services/monnify.js";
+import { createEmailAdapter } from "./email/adapter.js";
 
 const createCorsMiddleware = (origins) => (req, res, next) => {
   const origin = req.headers.origin;
@@ -50,6 +51,7 @@ export const createApp = ({
   providerAdapter,
   catalogue = defaultCatalogue,
   monnifyClient,
+  emailAdapter,
 }) => {
   if (!db || !client) {
     throw new Error("createApp requires a connected MongoDB db and client.");
@@ -58,6 +60,14 @@ export const createApp = ({
   const app = express();
   app.disable("x-powered-by");
 
+  const resolvedEmailAdapter =
+    emailAdapter ||
+    createEmailAdapter({
+      provider: config.email?.provider || config.emailProvider || "console",
+      apiKey: config.email?.apiKey ?? config.resendApiKey,
+      from: config.email?.from ?? config.emailFrom,
+    });
+
   const deps = {
     db,
     client,
@@ -65,6 +75,7 @@ export const createApp = ({
     logger,
     providerAdapter,
     catalogue,
+    emailAdapter: resolvedEmailAdapter,
     monnifyClient:
       monnifyClient || new MonnifyClient({ ...config.monnify, logger }),
   };

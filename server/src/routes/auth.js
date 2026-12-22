@@ -29,8 +29,17 @@ import {
   resetUserPassword,
 } from "../services/emailVerification.js";
 import { logAudit } from "../services/audit.js";
-import { createEmailAdapter } from "../email/adapter.js";
-import { badRequest, notFound, unauthorized } from "../utils/errors.js";
+import { sendEmailSafely } from "../email/send.js";
+import {
+  buildPasswordResetEmail,
+  buildVerificationEmail,
+} from "../email/templates.js";
+import {
+  AppError,
+  badRequest,
+  notFound,
+  unauthorized,
+} from "../utils/errors.js";
 
 const emailSchema = z
   .string()
@@ -133,10 +142,50 @@ const authPayload = (user, tokens) => ({
   expiresIn: tokens.expiresIn,
 });
 
+const GENERIC_RESET_RESPONSE =
+  "If an account exists, a reset email has been sent.";
+
+const RESEND_MINUTE_MS = 60 * 1000;
+const RESEND_HOUR_MS = 60 * 60 * 1000;
+
 export const createAuthRouter = (deps) => {
-  const { db, client, config, logger } = deps;
+  const { db, client, config, logger, emailAdapter } = deps;
   const authenticate = createAuthenticate({ db, config });
   const router = Router();
+  const appUrl = config.email?.appUrl || config.appUrl || "http://localhost:3000";
+
+  const prepareAndSendVerificationEmail = async ({ user, source }) => {
+    try {
+      const token = await createEmailVerificationToken({
+        db,
+        userId: user._id,
+        email: user.email,
+        source,
+      });
+      const message = buildVerificationEmail({
+        name: user.name,
+        token,
+        appUrl,
+      });
+      return await sendEmailSafely({
+        emailAdapter,
+        logger,
+        type: "email_verification",
+        to: user.email,
+        message,
+        metadata: { userId: user._id.toString() },
+      });
+    } catch (error) {
+      logger.error("Email delivery failed", {
+        type: "email_verification",
+        recipient: user.email,
+        userId: user._id.toString(),
+        errorName: error?.name || "Error",
+        ...(Number.isInteger(error?.status) ? { status: error.status } : {}),
+      });
+      return false;
+    }
+  };
 
   router.post(
     "/register",
@@ -167,6 +216,11 @@ export const createAuthRouter = (deps) => {
         actorId: user._id,
         actorRole: user.role,
         action: "auth.registered",
+      });
+      // Email delivery must never undo a successful registration.
+      await prepareAndSendVerificationEmail({
+        user,
+        source: "registration",
       });
       logger.info("User registered", { userId: user._id.toString() });
       res.status(201).json(authPayload(user, tokens));
@@ -405,21 +459,50 @@ export const createAuthRouter = (deps) => {
         throw badRequest("EMAIL_ALREADY_VERIFIED", "Email is already verified.");
       }
 
-      const emailAdapter = createEmailAdapter({
-        mode: process.env.EMAIL_MODE || "console",
-      });
+      const now = new Date();
+      const resendTokens = db.collection("email_verification_tokens");
+      const [lastMinute, lastHour] = await Promise.all([
+        resendTokens.countDocuments({
+          userId: user._id,
+          source: "resend",
+          createdAt: { $gt: new Date(now.getTime() - RESEND_MINUTE_MS) },
+        }),
+        resendTokens.countDocuments({
+          userId: user._id,
+          source: "resend",
+          createdAt: { $gt: new Date(now.getTime() - RESEND_HOUR_MS) },
+        }),
+      ]);
+      if (lastHour >= 5) {
+        res.set("Retry-After", "3600");
+        throw new AppError(
+          429,
+          "EMAIL_RESEND_RATE_LIMITED",
+          "You have reached the hourly limit for verification emails. Please try again later.",
+          { retryAfterSeconds: 3600 },
+        );
+      }
+      if (lastMinute >= 1) {
+        res.set("Retry-After", "60");
+        throw new AppError(
+          429,
+          "EMAIL_RESEND_RATE_LIMITED",
+          "Please wait a minute before requesting another verification email.",
+          { retryAfterSeconds: 60 },
+        );
+      }
 
-      const token = await createEmailVerificationToken({
-        db,
-        userId: user._id,
-        email: user.email,
+      const sent = await prepareAndSendVerificationEmail({
+        user,
+        source: "resend",
       });
-
-      await emailAdapter.sendEmail({
-        to: user.email,
-        subject: "Verify your email",
-        text: `Your verification code is: ${token}`,
-      });
+      if (!sent) {
+        throw new AppError(
+          503,
+          "EMAIL_SEND_FAILED",
+          "We could not send the verification email right now. Please try again shortly.",
+        );
+      }
 
       await logAudit(db, {
         actorId: user._id,
@@ -446,50 +529,55 @@ export const createAuthRouter = (deps) => {
     "/forgot-password",
     validateBody(forgotPasswordSchema),
     asyncHandler(async (req, res) => {
-      const user = await findUserByEmail(db, req.body.email);
-      // Always respond successfully to prevent email enumeration.
-      if (!user) {
-        return res.status(200).json({
-          success: true,
-          message: "If an account exists, a reset email has been sent.",
-        });
-      }
-
-      if (user.status === "suspended") {
-        return res.status(200).json({
-          success: true,
-          message: "If an account exists, a reset email has been sent.",
-        });
-      }
-
-      const emailAdapter = createEmailAdapter({
-        mode: process.env.EMAIL_MODE || "console",
-      });
-
-      const token = await createPasswordResetToken({
-        db,
-        userId: user._id,
-        email: user.email,
-      });
-
-      await emailAdapter.sendEmail({
-        to: user.email,
-        subject: "Reset your password",
-        text: `Your password reset code is: ${token}`,
-      });
-
-      await logAudit(db, {
-        actorId: user._id,
-        actorRole: user.role,
-        action: "auth.password_reset_requested",
-        resourceType: "user",
-        resourceId: user._id,
-      });
-
-      res.status(200).json({
+      const genericResponse = {
         success: true,
-        message: "If an account exists, a reset email has been sent.",
-      });
+        message: GENERIC_RESET_RESPONSE,
+      };
+      const user = await findUserByEmail(db, req.body.email);
+      // Always respond identically to prevent email enumeration.
+      if (!user || user.status === "suspended") {
+        return res.status(200).json(genericResponse);
+      }
+
+      try {
+        const token = await createPasswordResetToken({
+          db,
+          userId: user._id,
+          email: user.email,
+        });
+        const message = buildPasswordResetEmail({
+          name: user.name,
+          token,
+          appUrl,
+        });
+        // A transport failure must not change the response or leak the token.
+        await sendEmailSafely({
+          emailAdapter,
+          logger,
+          type: "password_reset",
+          to: user.email,
+          message,
+          metadata: { userId: user._id.toString() },
+        });
+
+        await logAudit(db, {
+          actorId: user._id,
+          actorRole: user.role,
+          action: "auth.password_reset_requested",
+          resourceType: "user",
+          resourceId: user._id,
+        });
+      } catch (error) {
+        logger.error("Email delivery failed", {
+          type: "password_reset",
+          recipient: user.email,
+          userId: user._id.toString(),
+          errorName: error?.name || "Error",
+          ...(Number.isInteger(error?.status) ? { status: error.status } : {}),
+        });
+      }
+
+      return res.status(200).json(genericResponse);
     }),
   );
 
@@ -499,16 +587,18 @@ export const createAuthRouter = (deps) => {
     asyncHandler(async (req, res) => {
       const { token, password } = req.body;
 
-      const record = await consumePasswordResetToken({ db, token });
-
-      const user = await findUserByEmail(db, record.email);
-      if (!user) {
-        throw unauthorized("INVALID_TOKEN", "Invalid or expired reset token.");
-      }
-
       const passwordErrors = validatePassword(password);
       if (passwordErrors.length > 0) {
         throw badRequest("WEAK_PASSWORD", passwordErrors.join(" "));
+      }
+
+      const record = await consumePasswordResetToken({ db, token });
+
+      const user = await db
+        .collection("users")
+        .findOne({ _id: record.userId });
+      if (!user) {
+        throw unauthorized("INVALID_TOKEN", "Invalid or expired reset token.");
       }
 
       await resetUserPassword(db, user._id, password, config.bcryptRounds);

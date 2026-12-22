@@ -33,6 +33,10 @@ const rawEnvSchema = z.object({
     .string()
     .url()
     .default("https://sandbox.monnify.com"),
+  EMAIL_PROVIDER: z.enum(["console", "resend"]).default("console"),
+  RESEND_API_KEY: z.string().optional(),
+  EMAIL_FROM: z.string().optional(),
+  APP_URL: z.string().optional(),
   FUNDING_FEE_NAIRA: z.coerce.number().int().min(0).default(0),
   ENABLE_NIMC_SERVICES: z.enum(["true", "false"]).default("false"),
   PROVIDER_MODE: z.enum(["mock", "unconfigured"]).default("mock"),
@@ -105,6 +109,54 @@ export const loadConfig = (env = process.env) => {
     );
   }
 
+  const emailProvider = data.EMAIL_PROVIDER;
+  const resendApiKey = data.RESEND_API_KEY?.trim() || undefined;
+  const emailFrom = data.EMAIL_FROM?.trim() || undefined;
+  const rawAppUrl = data.APP_URL?.trim() || undefined;
+  if (data.NODE_ENV === "production" && emailProvider === "console") {
+    throw new Error(
+      "Invalid environment configuration: EMAIL_PROVIDER must be resend in production; RESEND_API_KEY, EMAIL_FROM, and APP_URL are required.",
+    );
+  }
+  if (emailProvider === "resend" || data.NODE_ENV === "production") {
+    const missingEmailConfig = [
+      !resendApiKey ? "RESEND_API_KEY" : null,
+      !emailFrom ? "EMAIL_FROM" : null,
+      !rawAppUrl ? "APP_URL" : null,
+    ].filter(Boolean);
+    if (missingEmailConfig.length > 0) {
+      throw new Error(
+        `Invalid environment configuration: ${missingEmailConfig.join(
+          ", ",
+        )} ${
+          missingEmailConfig.length === 1 ? "is" : "are"
+        } required when EMAIL_PROVIDER is resend or NODE_ENV is production.`,
+      );
+    }
+  }
+  if (emailFrom && /[\r\n]/.test(emailFrom)) {
+    throw new Error(
+      "Invalid environment configuration: EMAIL_FROM must not contain line breaks.",
+    );
+  }
+  let appUrl = rawAppUrl;
+  if (rawAppUrl) {
+    let parsedAppUrl;
+    try {
+      parsedAppUrl = new URL(rawAppUrl);
+    } catch {
+      throw new Error(
+        "Invalid environment configuration: APP_URL must be a valid http(s) URL.",
+      );
+    }
+    if (!["http:", "https:"].includes(parsedAppUrl.protocol)) {
+      throw new Error(
+        "Invalid environment configuration: APP_URL must be a valid http(s) URL.",
+      );
+    }
+    appUrl = rawAppUrl.replace(/\/+$/, "");
+  }
+
   const corsOrigins = (data.CORS_ORIGINS || "")
     .split(",")
     .map((origin) => origin.trim())
@@ -138,6 +190,16 @@ export const loadConfig = (env = process.env) => {
       secretKey: data.MONNIFY_SECRET_KEY,
       contractCode: data.MONNIFY_CONTRACT_CODE,
       baseUrl: monnifyBaseUrl.origin,
+    },
+    emailProvider,
+    emailFrom,
+    appUrl,
+    resendApiKey,
+    email: {
+      provider: emailProvider,
+      apiKey: resendApiKey,
+      from: emailFrom,
+      appUrl,
     },
     fundingFeeNaira: data.FUNDING_FEE_NAIRA,
     enableNimcServices: data.ENABLE_NIMC_SERVICES === "true",

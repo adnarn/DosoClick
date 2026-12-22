@@ -73,7 +73,8 @@ const findService = (catalogue, serviceId) => {
 };
 
 export const createServicesRouter = (deps) => {
-  const { db, client, config, logger, providerAdapter, catalogue } = deps;
+  const { db, client, config, logger, providerAdapter, catalogue, emailAdapter } =
+    deps;
   const authenticate = createAuthenticate({ db, config });
   const router = Router();
 
@@ -267,6 +268,7 @@ export const createServicesRouter = (deps) => {
         config,
         logger,
         providerAdapter,
+        emailAdapter,
         user: req.user,
         service,
         inputs,

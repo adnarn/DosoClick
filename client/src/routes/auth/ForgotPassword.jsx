@@ -46,13 +46,13 @@ const ForgotPassword = () => {
 
     setIsLoading(true);
     try {
-      await post('/auth/forgot-password', { email: formData.email });
+      const response = await post('/auth/forgot-password', { email: formData.email });
 
       setTokenSent(true);
       toast.success(
         mockMode
           ? 'Mock mode: no email was sent, but the demo flow succeeded.'
-          : 'Password reset link sent to your email!',
+          : response?.message || 'If an account exists, a reset email has been sent.',
       );
     } catch (error) {
       console.error('Forgot password error:', error);
@@ -194,7 +194,7 @@ const ForgotPassword = () => {
                 <p className="text-gray-600 dark:text-slate-300 text-sm mb-6">
                   {mockMode
                     ? 'Mock mode: no email was sent. This screen is only a placeholder.'
-                    : <>We've sent a password reset link to <span className="font-semibold text-blue-600 dark:text-blue-400">{formData.email}</span>. Please check your inbox and click the link to reset your password.</>}
+                    : 'If an account exists for that email address, a password reset link has been sent. Please check your inbox.'}
                 </p>
 
                 <div className="space-y-3">

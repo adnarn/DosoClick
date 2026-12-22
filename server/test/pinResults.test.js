@@ -25,10 +25,10 @@ afterAll(async () => {
 
 describe("PIN results", () => {
   it("encrypts completion values and only reveals them to the owner or an admin", async () => {
-    const owner = await createAndLogin(ctx, ctx.request);
-    const other = await createAndLogin(ctx, ctx.request);
-    const staff = await createAndLogin(ctx, ctx.request, { role: "staff" });
-    const admin = await createAndLogin(ctx, ctx.request, { role: "admin" });
+    const owner = await createAndLogin(ctx, ctx.request, { emailVerified: true });
+    const other = await createAndLogin(ctx, ctx.request, { emailVerified: true });
+    const staff = await createAndLogin(ctx, ctx.request, { role: "staff", emailVerified: true });
+    const admin = await createAndLogin(ctx, ctx.request, { role: "admin", emailVerified: true });
     await fundWalletDirect(ctx, owner.user._id, 10000);
 
     const serviceList = await ctx.request
@@ -209,7 +209,7 @@ describe("PIN results", () => {
 
   it("redacts PIN and serial ciphertext after the configured retention period", async () => {
     expect(ctx.config.pinRetentionDays).toBe(90);
-    const owner = await createAndLogin(ctx, ctx.request);
+    const owner = await createAndLogin(ctx, ctx.request, { emailVerified: true });
     const now = new Date();
     const completedAt = new Date(now.getTime() - 91 * 24 * 60 * 60 * 1000);
     const requestId = new ObjectId();

@@ -10,6 +10,11 @@ import { validateBody } from "../middleware/validate.js";
 import { badRequest, conflict, forbidden, notFound } from "../utils/errors.js";
 import { logAudit } from "../services/audit.js";
 import { createEmailAdapter } from "../email/adapter.js";
+import { sendEmailSafely } from "../email/send.js";
+import {
+  buildRequestCompletedEmail,
+  buildRequestFailedEmail,
+} from "../email/templates.js";
 import { createRequestNotification } from "../services/notifications.js";
 import { getServiceRequestReference } from "../services/serviceRequests.js";
 import { toObjectId, toObjectIdString } from "../utils/ids.js";
@@ -315,9 +320,14 @@ const redactForStaff = (doc) => ({
 export const createStaffRouter = (deps) => {
   const { db, client, config, logger, providerAdapter, catalogue } = deps;
   const authenticate = createAuthenticate({ db, config });
-  const emailAdapter = createEmailAdapter({
-    mode: process.env.EMAIL_MODE || "console",
-  });
+  const emailAdapter =
+    deps.emailAdapter ||
+    createEmailAdapter({
+      provider: config.email?.provider || config.emailProvider || "console",
+      apiKey: config.email?.apiKey ?? config.resendApiKey,
+      from: config.email?.from ?? config.emailFrom,
+    });
+  const appUrl = config.email?.appUrl || config.appUrl || "http://localhost:3000";
   const router = Router();
 
   router.use(authenticate);
@@ -527,10 +537,16 @@ export const createStaffRouter = (deps) => {
       if (request?.userId) {
         const user = await db.collection("users").findOne({ _id: request.userId });
         if (user?.email) {
-          await emailAdapter.sendEmail({
+          await sendEmailSafely({
+            emailAdapter,
+            logger,
+            type: "request_claimed",
             to: user.email,
-            subject: "Request Claimed",
-            text: `Your service request (ID: ${requestId}) has been claimed by a staff member. Status is now "processing".`
+            message: {
+              subject: "Request claimed — DosaClick",
+              text: `Your DosaClick service request (reference: ${getServiceRequestReference(request)}) has been claimed by a staff member. Status is now "processing".`,
+            },
+            metadata: { requestId: requestId.toHexString() },
           });
         }
       }
@@ -719,15 +735,22 @@ export const createStaffRouter = (deps) => {
         },
       });
 
-      // Send email notification to user that their request was completed
-      const request = await db.collection("service_requests").findOne({ _id: requestId });
-      if (request && request.userId) {
-        const user = await db.collection("users").findOne({ _id: request.userId });
-        if (user && user.email) {
-          await emailAdapter.sendEmail({
+      // Best-effort notification; a failed email must not undo completion.
+      if (updated?.userId) {
+        const user = await db.collection("users").findOne({ _id: updated.userId });
+        if (user?.email) {
+          await sendEmailSafely({
+            emailAdapter,
+            logger,
+            type: "request_completed",
             to: user.email,
-            subject: "Request Completed",
-            text: `Your service request (ID: ${requestId}) has been completed. Result: ${result?.title || "Completed"}.`
+            message: buildRequestCompletedEmail({
+              name: user.name,
+              serviceName: updated.serviceName,
+              reference: getServiceRequestReference(updated),
+              appUrl,
+            }),
+            metadata: { requestId: requestId.toHexString() },
           });
         }
       }
@@ -845,14 +868,24 @@ export const createStaffRouter = (deps) => {
         },
       });
 
-      // Send email notification to user that their request failed/refunded
-      if (request && request.userId) {
-        const user = await db.collection("users").findOne({ _id: request.userId });
-        if (user && user.email) {
-          await emailAdapter.sendEmail({
+      // Best-effort notification; a failed email must not undo the rejection.
+      if (updated?.userId) {
+        const user = await db.collection("users").findOne({ _id: updated.userId });
+        if (user?.email) {
+          await sendEmailSafely({
+            emailAdapter,
+            logger,
+            type: "request_failed",
             to: user.email,
-            subject: "Request Failed — Wallet Refunded",
-            text: `Your service request (ID: ${requestId}) could not be completed. Your wallet has been automatically refunded. Reason: ${reason}. Refund reference: ${refund.refundReference}.`
+            message: buildRequestFailedEmail({
+              name: user.name,
+              serviceName: updated.serviceName || request.serviceName,
+              reference: getServiceRequestReference(updated),
+              reason,
+              refundReference: refund.refundReference,
+              appUrl,
+            }),
+            metadata: { requestId: requestId.toHexString() },
           });
         }
       }

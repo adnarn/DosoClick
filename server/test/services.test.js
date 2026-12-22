@@ -192,7 +192,7 @@ const makeServiceRequestDoc = ({
 
 describe("services endpoint", () => {
   it("keeps sensitive delivery inputs out of service lists and receipts", async () => {
-    const user = await createAndLogin(ctx, ctx.request);
+    const user = await createAndLogin(ctx, ctx.request, { emailVerified: true });
     await fundWalletDirect(ctx, user.user._id, 5000);
     const deliveryEmail = "delivery-sentinel@example.test";
 
@@ -308,8 +308,8 @@ describe("services endpoint", () => {
   });
 
   it("returns only the authenticated user's requests with masked inputs", async () => {
-    const user = await createAndLogin(ctx, ctx.request);
-    const anotherUser = await createAndLogin(ctx, ctx.request);
+    const user = await createAndLogin(ctx, ctx.request, { emailVerified: true });
+    const anotherUser = await createAndLogin(ctx, ctx.request, { emailVerified: true });
     const rawInput = "raw-input-sentinel-from-test";
     const createdAt = new Date("2026-01-03T10:00:00.000Z");
     const updatedAt = new Date("2026-01-03T10:05:00.000Z");
@@ -369,8 +369,8 @@ describe("services endpoint", () => {
   });
 
   it("filters by status and reference search, and paginates results", async () => {
-    const user = await createAndLogin(ctx, ctx.request);
-    const anotherUser = await createAndLogin(ctx, ctx.request);
+    const user = await createAndLogin(ctx, ctx.request, { emailVerified: true });
+    const anotherUser = await createAndLogin(ctx, ctx.request, { emailVerified: true });
     const baseTime = new Date("2026-02-01T10:00:00.000Z");
 
     await ctx.db.collection("service_requests").insertMany([
@@ -439,7 +439,7 @@ describe("services endpoint", () => {
 
   it("debits server-side price, encrypts NIN with a salted hash, and audits the request", async () => {
     ctx.logs.length = 0;
-    const user = await createAndLogin(ctx, ctx.request);
+    const user = await createAndLogin(ctx, ctx.request, { emailVerified: true });
     await fundWalletDirect(ctx, user.user._id, 5000);
     const rawNin = "12345678901";
     const key = `success-${Date.now()}`;
@@ -542,7 +542,7 @@ describe("services endpoint", () => {
   });
 
   it("produces the same salted hash for duplicate detection and a different hash for another value", async () => {
-    const user = await createAndLogin(ctx, ctx.request);
+    const user = await createAndLogin(ctx, ctx.request, { emailVerified: true });
     await fundWalletDirect(ctx, user.user._id, 10000);
     const rawNin = "98765432109";
 
@@ -583,7 +583,7 @@ describe("services endpoint", () => {
   });
 
   it("validates inputs and requires an Idempotency-Key without debiting", async () => {
-    const user = await createAndLogin(ctx, ctx.request);
+    const user = await createAndLogin(ctx, ctx.request, { emailVerified: true });
     await fundWalletDirect(ctx, user.user._id, 5000);
     const providerAdapter = makeSpyAdapter();
     const built = buildApp(ctx, { providerAdapter });
@@ -625,7 +625,7 @@ describe("services endpoint", () => {
   });
 
   it("rejects insufficient balance and unknown or non-requestable services", async () => {
-    const user = await createAndLogin(ctx, ctx.request);
+    const user = await createAndLogin(ctx, ctx.request, { emailVerified: true });
     const providerAdapter = makeSpyAdapter();
     const built = buildApp(ctx, { providerAdapter });
 
@@ -660,7 +660,7 @@ describe("services endpoint", () => {
   });
 
   it("prevents double debits when the same Idempotency-Key is replayed", async () => {
-    const user = await createAndLogin(ctx, ctx.request);
+    const user = await createAndLogin(ctx, ctx.request, { emailVerified: true });
     await fundWalletDirect(ctx, user.user._id, 5000);
     const providerAdapter = makeSpyAdapter();
     const built = buildApp(ctx, { providerAdapter });
@@ -705,7 +705,7 @@ describe("services endpoint", () => {
   });
 
   it("prevents double debits under concurrent requests with the same Idempotency-Key", async () => {
-    const user = await createAndLogin(ctx, ctx.request);
+    const user = await createAndLogin(ctx, ctx.request, { emailVerified: true });
     await fundWalletDirect(ctx, user.user._id, 5000);
     const providerAdapter = makeSpyAdapter();
     const built = buildApp(ctx, { providerAdapter });
@@ -737,7 +737,7 @@ describe("services endpoint", () => {
 
   it("refunds automatically when the provider fails and keeps the failed request idempotent", async () => {
     ctx.logs.length = 0;
-    const user = await createAndLogin(ctx, ctx.request);
+    const user = await createAndLogin(ctx, ctx.request, { emailVerified: true });
     await fundWalletDirect(ctx, user.user._id, 5000);
     const rawBvn = "22345678901";
     const providerAdapter = makeSpyAdapter();
@@ -829,7 +829,7 @@ describe("services endpoint", () => {
 
   it("returns 403 for NIMC services when the flag is off without debiting or calling providers", async () => {
     ctx.logs.length = 0;
-    const user = await createAndLogin(ctx, ctx.request);
+    const user = await createAndLogin(ctx, ctx.request, { emailVerified: true });
     await fundWalletDirect(ctx, user.user._id, 6000);
     const providerAdapter = makeSpyAdapter();
     const built = buildApp(ctx, {
@@ -870,7 +870,7 @@ describe("services endpoint", () => {
   });
 
   it("keeps NIMC services pending for manual fulfilment when ENABLE_NIMC_SERVICES=true", async () => {
-    const user = await createAndLogin(ctx, ctx.request);
+    const user = await createAndLogin(ctx, ctx.request, { emailVerified: true });
     await fundWalletDirect(ctx, user.user._id, 6000);
     const providerAdapter = makeSpyAdapter();
     const built = buildApp(ctx, {
@@ -921,7 +921,7 @@ describe("services endpoint", () => {
     const providerAdapter = makeSpyAdapter();
     const built = buildApp(ctx, { catalogue, providerAdapter });
 
-    const user = await createAndLogin(ctx, ctx.request, { role: "user" });
+    const user = await createAndLogin(ctx, ctx.request, { role: "user", emailVerified: true });
     await fundWalletDirect(ctx, user.user._id, 5000);
     const denied = await built.request
       .post("/api/services/waec-result-check")
@@ -941,7 +941,7 @@ describe("services endpoint", () => {
       (await ctx.db.collection("wallets").findOne({ userId: user.user._id })).balanceKobo,
     ).toBe(500000);
 
-    const admin = await createAndLogin(ctx, ctx.request, { role: "admin" });
+    const admin = await createAndLogin(ctx, ctx.request, { role: "admin", emailVerified: true });
     await fundWalletDirect(ctx, admin.user._id, 5000);
     const allowed = await built.request
       .post("/api/services/waec-result-check")
@@ -970,7 +970,7 @@ describe("services endpoint", () => {
   });
 
   it("keeps every non-allowlisted catalogue service manual/pending with one debit and no adapter call, and only allowlisted services call the adapter", async () => {
-    const user = await createAndLogin(ctx, ctx.request, { role: "admin" });
+    const user = await createAndLogin(ctx, ctx.request, { role: "admin", emailVerified: true });
     await fundWalletDirect(ctx, user.user._id, 100000);
     const providerAdapter = makeSpyAdapter();
     const built = buildApp(ctx, {
@@ -1163,7 +1163,7 @@ describe("services endpoint", () => {
   });
 
   it("derives and backfills references for legacy requests that have none", async () => {
-    const user = await createAndLogin(ctx, ctx.request);
+    const user = await createAndLogin(ctx, ctx.request, { emailVerified: true });
     const legacyRequest = makeServiceRequestDoc({
       userId: user.user._id,
       reference: null,

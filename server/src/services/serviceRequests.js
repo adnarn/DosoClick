@@ -13,6 +13,7 @@ import {
   AppError,
   badRequest,
   conflict,
+  forbidden,
   isDuplicateKeyError,
   unprocessable,
 } from "../utils/errors.js";
@@ -28,6 +29,11 @@ import { redactString } from "../utils/redact.js";
 import { logAudit } from "./audit.js";
 import { creditWallet, debitWallet } from "./ledger.js";
 import { createRequestNotification } from "./notifications.js";
+import { sendEmailSafely } from "../email/send.js";
+import {
+  buildRequestCompletedEmail,
+  buildRequestFailedEmail,
+} from "../email/templates.js";
 
 export const createServiceRequestReference = (requestId) =>
   `SRV-${toObjectIdString(requestId).toUpperCase()}`;
@@ -531,6 +537,7 @@ export const executeServiceRequest = async ({
   config,
   logger,
   providerAdapter,
+  emailAdapter,
   user,
   service,
   inputs,
@@ -539,6 +546,19 @@ export const executeServiceRequest = async ({
   const userId = toObjectId(user.id);
   if (!userId) {
     throw badRequest("INVALID_USER", "Invalid authenticated user.");
+  }
+
+  const userRecord = await db
+    .collection("users")
+    .findOne({ _id: userId }, { projection: { emailVerified: 1 } });
+  if (!userRecord) {
+    throw badRequest("INVALID_USER", "Invalid authenticated user.");
+  }
+  if (!userRecord.emailVerified) {
+    throw forbidden(
+      "EMAIL_VERIFICATION_REQUIRED",
+      "Verify your email before spending from your wallet.",
+    );
   }
 
   const { errors, normalized } = validateServiceInputs(service.inputs, inputs);
@@ -564,6 +584,7 @@ export const executeServiceRequest = async ({
   );
   const requestId = new ObjectId();
   const reference = createServiceRequestReference(requestId);
+  const appUrl = config.email?.appUrl || config.appUrl || "http://localhost:3000";
   const now = new Date();
 
   let reservation;
@@ -704,6 +725,22 @@ export const executeServiceRequest = async ({
       amount,
       currency,
     });
+    if (emailAdapter && user.email) {
+      await sendEmailSafely({
+        emailAdapter,
+        logger,
+        type: "request_failed",
+        to: user.email,
+        message: buildRequestFailedEmail({
+          name: user.name,
+          serviceName: service.name,
+          reference,
+          refundReference: refund.refundReference,
+          appUrl,
+        }),
+        metadata: { requestId: requestId.toHexString() },
+      });
+    }
     return { outcome: "refunded", replay: false, request: refund.request };
   }
 
@@ -763,6 +800,22 @@ export const executeServiceRequest = async ({
 
     return updated;
   });
+
+  if (emailAdapter && user.email) {
+    await sendEmailSafely({
+      emailAdapter,
+      logger,
+      type: "request_completed",
+      to: user.email,
+      message: buildRequestCompletedEmail({
+        name: user.name,
+        serviceName: service.name,
+        reference,
+        appUrl,
+      }),
+      metadata: { requestId: requestId.toHexString() },
+    });
+  }
 
   return {
     outcome: "completed",

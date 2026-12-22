@@ -75,10 +75,11 @@ describe("staff manual fulfilment", () => {
 
   it("tracks manual requests through completion, download, and one refund", async () => {
     const staff = await createAndLogin(ctx, ctx.request, {
+      emailVerified: true,
       email: `staffflow_${Date.now()}@example.com`,
       role: "staff",
     });
-    const customer = await createAndLogin(ctx, ctx.request);
+    const customer = await createAndLogin(ctx, ctx.request, { emailVerified: true });
     await fundWalletDirect(ctx, customer.user.id, 15000);
 
     const serviceId = "nimc-nin-personalization";
@@ -288,12 +289,14 @@ describe("staff manual fulfilment", () => {
 
   it("staff can claim a pending manual service request atomically", async () => {
     const staff = await createAndLogin(ctx, ctx.request, {
+      emailVerified: true,
       email: `staffclaim_${Date.now()}@example.com`,
       role: "staff",
       name: "Staff Claim",
     });
 
     const customer = await createAndLogin(ctx, ctx.request, {
+      emailVerified: true,
       email: `customerclaim_${Date.now()}@example.com`,
       role: "user",
       name: "Customer Claim",
@@ -346,6 +349,7 @@ describe("staff manual fulfilment", () => {
 
     // Another staff cannot claim it
     const staff2 = await createAndLogin(ctx, ctx.request, {
+      emailVerified: true,
       email: `staffclaim2_${Date.now()}@example.com`,
       role: "staff",
       name: "Staff Claim 2",
@@ -379,12 +383,14 @@ describe("staff manual fulfilment", () => {
 
   it("staff can reject a claimed request with auto refund", async () => {
     const staff = await createAndLogin(ctx, ctx.request, {
+      emailVerified: true,
       email: `staffreject_${Date.now()}@example.com`,
       role: "staff",
       name: "Staff Reject",
     });
 
     const customer = await createAndLogin(ctx, ctx.request, {
+      emailVerified: true,
       email: `customerreject_${Date.now()}@example.com`,
       role: "user",
       name: "Customer Reject",
@@ -425,23 +431,27 @@ describe("staff manual fulfilment", () => {
 
   it("admin can reassign a claimed request", async () => {
     const admin = await createAndLogin(ctx, ctx.request, {
+      emailVerified: true,
       email: `adminreassign_${Date.now()}@example.com`,
       role: "admin",
       name: "Admin Reassign",
     });
 
     const staff1 = await createAndLogin(ctx, ctx.request, {
+      emailVerified: true,
       email: `staffreassign1_${Date.now()}@example.com`,
       role: "staff",
       name: "Staff Reassign 1",
     });
     const staff2 = await createAndLogin(ctx, ctx.request, {
+      emailVerified: true,
       email: `staffreassign2_${Date.now()}@example.com`,
       role: "staff",
       name: "Staff Reassign 2",
     });
 
     const customer = await createAndLogin(ctx, ctx.request, {
+      emailVerified: true,
       email: `customerreassign_${Date.now()}@example.com`,
       role: "user",
       name: "Customer Reassign",
@@ -499,6 +509,7 @@ describe("staff manual fulfilment", () => {
 
   it("non-staff cannot access staff routes", async () => {
     const user = await createAndLogin(ctx, ctx.request, {
+      emailVerified: true,
       email: `nonstaff_${Date.now()}@example.com`,
       role: "user",
     });
@@ -511,6 +522,7 @@ describe("staff manual fulfilment", () => {
 
   it("rejects path traversal in download filenames", async () => {
     const user = await createAndLogin(ctx, ctx.request, {
+      emailVerified: true,
       email: `downloadtraversal_${Date.now()}@example.com`,
     });
 
@@ -524,12 +536,15 @@ describe("staff manual fulfilment", () => {
 
   it("enforces download signature expiry and owner/admin access", async () => {
     const owner = await createAndLogin(ctx, ctx.request, {
+      emailVerified: true,
       email: `downloadowner_${Date.now()}@example.com`,
     });
     const otherUser = await createAndLogin(ctx, ctx.request, {
+      emailVerified: true,
       email: `downloadother_${Date.now()}@example.com`,
     });
     const admin = await createAndLogin(ctx, ctx.request, {
+      emailVerified: true,
       email: `downloadadmin_${Date.now()}@example.com`,
       role: "admin",
     });
@@ -585,20 +600,24 @@ describe("staff manual fulfilment", () => {
   it("admin lists and filters all users' requests without raw or encrypted inputs", async () => {
     const suffix = randomUUID();
     const admin = await createAndLogin(ctx, ctx.request, {
+      emailVerified: true,
       email: `adminrequests_${suffix}@example.com`,
       role: "admin",
       name: "Admin Requests",
     });
     const staff = await createAndLogin(ctx, ctx.request, {
+      emailVerified: true,
       email: `staffrequests_${suffix}@example.com`,
       role: "staff",
       name: "Staff Requests",
     });
     const firstOwner = await createAndLogin(ctx, ctx.request, {
+      emailVerified: true,
       email: `ownerone_${suffix}@example.com`,
       name: "First Owner",
     });
     const secondOwner = await createAndLogin(ctx, ctx.request, {
+      emailVerified: true,
       email: `ownertwo_${suffix}@example.com`,
       name: "Second Owner",
     });
@@ -672,11 +691,13 @@ describe("staff manual fulfilment", () => {
 
   it("admin request detail includes an audit timeline without raw inputs", async () => {
     const admin = await createAndLogin(ctx, ctx.request, {
+      emailVerified: true,
       email: `admintimeline_${Date.now()}@example.com`,
       role: "admin",
       name: "Timeline Admin",
     });
     const owner = await createAndLogin(ctx, ctx.request, {
+      emailVerified: true,
       email: `timelinerequest_${Date.now()}@example.com`,
       name: "Timeline Owner",
     });
@@ -729,14 +750,17 @@ describe("staff manual fulfilment", () => {
 
   it("admin actions enforce transitions and replay refunds only once", async () => {
     const admin = await createAndLogin(ctx, ctx.request, {
+      emailVerified: true,
       email: `admintransitions_${Date.now()}@example.com`,
       role: "admin",
     });
     const staff = await createAndLogin(ctx, ctx.request, {
+      emailVerified: true,
       email: `stafftransitions_${Date.now()}@example.com`,
       role: "staff",
     });
     const owner = await createAndLogin(ctx, ctx.request, {
+      emailVerified: true,
       email: `ownertransitions_${Date.now()}@example.com`,
     });
     await fundWalletDirect(ctx, owner.user.id, 5000);
@@ -841,10 +865,12 @@ describe("staff manual fulfilment", () => {
     ],
   ])("accepts a valid %s completion attachment", async (extension, mimeType, contents) => {
     const staff = await createAndLogin(ctx, ctx.request, {
+      emailVerified: true,
       email: `uploadstaff_${randomUUID()}@example.com`,
       role: "staff",
     });
     const owner = await createAndLogin(ctx, ctx.request, {
+      emailVerified: true,
       email: `uploadowner_${randomUUID()}@example.com`,
     });
     const request = await insertAdminRequest(ctx, {
@@ -879,10 +905,12 @@ describe("staff manual fulfilment", () => {
 
   it("rejects completion uploads with invalid file contents", async () => {
     const staff = await createAndLogin(ctx, ctx.request, {
+      emailVerified: true,
       email: `uploadinvalidstaff_${randomUUID()}@example.com`,
       role: "staff",
     });
     const owner = await createAndLogin(ctx, ctx.request, {
+      emailVerified: true,
       email: `uploadinvalidowner_${randomUUID()}@example.com`,
     });
     const request = await insertAdminRequest(ctx, {

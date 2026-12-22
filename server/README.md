@@ -3,7 +3,7 @@
 Node.js + Express + MongoDB backend for DosaClick.
 
 - Hashed passwords (bcrypt), JWT access + refresh tokens with rotation/revocation, roles `user`, `staff`, `admin`
-- Email verification, forgot/reset password, change-password (single-use hashed expiring tokens, console email adapter for dev)
+- Email verification, forgot/reset password, change-password (single-use hashed expiring tokens; branded HTML/text emails via console or Resend)
 - Refresh token as httpOnly Secure SameSite cookie; rotation + reuse detection revokes the whole family
 - Account lockout after 5 failed attempts (15 minutes), suspended users cannot log in, generic error messages
 - Rate limiting, Helmet security headers, Zod request validation, small CORS allowlist
@@ -52,7 +52,10 @@ All configuration comes from environment variables. `.env` is gitignored; only p
 | `MONNIFY_API_KEY` / `MONNIFY_SECRET_KEY` / `MONNIFY_CONTRACT_CODE` | optional; configure together | Monnify API credentials and contract |
 | `MONNIFY_BASE_URL` | `https://sandbox.monnify.com` | Monnify sandbox or live API host |
 | `FUNDING_FEE_NAIRA` | `0` | Fixed fee deducted from each verified wallet funding transaction |
-| `EMAIL_MODE` | `console` | `console` (dev) or a real adapter |
+| `EMAIL_PROVIDER` | `console` | `console` or `resend`; production requires `resend` |
+| `RESEND_API_KEY` | required for Resend | Resend API key (never print or commit real keys) |
+| `EMAIL_FROM` | required for Resend | Verified sender, e.g. `DosaClick <no-reply@example.com>` |
+| `APP_URL` | required for Resend | Public client URL used to build verification and reset links |
 | `ENABLE_NIMC_SERVICES` | `false` | NIMC requests return 403 unless `true` |
 | `PROVIDER_MODE` | `mock` | `mock` adapter or `unconfigured` adapter (fails clearly) |
 | `BCRYPT_ROUNDS` | `12` | Password hashing cost |

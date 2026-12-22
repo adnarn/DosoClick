@@ -1,8 +1,8 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { toast } from "react-toastify";
 import { useApi } from "@/contexts/ApiContext";
-import { Mail, CheckCircle2, Loader2 } from "lucide-react";
+import { Mail, CheckCircle2, Loader2, Send } from "lucide-react";
 
 export default function VerifyEmailPage() {
   const { post } = useApi();
@@ -13,24 +13,15 @@ export default function VerifyEmailPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [verified, setVerified] = useState(false);
+  const [resending, setResending] = useState(false);
+  const [cooldownSeconds, setCooldownSeconds] = useState(0);
+  const autoSubmitted = useRef(false);
 
-  useEffect(() => {
-    const urlToken = searchParams.get("token");
-    if (urlToken && !loading && !verified) {
-      setToken(urlToken);
-      handleSubmitToken();
-    }
-  }, [searchParams, loading, verified]);
-
-  const handleChange = (e) => {
-    setToken(e.target.value);
-    setError(null);
-  };
-
-  const handleSubmitToken = async (e) => {
+  const handleSubmitToken = async (e, tokenOverride) => {
     if (e) e.preventDefault();
-    if (!token) {
-      setError("Please enter your verification code.");
+    const tokenToSubmit = tokenOverride ?? token;
+    if (!tokenToSubmit) {
+      setError("Please enter your verification link token.");
       return;
     }
 
@@ -38,16 +29,67 @@ export default function VerifyEmailPage() {
     setError(null);
 
     try {
-      const response = await post("/auth/verify-email", { token }, { auth: false });
+      const response = await post(
+        "/auth/verify-email",
+        { token: tokenToSubmit },
+        { auth: false },
+      );
       if (response?.success) {
         setVerified(true);
         toast.success("Email verified successfully. You can now log in.");
       }
     } catch (err) {
-      setError(err?.message || "Invalid or expired verification code.");
-      toast.error(err?.message || "Invalid or expired verification code.");
+      setError(err?.message || "Invalid or expired verification token.");
+      toast.error(err?.message || "Invalid or expired verification token.");
     } finally {
       setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    const urlToken = searchParams.get("token");
+    if (urlToken && !autoSubmitted.current) {
+      autoSubmitted.current = true;
+      setToken(urlToken);
+      void handleSubmitToken(undefined, urlToken);
+    }
+    // The URL token should be auto-submitted only once.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams]);
+
+  useEffect(() => {
+    if (cooldownSeconds <= 0) return undefined;
+    const timer = setInterval(() => {
+      setCooldownSeconds((seconds) => Math.max(0, seconds - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [cooldownSeconds]);
+
+  const handleChange = (e) => {
+    setToken(e.target.value);
+    setError(null);
+  };
+
+  const handleResend = async () => {
+    if (resending || cooldownSeconds > 0) return;
+    setResending(true);
+    setError(null);
+    try {
+      const response = await post("/auth/resend-verification", {});
+      const message =
+        response?.message || "Verification email sent. Please check your inbox.";
+      toast.success(message);
+      setCooldownSeconds(60);
+    } catch (err) {
+      const message =
+        err?.message || "Could not resend the verification email.";
+      setError(message);
+      toast.error(message);
+      if (Number.isInteger(err?.details?.retryAfterSeconds)) {
+        setCooldownSeconds(err.details.retryAfterSeconds);
+      }
+    } finally {
+      setResending(false);
     }
   };
 
@@ -83,11 +125,15 @@ export default function VerifyEmailPage() {
       <div className="card w-full max-w-md">
         <div className="card-header justify-center">
           <h1 className="title">Verify email</h1>
-          <p className="text-sm text-muted">Enter the code sent to your inbox</p>
+          <p className="text-sm text-muted">
+            Open the link in your verification email, or paste the token below
+          </p>
         </div>
         <form onSubmit={handleSubmitToken} className="card-body space-y-4">
           {error && (
-            <div className="text-red-500 text-sm mb-2">{error}</div>
+            <div role="alert" className="text-red-500 text-sm mb-2">
+              {error}
+            </div>
           )}
           <div className="flex items-center gap-3">
             <div className="rounded-lg bg-blue-500/10 p-2 text-blue-600 dark:bg-blue-500/20 dark:text-blue-400">
@@ -95,11 +141,11 @@ export default function VerifyEmailPage() {
             </div>
             <input
               type="text"
-              placeholder="Verification code"
+              placeholder="Verification token"
               value={token}
               onChange={handleChange}
-              className="w-full h-10 rounded-lg border border-slate-300 px-3 text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-50 focus:border-blue-500 dark:focus:border-blue-600 outline-none uppercase tracking-widest"
-              maxLength={128}
+              className="w-full h-10 rounded-lg border border-slate-300 px-3 text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-50 focus:border-blue-500 dark:focus:border-blue-600 outline-none"
+              maxLength={256}
               required
               autoFocus
             />
@@ -109,20 +155,47 @@ export default function VerifyEmailPage() {
             disabled={loading}
             className="w-full h-10 rounded-lg bg-blue-500 text-white font-medium hover:bg-blue-600 transition-colors disabled:opacity-50"
           >
-            {loading ? <Loader2 className="size-4 animate-spin mr-2" /> : "Verify"}
+            {loading ? (
+              <>
+                <Loader2 className="size-4 animate-spin mr-2 inline" />
+                Verifying...
+              </>
+            ) : (
+              "Verify"
+            )}
           </button>
         </form>
-        <div className="text-center mt-6 text-sm text-gray-500">
-          Didn't receive a code?{" "}
-          <a href="/auth/forgot-password" className="text-blue-500 hover:underline">
-            Request a new one
-          </a>
-        </div>
-        <div className="text-center mt-2 text-sm text-gray-500">
-          Already verified?{" "}
-          <a href="/login" className="text-blue-500 hover:underline">
-            Log in
-          </a>
+        <div className="px-6 pb-6 text-center text-sm text-gray-500 space-y-3">
+          <p>Didn&apos;t receive the email?</p>
+          <button
+            type="button"
+            onClick={handleResend}
+            disabled={resending || cooldownSeconds > 0}
+            className="w-full h-10 rounded-lg border border-blue-500 text-blue-600 font-medium hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50 dark:text-blue-400 dark:hover:bg-blue-950/40 transition-colors"
+          >
+            {resending ? (
+              <>
+                <Loader2 className="size-4 animate-spin mr-2 inline" />
+                Sending...
+              </>
+            ) : (
+              <>
+                <Send className="size-4 mr-2 inline" />
+                Resend verification email
+              </>
+            )}
+          </button>
+          {cooldownSeconds > 0 && (
+            <p className="text-xs text-gray-500">
+              You can request another email in {cooldownSeconds}s.
+            </p>
+          )}
+          <div>
+            Already verified?{" "}
+            <a href="/login" className="text-blue-500 hover:underline">
+              Log in
+            </a>
+          </div>
         </div>
       </div>
     </div>

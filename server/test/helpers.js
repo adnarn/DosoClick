@@ -115,6 +115,7 @@ export const createAndLogin = async (
     role = "user",
     name = "Test User",
     password = "Password123!",
+    emailVerified = false,
   } = {},
 ) => {
   const user = await createUser({
@@ -124,6 +125,7 @@ export const createAndLogin = async (
     name,
     password,
     role,
+    emailVerified,
     bcryptRounds: 4,
   });
   const login = await request.post("/api/auth/login").send({ email, password });

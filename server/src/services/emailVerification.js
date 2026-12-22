@@ -11,7 +11,12 @@ const TOKEN_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const hashToken = (token) =>
   crypto.createHash("sha256").update(String(token)).digest("hex");
 
-export const createEmailVerificationToken = async ({ db, userId, email }) => {
+export const createEmailVerificationToken = async ({
+  db,
+  userId,
+  email,
+  source = "verification",
+}) => {
   const token = crypto.randomBytes(32).toString("hex");
   const tokenHash = hashToken(token);
   const expiresAt = new Date(Date.now() + TOKEN_TTL_MS);
@@ -21,6 +26,7 @@ export const createEmailVerificationToken = async ({ db, userId, email }) => {
     userId: toObjectId(userId),
     email,
     tokenHash,
+    source,
     usedAt: null,
     expiresAt,
     createdAt: new Date(),
@@ -33,13 +39,13 @@ export const verifyEmailToken = async ({ db, token }) => {
   const tokenHash = hashToken(token);
   const record = await db
     .collection("email_verification_tokens")
-    .findOne({ tokenHash, usedAt: null });
+    .findOne({
+      tokenHash,
+      usedAt: null,
+      expiresAt: { $gt: new Date() },
+    });
 
   if (!record) {
-    throw unauthorized("INVALID_TOKEN", "Invalid or expired verification token.");
-  }
-
-  if (record.expiresAt.getTime() <= Date.now()) {
     throw unauthorized("INVALID_TOKEN", "Invalid or expired verification token.");
   }
 
@@ -49,12 +55,31 @@ export const verifyEmailToken = async ({ db, token }) => {
 export const markEmailTokenUsed = async (db, tokenId) => {
   await db
     .collection("email_verification_tokens")
-    .updateOne({ _id: tokenId }, { $set: { usedAt: new Date() } });
+    .updateOne(
+      { _id: tokenId, usedAt: null },
+      { $set: { usedAt: new Date() } },
+    );
 };
 
 export const consumeEmailVerificationToken = async ({ db, token }) => {
-  const record = await verifyEmailToken({ db, token });
-  await markEmailTokenUsed(db, record._id);
+  const tokenHash = hashToken(token);
+  const now = new Date();
+  const record = await db
+    .collection("email_verification_tokens")
+    .findOneAndUpdate(
+      {
+        tokenHash,
+        usedAt: null,
+        expiresAt: { $gt: now },
+      },
+      { $set: { usedAt: now } },
+      { returnDocument: "after" },
+    );
+
+  if (!record) {
+    throw unauthorized("INVALID_TOKEN", "Invalid or expired verification token.");
+  }
+
   return record;
 };
 
@@ -78,21 +103,22 @@ export const createPasswordResetToken = async ({ db, userId, email }) => {
 
 export const consumePasswordResetToken = async ({ db, token }) => {
   const tokenHash = hashToken(token);
+  const now = new Date();
   const record = await db
     .collection("password_reset_tokens")
-    .findOne({ tokenHash, usedAt: null });
+    .findOneAndUpdate(
+      {
+        tokenHash,
+        usedAt: null,
+        expiresAt: { $gt: now },
+      },
+      { $set: { usedAt: now } },
+      { returnDocument: "after" },
+    );
 
   if (!record) {
     throw unauthorized("INVALID_TOKEN", "Invalid or expired reset token.");
   }
-
-  if (record.expiresAt.getTime() <= Date.now()) {
-    throw unauthorized("INVALID_TOKEN", "Invalid or expired reset token.");
-  }
-
-  await db
-    .collection("password_reset_tokens")
-    .updateOne({ _id: record._id }, { $set: { usedAt: new Date() } });
 
   return record;
 };

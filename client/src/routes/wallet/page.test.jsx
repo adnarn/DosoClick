@@ -153,4 +153,40 @@ describe("WalletPage", () => {
     });
     expect(await screen.findByText(/1 missing payment/i)).toBeTruthy();
   });
+
+  it("does not offer payment sync while account setup is processing", async () => {
+    const api = {
+      loading: false,
+      error: null,
+      mockMode: false,
+      apiConfigured: true,
+      get: vi.fn(async (path) => {
+        if (path === "/wallet") return wallet;
+        if (path === "/wallet/account") {
+          return {
+            account: {
+              accountReference: "reserved-account",
+              status: "PROCESSING",
+              accounts: [],
+            },
+            fundingFeeNaira: 100,
+          };
+        }
+        return { transactions: [] };
+      }),
+      post: vi.fn(),
+      put: vi.fn(),
+      patch: vi.fn(),
+      del: vi.fn(),
+    };
+
+    renderWallet(api);
+
+    expect(
+      await screen.findByText(/reserved account is processing/i),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Refresh balance" }),
+    ).toBeNull();
+  });
 });

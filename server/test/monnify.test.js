@@ -155,4 +155,52 @@ describe("Monnify client", () => {
     expect(options.method).toBe("GET");
     expect(options.headers.Authorization).toBe("Bearer sync-token");
   });
+
+  it("logs only the safe provider status and response code on rejection", async () => {
+    const logger = { warn: vi.fn() };
+    const fetchImpl = vi.fn(async (url) => {
+      if (url.endsWith("/api/v1/auth/login")) {
+        return jsonResponse(200, {
+          requestSuccessful: true,
+          responseBody: { accessToken: "request-token", expiresIn: 3600 },
+        });
+      }
+      return jsonResponse(400, {
+        requestSuccessful: false,
+        responseCode: "RCE_01",
+        responseMessage: "Sensitive provider detail must not be logged.",
+      });
+    });
+    const client = new MonnifyClient({
+      apiKey: "test-api-key",
+      secretKey: "test-secret-key",
+      contractCode: "test-contract-code",
+      fetchImpl,
+      logger,
+    });
+
+    await expect(
+      client.createReservedAccount({
+        accountReference: "test-reference",
+        accountName: "Test User",
+        customerEmail: "test@example.test",
+        customerName: "Test User",
+      }),
+    ).rejects.toMatchObject({ code: "MONNIFY_REQUEST_FAILED" });
+
+    expect(logger.warn).toHaveBeenCalledWith(
+      "Monnify request was rejected",
+      {
+        method: "POST",
+        endpoint: "/api/v2/bank-transfer/reserved-accounts",
+        httpStatus: 400,
+        providerCode: "RCE_01",
+        requestSuccessful: false,
+      },
+    );
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain(
+      "Sensitive provider detail",
+    );
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain("test-reference");
+  });
 });

@@ -65,7 +65,8 @@ export const createApp = ({
     logger,
     providerAdapter,
     catalogue,
-    monnifyClient: monnifyClient || new MonnifyClient(config.monnify || {}),
+    monnifyClient:
+      monnifyClient || new MonnifyClient({ ...config.monnify, logger }),
   };
 
   app.use(helmet());

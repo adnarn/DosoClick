@@ -185,7 +185,9 @@ const WalletPage = () => {
           </p>
         </div>
 
-        {account && (
+        {account &&
+          account.status !== "PROCESSING" &&
+          account.accounts?.length > 0 && (
           <button
             type="button"
             onClick={handleRefreshBalance}

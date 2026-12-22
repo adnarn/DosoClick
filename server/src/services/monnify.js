@@ -22,6 +22,11 @@ const monnifyError = (code = "MONNIFY_REQUEST_FAILED") =>
     "The reserved account provider could not complete the request.",
   );
 
+const safeProviderCode = (value) =>
+  typeof value === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(value)
+    ? value
+    : null;
+
 export class MonnifyClient {
   constructor({
     apiKey,
@@ -30,6 +35,7 @@ export class MonnifyClient {
     baseUrl = "https://sandbox.monnify.com",
     fetchImpl = (...args) => fetch(...args),
     now = () => Date.now(),
+    logger,
   }) {
     this.apiKey = apiKey;
     this.secretKey = secretKey;
@@ -37,6 +43,7 @@ export class MonnifyClient {
     this.baseUrl = String(baseUrl).replace(/\/+$/, "");
     this.fetchImpl = fetchImpl;
     this.now = now;
+    this.logger = logger;
     this.accessToken = null;
     this.tokenExpiresAt = 0;
     this.tokenPromise = null;
@@ -124,6 +131,13 @@ export class MonnifyClient {
 
     const data = await readJson(response);
     if (!response.ok || data?.requestSuccessful !== true) {
+      this.logger?.warn("Monnify request was rejected", {
+        method,
+        endpoint: path.split("?")[0],
+        httpStatus: response.status,
+        providerCode: safeProviderCode(data?.responseCode),
+        requestSuccessful: data?.requestSuccessful === true,
+      });
       throw monnifyError("MONNIFY_REQUEST_FAILED");
     }
     return data.responseBody;

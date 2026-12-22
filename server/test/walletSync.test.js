@@ -355,4 +355,24 @@ describe("reserved-account payment sync", () => {
       }),
     ).toBe(0);
   });
+
+  it("does not query payments while reserved account setup is processing", async () => {
+    const fetchImpl = providerFetch();
+    const built = buildSyncApp(fetchImpl);
+    const owner = await createAndLogin(ctx, built.request);
+    await createStoredAccount(owner, `processing-account-${Date.now()}`);
+    await ctx.db.collection("wallet_accounts").updateOne(
+      { userId: owner.user._id },
+      { $set: { status: "PROCESSING", accounts: [] } },
+    );
+
+    const response = await built.request
+      .post("/api/wallet/sync")
+      .set(owner.authHeader)
+      .send();
+
+    expect(response.status).toBe(409);
+    expect(response.body.error.code).toBe("WALLET_ACCOUNT_PROCESSING");
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
 });

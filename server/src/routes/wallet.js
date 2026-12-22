@@ -234,6 +234,17 @@ export const createWalletRouter = (deps) => {
           "Create a reserved account before syncing payments.",
         );
       }
+      if (
+        account.status === "PROCESSING" ||
+        !Array.isArray(account.accounts) ||
+        account.accounts.length === 0
+      ) {
+        throw new AppError(
+          409,
+          "WALLET_ACCOUNT_PROCESSING",
+          "Reserved account setup is still processing. Payment sync is unavailable until account details are ready.",
+        );
+      }
       if (!monnifyClient?.configured) {
         throw new AppError(
           503,

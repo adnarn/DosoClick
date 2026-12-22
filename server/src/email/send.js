@@ -1,6 +1,16 @@
+import { redactString } from "../utils/redact.js";
+
 const safeErrorMeta = (error) => ({
   errorName: error?.name || "Error",
   ...(Number.isInteger(error?.status) ? { status: error.status } : {}),
+  ...(typeof error?.providerCode === "string" && error.providerCode
+    ? { providerCode: redactString(error.providerCode).slice(0, 80) }
+    : {}),
+  ...(typeof error?.providerMessage === "string" && error.providerMessage
+    ? {
+        providerMessage: redactString(error.providerMessage).slice(0, 300),
+      }
+    : {}),
 });
 
 /**

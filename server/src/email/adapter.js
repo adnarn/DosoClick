@@ -84,6 +84,12 @@ export const createResendEmailAdapter = ({
       );
       error.name = "ResendRequestError";
       error.status = response.status;
+      if (typeof payload?.name === "string" && payload.name.trim()) {
+        error.providerCode = payload.name.trim().slice(0, 80);
+      }
+      if (typeof payload?.message === "string" && payload.message.trim()) {
+        error.providerMessage = payload.message.trim().slice(0, 300);
+      }
       throw error;
     }
 

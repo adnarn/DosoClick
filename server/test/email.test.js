@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 
 import { loadConfig } from "../src/config/env.js";
 import { createEmailAdapter } from "../src/email/adapter.js";
+import { sendEmailSafely } from "../src/email/send.js";
 import {
   buildPasswordResetEmail,
   buildRequestCompletedEmail,
@@ -149,7 +150,10 @@ describe("email configuration and adapter", () => {
       fetchImpl: vi.fn(async () => ({
         ok: false,
         status: 422,
-        json: async () => ({ message: "Invalid from address" }),
+        json: async () => ({
+          name: "validation_error",
+          message: "Invalid from address",
+        }),
       })),
     });
 
@@ -162,7 +166,51 @@ describe("email configuration and adapter", () => {
     ).rejects.toMatchObject({
       name: "ResendRequestError",
       status: 422,
+      providerCode: "validation_error",
+      providerMessage: "Invalid from address",
     });
+  });
+
+  it("logs safe Resend error metadata without logging email bodies or tokens", async () => {
+    const logger = { error: vi.fn() };
+    const adapter = {
+      sendEmail: vi.fn(async () => {
+        const error = new Error("Resend email request failed with status 403.");
+        error.name = "ResendRequestError";
+        error.status = 403;
+        error.providerCode = "validation_error";
+        error.providerMessage =
+          "The gmail.com domain is not verified. Please add and verify your domain.";
+        throw error;
+      }),
+    };
+    const token = "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890";
+
+    const result = await sendEmailSafely({
+      emailAdapter: adapter,
+      logger,
+      type: "email_verification",
+      to: "customer@example.test",
+      message: {
+        subject: "Verify your email",
+        text: `https://app.example.test/auth/verify-email?token=${token}`,
+      },
+    });
+
+    expect(result).toBe(false);
+    expect(logger.error).toHaveBeenCalledWith(
+      "Email delivery failed",
+      expect.objectContaining({
+        type: "email_verification",
+        status: 403,
+        providerCode: "validation_error",
+        providerMessage:
+          "The gmail.com domain is not verified. Please add and verify your domain.",
+      }),
+    );
+    const logged = JSON.stringify(logger.error.mock.calls);
+    expect(logged).not.toContain(token);
+    expect(logged).not.toContain("verify-email");
   });
 
   it("escapes user text and omits sensitive request data from branded templates", () => {

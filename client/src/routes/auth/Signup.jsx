@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import { useAuth } from "../../contexts/AuthContext";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { toast } from "react-toastify";
 import { Mail, Lock, Phone, User, CheckCircle2 } from "lucide-react";
 
@@ -190,11 +190,21 @@ export default function SignupPage() {
             {loading ? "Creating account..." : "Create account"}
           </button>
         </form>
-        <div className="text-center mt-6 text-sm text-gray-500">
-          Already have an account?{" "}
-          <a href="/login" className="text-blue-500 hover:underline">
-            Log in
-          </a>
+        <div className="px-6 pb-6 text-center text-sm text-gray-500 space-y-3">
+          <div>
+            Already have an account?{" "}
+            <Link to="/login" className="text-blue-500 hover:underline">
+              Log in
+            </Link>
+          </div>
+          <div>
+            <Link
+              to="/auth/forgot-password"
+              className="text-blue-500 hover:underline"
+            >
+              Forgot password?
+            </Link>
+          </div>
         </div>
       </div>
     </div>

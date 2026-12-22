@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react"
 import { useAuth } from "../../contexts/AuthContext"
-import { Navigate, useNavigate, useSearchParams } from "react-router-dom"
+import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom"
 import { toast } from "react-toastify"
 import { getRoleHomePath } from "../../utils/access"
 
@@ -95,10 +95,24 @@ export default function LoginPage() {
             {loading ? "Logging in..." : "Login"}
           </button>
         </form>
-        <div className="text-center mt-6 text-sm text-gray-500">
-          <p>
-            By logging in, you agree to DosaClick's placeholder Terms of Service
-            and Privacy Policy.
+        <div className="px-6 pb-6 text-center text-sm text-gray-500 space-y-3">
+          <div>
+            <Link
+              to="/auth/forgot-password"
+              className="text-blue-500 hover:underline"
+            >
+              Forgot password?
+            </Link>
+          </div>
+          <div>
+            Don&apos;t have an account?{" "}
+            <Link to="/auth/signup" className="text-blue-500 hover:underline">
+              Sign up
+            </Link>
+          </div>
+          <p className="text-xs">
+            By logging in, you agree to DosaClick&apos;s placeholder Terms of
+            Service and Privacy Policy.
           </p>
         </div>
       </div>

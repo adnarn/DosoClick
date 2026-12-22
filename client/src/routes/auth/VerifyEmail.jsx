@@ -1,21 +1,34 @@
 import { useState, useEffect, useRef } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { toast } from "react-toastify";
 import { useApi } from "@/contexts/ApiContext";
+import { useAuth } from "@/contexts/AuthContext";
+import { getRoleHomePath } from "@/utils/access";
 import { Mail, CheckCircle2, Loader2, Send } from "lucide-react";
 
 export default function VerifyEmailPage() {
   const { post } = useApi();
+  const { currentUser, refreshUser, updateUser, initializing } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
   const [searchParams] = useSearchParams();
 
   const [token, setToken] = useState(searchParams.get("token") || "");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
-  const [verified, setVerified] = useState(false);
+  const [verified, setVerified] = useState(
+    Boolean(currentUser?.emailVerified),
+  );
   const [resending, setResending] = useState(false);
   const [cooldownSeconds, setCooldownSeconds] = useState(0);
   const autoSubmitted = useRef(false);
+
+  const email =
+    currentUser?.email ||
+    location.state?.email ||
+    searchParams.get("email") ||
+    "";
+  const isLoggedIn = Boolean(currentUser);
 
   const handleSubmitToken = async (e, tokenOverride) => {
     if (e) e.preventDefault();
@@ -36,7 +49,13 @@ export default function VerifyEmailPage() {
       );
       if (response?.success) {
         setVerified(true);
-        toast.success("Email verified successfully. You can now log in.");
+        if (currentUser) {
+          const refreshed = await refreshUser();
+          if (!refreshed) {
+            updateUser({ ...currentUser, emailVerified: true });
+          }
+        }
+        toast.success("Email verified successfully.");
       }
     } catch (err) {
       setError(err?.message || "Invalid or expired verification token.");
@@ -47,6 +66,7 @@ export default function VerifyEmailPage() {
   };
 
   useEffect(() => {
+    if (currentUser?.emailVerified === true) return;
     const urlToken = searchParams.get("token");
     if (urlToken && !autoSubmitted.current) {
       autoSubmitted.current = true;
@@ -55,7 +75,13 @@ export default function VerifyEmailPage() {
     }
     // The URL token should be auto-submitted only once.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchParams]);
+  }, [searchParams, currentUser?.emailVerified]);
+
+  useEffect(() => {
+    if (currentUser?.emailVerified === true && !searchParams.get("token")) {
+      setVerified(true);
+    }
+  }, [currentUser?.emailVerified, searchParams]);
 
   useEffect(() => {
     if (cooldownSeconds <= 0) return undefined;
@@ -71,7 +97,7 @@ export default function VerifyEmailPage() {
   };
 
   const handleResend = async () => {
-    if (resending || cooldownSeconds > 0) return;
+    if (!isLoggedIn || resending || cooldownSeconds > 0) return;
     setResending(true);
     setError(null);
     try {
@@ -81,6 +107,12 @@ export default function VerifyEmailPage() {
       toast.success(message);
       setCooldownSeconds(60);
     } catch (err) {
+      if (err?.code === "EMAIL_ALREADY_VERIFIED") {
+        setVerified(true);
+        await refreshUser();
+        toast.info("Your email is already verified.");
+        return;
+      }
       const message =
         err?.message || "Could not resend the verification email.";
       setError(message);
@@ -93,7 +125,21 @@ export default function VerifyEmailPage() {
     }
   };
 
+  if (initializing) {
+    return (
+      <div
+        role="status"
+        className="min-h-screen flex items-center justify-center bg-slate-100 dark:bg-slate-900"
+      >
+        Checking session...
+      </div>
+    );
+  }
+
   if (verified) {
+    const continueTo = currentUser
+      ? getRoleHomePath(currentUser.role) || "/"
+      : "/login";
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-100 dark:bg-slate-900">
         <div className="card w-full max-w-md text-center">
@@ -103,16 +149,18 @@ export default function VerifyEmailPage() {
             </div>
             <h1 className="title">Email verified</h1>
             <p className="text-sm text-muted">
-              Your email has been verified. You can now log in to your account.
+              {currentUser
+                ? "Your email has been verified. Your account is ready to use."
+                : "Your email has been verified. You can now log in to your account."}
             </p>
           </div>
           <div className="card-body">
             <button
               type="button"
-              onClick={() => navigate("/login")}
+              onClick={() => navigate(continueTo, { replace: true })}
               className="w-full h-10 rounded-lg bg-blue-500 text-white font-medium hover:bg-blue-600 transition-colors"
             >
-              Go to login
+              {currentUser ? "Continue to dashboard" : "Go to login"}
             </button>
           </div>
         </div>
@@ -126,7 +174,9 @@ export default function VerifyEmailPage() {
         <div className="card-header justify-center">
           <h1 className="title">Verify email</h1>
           <p className="text-sm text-muted">
-            Open the link in your verification email, or paste the token below
+            {email
+              ? `We sent a verification link to ${email}.`
+              : "Open the link in your verification email, or paste the token below."}
           </p>
         </div>
         <form onSubmit={handleSubmitToken} className="card-body space-y-4">
@@ -166,36 +216,44 @@ export default function VerifyEmailPage() {
           </button>
         </form>
         <div className="px-6 pb-6 text-center text-sm text-gray-500 space-y-3">
-          <p>Didn&apos;t receive the email?</p>
-          <button
-            type="button"
-            onClick={handleResend}
-            disabled={resending || cooldownSeconds > 0}
-            className="w-full h-10 rounded-lg border border-blue-500 text-blue-600 font-medium hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50 dark:text-blue-400 dark:hover:bg-blue-950/40 transition-colors"
-          >
-            {resending ? (
-              <>
-                <Loader2 className="size-4 animate-spin mr-2 inline" />
-                Sending...
-              </>
-            ) : (
-              <>
-                <Send className="size-4 mr-2 inline" />
-                Resend verification email
-              </>
-            )}
-          </button>
-          {cooldownSeconds > 0 && (
-            <p className="text-xs text-gray-500">
-              You can request another email in {cooldownSeconds}s.
-            </p>
+          {isLoggedIn ? (
+            <>
+              <p>Didn&apos;t receive the email?</p>
+              <button
+                type="button"
+                onClick={handleResend}
+                disabled={resending || cooldownSeconds > 0}
+                className="w-full h-10 rounded-lg border border-blue-500 text-blue-600 font-medium hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50 dark:text-blue-400 dark:hover:bg-blue-950/40 transition-colors"
+              >
+                {resending ? (
+                  <>
+                    <Loader2 className="size-4 animate-spin mr-2 inline" />
+                    Sending...
+                  </>
+                ) : (
+                  <>
+                    <Send className="size-4 mr-2 inline" />
+                    Resend verification email
+                  </>
+                )}
+              </button>
+              {cooldownSeconds > 0 && (
+                <p className="text-xs text-gray-500">
+                  You can request another email in {cooldownSeconds}s.
+                </p>
+              )}
+              <p className="text-xs">
+                Verify your email to unlock your dashboard and wallet services.
+              </p>
+            </>
+          ) : (
+            <div>
+              Already verified?{" "}
+              <Link to="/login" className="text-blue-500 hover:underline">
+                Log in
+              </Link>
+            </div>
           )}
-          <div>
-            Already verified?{" "}
-            <a href="/login" className="text-blue-500 hover:underline">
-              Log in
-            </a>
-          </div>
         </div>
       </div>
     </div>

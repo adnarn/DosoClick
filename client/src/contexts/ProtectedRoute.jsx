@@ -42,6 +42,16 @@ export const ProtectedRoute = ({ children, allowedRoles, staffRoles }) => {
     return <Navigate to="/login" replace state={{ from: location }} />;
   }
 
+  if (currentUser.role === "user" && currentUser.emailVerified === false) {
+    return (
+      <Navigate
+        to="/auth/verify-email"
+        replace
+        state={{ from: location, email: currentUser.email }}
+      />
+    );
+  }
+
   if (
     Array.isArray(allowedRoles) &&
     allowedRoles.length > 0 &&

@@ -68,7 +68,14 @@ export default function SignupPage() {
     });
 
     if (result.success) {
-      navigate("/", { replace: true });
+      if (result.needsEmailVerification) {
+        navigate("/auth/verify-email", {
+          replace: true,
+          state: { email: formData.email },
+        });
+      } else {
+        navigate("/", { replace: true });
+      }
     } else {
       setError(result.message || "Registration failed.");
     }

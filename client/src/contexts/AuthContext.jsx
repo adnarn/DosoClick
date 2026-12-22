@@ -102,12 +102,21 @@ export const AuthProvider = ({ children }) => {
           });
           setInitializationError(null);
           setCurrentUser(response.user);
+          const needsEmailVerification =
+            response.user.role === "user" &&
+            response.user.emailVerified === false;
           toast.success(
             mockMode
               ? "Logged in with mock demo data. No backend was contacted."
-              : "Login successful!",
+              : needsEmailVerification
+                ? "Please verify your email to continue."
+                : "Login successful!",
           );
-          return { success: true };
+          return {
+            success: true,
+            user: response.user,
+            needsEmailVerification,
+          };
         }
         throw new Error(response?.message || "Login failed.");
       } catch (err) {
@@ -139,12 +148,19 @@ export const AuthProvider = ({ children }) => {
           });
           setInitializationError(null);
           setCurrentUser(response.user);
+          const needsEmailVerification = response.user.emailVerified === false;
           toast.success(
             mockMode
               ? "Account created with mock demo data. No backend was contacted."
-              : "Account created successfully!",
+              : needsEmailVerification
+                ? "Account created. Check your email to verify your address."
+                : "Account created successfully!",
           );
-          return { success: true };
+          return {
+            success: true,
+            user: response.user,
+            needsEmailVerification,
+          };
         }
         throw new Error(response?.message || "Registration failed.");
       } catch (err) {
@@ -183,6 +199,19 @@ export const AuthProvider = ({ children }) => {
     setCurrentUser(updatedUserData);
   }, []);
 
+  const refreshUser = useCallback(async () => {
+    try {
+      const response = await get("/auth/me");
+      if (response?.user) {
+        setCurrentUser(response.user);
+        return response.user;
+      }
+    } catch {
+      // Keep the existing user state; callers can fall back to cached data.
+    }
+    return null;
+  }, [get]);
+
   const value = {
     currentUser,
     loading,
@@ -195,6 +224,7 @@ export const AuthProvider = ({ children }) => {
     logout,
     retrySessionRestore,
     updateUser,
+    refreshUser,
   };
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

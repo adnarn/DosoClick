@@ -32,7 +32,14 @@ export default function LoginPage() {
     setError(null)
     const result = await login(formData)
     if (result.success) {
-      navigate("/", { replace: true })
+      if (result.needsEmailVerification) {
+        navigate("/auth/verify-email", {
+          replace: true,
+          state: { email: result.user?.email || formData.email },
+        })
+      } else {
+        navigate("/", { replace: true })
+      }
     } else {
       setError(result.message || "Login failed.")
     }
@@ -47,6 +54,9 @@ export default function LoginPage() {
   }
 
   if (currentUser) {
+    if (currentUser.role === "user" && currentUser.emailVerified === false) {
+      return <Navigate to="/auth/verify-email" replace />
+    }
     return <Navigate to={getRoleHomePath(currentUser.role)} replace />
   }
 

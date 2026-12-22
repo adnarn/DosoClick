@@ -49,6 +49,10 @@ const renderApp = (api, { strict = false } = {}) => {
             }
           />
           <Route path="/login" element={<div>Login page</div>} />
+          <Route
+            path="/auth/verify-email"
+            element={<div>Verify email page</div>}
+          />
         </Routes>
       </AuthProvider>
     </MemoryRouter>
@@ -110,6 +114,32 @@ describe("AuthContext session restoration", () => {
     ).toHaveLength(1);
   });
 
+  it("keeps verified users on the protected page", async () => {
+    const { api } = makeApi(
+      jsonResponse(200, {
+        success: true,
+        user: { ...user, emailVerified: true },
+        accessToken: "restored-access",
+      }),
+    );
+    renderApp(api);
+
+    expect(await screen.findByText("Private page for Restored User")).toBeTruthy();
+  });
+
+  it("does not block unverified staff accounts from protected pages", async () => {
+    const { api } = makeApi(
+      jsonResponse(200, {
+        success: true,
+        user: { ...user, role: "staff", emailVerified: false },
+        accessToken: "restored-access",
+      }),
+    );
+    renderApp(api);
+
+    expect(await screen.findByText("Private page for Restored User")).toBeTruthy();
+  });
+
   it("redirects to login when the refresh cookie is rejected", async () => {
     const { api, fetchImpl } = makeApi(
       jsonResponse(401, {
@@ -148,6 +178,20 @@ describe("AuthContext session restoration", () => {
     expect(
       fetchImpl.mock.calls.filter(([url]) => url.endsWith("/auth/refresh")),
     ).toHaveLength(1);
+  });
+
+  it("redirects unverified users to the verify-email page", async () => {
+    const { api } = makeApi(
+      jsonResponse(200, {
+        success: true,
+        user: { ...user, email: "unverified@example.com", emailVerified: false },
+        accessToken: "restored-access",
+      }),
+    );
+    renderApp(api);
+
+    expect(await screen.findByText("Verify email page")).toBeTruthy();
+    expect(screen.queryByText("Private page for Restored User")).toBeNull();
   });
 
   it("clears the user and access token on logout", async () => {

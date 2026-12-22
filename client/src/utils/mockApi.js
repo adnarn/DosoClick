@@ -17,6 +17,7 @@ export const DEMO_USER = Object.freeze({
   name: "Demo Admin",
   email: "demo@dosaclick.local",
   role: "admin",
+  emailVerified: true,
   createdAt: "2026-01-01T09:00:00.000Z",
 });
 
@@ -125,6 +126,24 @@ export async function mockRequest(endpoint, options = {}) {
       accessToken: DEMO_TOKEN,
       expiresIn: "15m",
     };
+  }
+
+  if (path === "/auth/register" && method === "POST") {
+    return {
+      success: true,
+      user: { ...DEMO_USER },
+      tokenType: "Bearer",
+      accessToken: DEMO_TOKEN,
+      expiresIn: "15m",
+    };
+  }
+
+  if (path === "/auth/verify-email" && method === "POST") {
+    return { success: true, message: "Email verified." };
+  }
+
+  if (path === "/auth/resend-verification" && method === "POST") {
+    return { success: true, message: "Verification email sent." };
   }
 
   if (path === "/auth/refresh" && method === "POST") {

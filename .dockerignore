@@ -1,0 +1,10 @@
+.git
+.gitignore
+client
+**/node_modules
+**/.env
+**/.env.*
+**/uploads
+server/uploads
+server/test
+**/*.log

@@ -61,6 +61,9 @@ export const createApp = ({
 
   const app = express();
   app.disable("x-powered-by");
+  if (config.trustProxy !== false && config.trustProxy !== undefined) {
+    app.set("trust proxy", config.trustProxy);
+  }
 
   const resolvedEmailAdapter =
     emailAdapter ||

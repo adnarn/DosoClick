@@ -130,6 +130,37 @@ describe("auth extended", () => {
     expect(stored.lockedUntil).toBeNull();
   });
 
+  it("uses cross-site secure refresh cookies and proxy trust in production", async () => {
+    const email = `prod_cookie_${Date.now()}@example.com`;
+    await registerUser(ctx.request, {
+      email,
+      password: "Password123!",
+      name: "Prod Cookie User",
+    });
+
+    const { app: prodApp, request: prodRequest } = buildApp(ctx, {
+      env: {
+        NODE_ENV: "production",
+        EMAIL_PROVIDER: "resend",
+        RESEND_API_KEY: "re_test_mock_key_never_real",
+        EMAIL_FROM: "DosaClick <no-reply@example.test>",
+        APP_URL: "https://app.example.test",
+        CORS_ORIGINS: "https://app.example.test",
+      },
+    });
+    expect(prodApp.get("trust proxy")).toBe(1);
+
+    const login = await prodRequest
+      .post("/api/auth/login")
+      .send({ email, password: "Password123!" });
+    expect(login.status).toBe(200);
+    const setCookie = login.headers["set-cookie"];
+    const cookieHeader = Array.isArray(setCookie) ? setCookie[0] : setCookie;
+    expect(cookieHeader).toContain("HttpOnly");
+    expect(cookieHeader).toContain("Secure");
+    expect(cookieHeader).toContain("SameSite=None");
+  });
+
   it("returns refresh token in Set-Cookie header", async () => {
     const email = `cookie_${Date.now()}@example.com`;
     await registerUser(ctx.request, { email, password: "Password123!", name: "Cookie User" });

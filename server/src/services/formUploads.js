@@ -6,7 +6,11 @@ import { fileURLToPath } from "node:url";
 import { FORM_UPLOAD_TYPES, MAX_FORM_UPLOAD_BYTES } from "../config/programmeForms.js";
 
 const routeDir = path.dirname(fileURLToPath(import.meta.url));
-export const FORM_UPLOAD_DIR = path.resolve(routeDir, "..", "..", "uploads", "forms");
+const configuredUploadRoot = process.env.UPLOAD_DIR?.trim();
+export const UPLOAD_ROOT = configuredUploadRoot
+  ? path.resolve(configuredUploadRoot)
+  : path.resolve(routeDir, "..", "..", "uploads");
+export const FORM_UPLOAD_DIR = path.join(UPLOAD_ROOT, "forms");
 
 const STORED_FILENAME_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(pdf|jpg|png)$/i;

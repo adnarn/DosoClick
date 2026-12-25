@@ -226,6 +226,37 @@ describe("catalogue and environment", () => {
     expect(loadConfig(baseTestEnv).enableNimcServices).toBe(false);
   });
 
+  it("configures trusted proxies and upload directory for deployment", () => {
+    const development = loadConfig(baseTestEnv);
+    expect(development.trustProxy).toBe(false);
+    expect(development.uploadDir).toBeUndefined();
+
+    const production = loadConfig({
+      ...baseTestEnv,
+      NODE_ENV: "production",
+      EMAIL_PROVIDER: "resend",
+      RESEND_API_KEY: "re_test_mock_key_never_real",
+      EMAIL_FROM: "DosaClick <no-reply@example.test>",
+      APP_URL: "https://app.example.test",
+    });
+    expect(production.trustProxy).toBe(1);
+
+    expect(loadConfig({ ...baseTestEnv, TRUST_PROXY: "0" }).trustProxy).toBe(false);
+    expect(loadConfig({ ...baseTestEnv, TRUST_PROXY: "2" }).trustProxy).toBe(2);
+    expect(loadConfig({ ...baseTestEnv, TRUST_PROXY: "loopback" }).trustProxy).toBe(
+      "loopback",
+    );
+    expect(
+      loadConfig({ ...baseTestEnv, UPLOAD_DIR: " /data/uploads " }).uploadDir,
+    ).toBe("/data/uploads");
+    expect(
+      loadConfig({
+        ...baseTestEnv,
+        CORS_ORIGINS: " https://app.example.test/ , https://admin.example.test ",
+      }).corsOrigins,
+    ).toEqual(["https://app.example.test", "https://admin.example.test"]);
+  });
+
   it("keeps .env.example free of real provider credentials", () => {
     const envExample = fs.readFileSync(
       new URL("../.env.example", import.meta.url),

@@ -116,22 +116,32 @@ const createUserSchema = z
   })
   .strict();
 
-const isSecure = process.env.NODE_ENV === "production";
+const refreshCookieMaxAge = 7 * 24 * 60 * 60 * 1000; // 7 days
 
-const cookieOptions = {
-  httpOnly: true,
-  secure: isSecure,
-  sameSite: "lax",
-  path: "/",
-  maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
+const cookieOptionsFor = (config, { includeMaxAge = true } = {}) => {
+  const secure = config.nodeEnv === "production";
+  const options = {
+    httpOnly: true,
+    secure,
+    // Production runs behind HTTPS on a different site from the SPA, so the
+    // refresh cookie must be sent on cross-site requests. Secure is mandatory
+    // whenever SameSite=None is used.
+    sameSite: secure ? "none" : "lax",
+    path: "/",
+  };
+  if (includeMaxAge) options.maxAge = refreshCookieMaxAge;
+  return options;
 };
 
-const setRefreshCookie = (res, token) => {
-  res.cookie("refreshToken", token, cookieOptions);
+const setRefreshCookie = (res, token, config) => {
+  res.cookie("refreshToken", token, cookieOptionsFor(config));
 };
 
-const clearRefreshCookie = (res) => {
-  res.clearCookie("refreshToken", { path: "/" });
+const clearRefreshCookie = (res, config) => {
+  res.clearCookie(
+    "refreshToken",
+    cookieOptionsFor(config, { includeMaxAge: false }),
+  );
 };
 
 const authPayload = (user, tokens) => ({
@@ -211,7 +221,7 @@ export const createAuthRouter = (deps) => {
         bcryptRounds: config.bcryptRounds,
       });
       const tokens = await issueTokenPair({ db, config, user });
-      setRefreshCookie(res, tokens.refreshToken);
+      setRefreshCookie(res, tokens.refreshToken, config);
       await logAudit(db, {
         actorId: user._id,
         actorRole: user.role,
@@ -260,7 +270,7 @@ export const createAuthRouter = (deps) => {
 
       await clearFailedLogins(db, user._id);
       const tokens = await issueTokenPair({ db, config, user });
-      setRefreshCookie(res, tokens.refreshToken);
+      setRefreshCookie(res, tokens.refreshToken, config);
       await logAudit(db, {
         actorId: user._id,
         actorRole: user.role,
@@ -288,7 +298,7 @@ export const createAuthRouter = (deps) => {
         config,
         refreshToken,
       });
-      setRefreshCookie(res, rotated.refreshToken);
+      setRefreshCookie(res, rotated.refreshToken, config);
       res.status(200).json(authPayload(rotated.user, rotated));
     }),
   );
@@ -316,7 +326,7 @@ export const createAuthRouter = (deps) => {
           // Ignore revocation errors during logout.
         }
       }
-      clearRefreshCookie(res);
+      clearRefreshCookie(res, config);
       await logAudit(db, {
         actorId: req.user.id,
         actorRole: req.user.role,

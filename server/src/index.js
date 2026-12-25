@@ -72,16 +72,36 @@ const start = async () => {
     });
   });
 
-  const shutdown = async (signal) => {
+  server.on("error", (error) => {
+    logger.error("HTTP server error", { error });
+    process.exit(1);
+  });
+
+  let shuttingDown = false;
+  const shutdown = (signal) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     logger.info("Shutting down server", { signal });
     clearInterval(redactionTimer);
+
+    const forceExit = setTimeout(() => {
+      logger.warn("Forcing shutdown after timeout");
+      server.closeAllConnections?.();
+      process.exit(1);
+    }, 10_000);
+    forceExit.unref?.();
+
     server.close(async () => {
+      clearTimeout(forceExit);
       try {
         await client.close();
+      } catch (error) {
+        logger.warn("Error closing MongoDB client", { error });
       } finally {
         process.exit(0);
       }
     });
+    server.closeIdleConnections?.();
   };
 
   process.on("SIGINT", () => shutdown("SIGINT"));
@@ -89,13 +109,19 @@ const start = async () => {
 };
 
 start().catch((error) => {
-  // Avoid printing raw startup errors or configuration values.
+  // Avoid printing raw startup errors or configuration values. Configuration
+  // validation messages only contain variable names and validation rules.
+  const message = String(error?.message || "");
+  const safeMessage = message.startsWith("Invalid environment configuration")
+    ? message
+    : null;
   process.stderr.write(
     `${JSON.stringify({
       level: "error",
       message: "Failed to start server",
       name: error?.name || "Error",
       code: error?.code || null,
+      ...(safeMessage ? { reason: safeMessage } : {}),
     })}\n`,
   );
   process.exit(1);

@@ -28,13 +28,14 @@ import {
   verifyDownloadSignature,
 } from "../utils/downloadSignature.js";
 import { normalizeFormFields } from "../services/forms.js";
-import { serializeFormUploads } from "../services/formUploads.js";
+import {
+  serializeFormUploads,
+  UPLOAD_ROOT,
+} from "../services/formUploads.js";
 import path from "path";
 import fs from "fs";
-import { fileURLToPath } from "node:url";
 
-const routeDir = path.dirname(fileURLToPath(import.meta.url));
-const uploadDir = path.resolve(routeDir, "..", "..", "uploads");
+const uploadDir = UPLOAD_ROOT;
 if (!fs.existsSync(uploadDir)) {
   fs.mkdirSync(uploadDir, { recursive: true });
 }

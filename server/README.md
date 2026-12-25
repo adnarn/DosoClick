@@ -66,6 +66,57 @@ All configuration comes from environment variables. `.env` is gitignored; only p
 
 Provider placeholders (`*_PROVIDER_BASE_URL`, `*_PROVIDER_API_KEY`) exist only in `.env.example` and are read from `process.env`; no real adapters or credentials are included yet.
 
+## Deploying to Fly.io
+
+The repository root contains `fly.toml` and `server/Dockerfile` (Fly build context is the repository root so the server can import `shared/`).
+
+1. Use a managed MongoDB replica set (MongoDB Atlas works; transactions/ledger operations require a replica set). In Atlas Network Access, allow your Fly app to connect, and use a database user with read/write access. Put the connection string in `MONGODB_URI` as a Fly secret.
+2. Create the app and uploads volume (use the same region as `primary_region` in `fly.toml`, or change it):
+
+   ```bash
+   fly apps create dosaclick-api
+   fly volumes create dosaclick_uploads --region jnb --size 1
+   ```
+
+   If the app name is already taken, choose another name and update `app` in `fly.toml`.
+
+3. Set required production secrets from the repository root. Generate your own values; never commit them:
+
+   ```bash
+   fly secrets set \
+     MONGODB_URI="mongodb+srv://USER:PASSWORD@cluster.example.mongodb.net/dosaclick?retryWrites=true&w=majority" \
+     JWT_ACCESS_SECRET="$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))")" \
+     JWT_REFRESH_SECRET="$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))")" \
+     IDENTIFIER_HASH_SECRET="$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))")" \
+     FIELD_ENCRYPTION_KEY="$(node -e "console.log(require('crypto').randomBytes(16).toString('hex'))")" \
+     RESEND_API_KEY="re_your_resend_api_key" \
+     EMAIL_FROM="DosaClick <no-reply@your-verified-domain>" \
+     APP_URL="https://your-frontend-domain" \
+     CORS_ORIGINS="https://your-frontend-domain"
+   ```
+
+   `FIELD_ENCRYPTION_KEY` must be exactly 32 bytes (`randomBytes(16).toString("hex")` produces 32 ASCII characters). Add `MONGODB_DB_NAME` only if your connection string does not include the database name. If enabling Monnify, set `MONNIFY_API_KEY`, `MONNIFY_SECRET_KEY`, and `MONNIFY_CONTRACT_CODE` together; keep `MONNIFY_BASE_URL` as the sandbox or live Monnify host.
+
+   On PowerShell, generate secrets with:
+
+   ```powershell
+   node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+   node -e "console.log(require('crypto').randomBytes(16).toString('hex'))"
+   ```
+
+4. Point the client at the Fly API by building it with `VITE_API_URL=https://<your-fly-app>.fly.dev/api`. `CORS_ORIGINS` must list the exact frontend origin(s), and `APP_URL` is used in email links. The API always runs `NODE_ENV=production` with Resend email, HTTPS-only `Secure; SameSite=None` refresh cookies, and `TRUST_PROXY=1` so rate limiting sees the real client IP behind Fly's proxy.
+
+5. Deploy from the repository root and verify:
+
+   ```bash
+   fly deploy
+   fly status
+   fly logs
+   curl https://<your-fly-app>.fly.dev/health
+   ```
+
+The app writes uploaded files under `/data/uploads` on the `dosaclick_uploads` volume, so uploads survive restarts and deploys. Keep the app at a single machine (`fly scale count 1`); local disk uploads are not shared across multiple machines.
+
 ## Seed script
 
 ```bash

@@ -12,6 +12,8 @@ const rawEnvSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   HOST: z.string().min(1).default("127.0.0.1"),
   PORT: z.coerce.number().int().min(0).max(65535).default(4000),
+  UPLOAD_DIR: z.string().optional(),
+  TRUST_PROXY: z.string().optional(),
   MONGODB_URI: z
     .string()
     .min(1, "MONGODB_URI is required.")
@@ -53,6 +55,16 @@ const rawEnvSchema = z.object({
 
 const formatIssues = (issues) =>
   issues.map((issue) => `${issue.path.join(".") || "env"}: ${issue.message}`);
+
+const parseTrustProxy = (value, nodeEnv) => {
+  const raw = String(value ?? "").trim();
+  if (!raw) return nodeEnv === "production" ? 1 : false;
+  const lower = raw.toLowerCase();
+  if (lower === "false" || lower === "0") return false;
+  if (lower === "true") return true;
+  if (/^\d+$/.test(raw)) return Number(raw);
+  return raw;
+};
 
 /**
  * Load and validate server configuration from environment variables.
@@ -160,7 +172,7 @@ export const loadConfig = (env = process.env) => {
 
   const corsOrigins = (data.CORS_ORIGINS || "")
     .split(",")
-    .map((origin) => origin.trim())
+    .map((origin) => origin.trim().replace(/\/+$/, ""))
     .filter(Boolean);
   if (
     data.NODE_ENV === "development" &&
@@ -173,6 +185,8 @@ export const loadConfig = (env = process.env) => {
     nodeEnv: data.NODE_ENV,
     host: data.HOST,
     port: data.PORT,
+    uploadDir: data.UPLOAD_DIR?.trim() || undefined,
+    trustProxy: parseTrustProxy(data.TRUST_PROXY, data.NODE_ENV),
     mongoUri: data.MONGODB_URI,
     mongoDbName: data.MONGODB_DB_NAME,
     jwt: {

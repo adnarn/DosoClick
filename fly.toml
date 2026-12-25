@@ -1,0 +1,44 @@
+app = "dosaclick-api"
+primary_region = "jnb"
+
+[build]
+  dockerfile = "server/Dockerfile"
+
+[env]
+  NODE_ENV = "production"
+  HOST = "0.0.0.0"
+  PORT = "8080"
+  TRUST_PROXY = "1"
+  UPLOAD_DIR = "/data/uploads"
+  EMAIL_PROVIDER = "resend"
+  LOG_LEVEL = "info"
+  ENABLE_NIMC_SERVICES = "false"
+  PROVIDER_MODE = "mock"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+  processes = ["app"]
+
+[[http_service.checks]]
+  interval = "15s"
+  timeout = "5s"
+  grace_period = "20s"
+  method = "GET"
+  path = "/health"
+
+# Persistent storage for programme form uploads and staff completion files.
+# The volume must exist in primary_region before deploying:
+#   fly volumes create dosaclick_uploads --region jnb --size 1
+# Keep the app at one machine because uploads are stored on this volume.
+[[mounts]]
+  source = "dosaclick_uploads"
+  destination = "/data"
+
+[[vm]]
+  cpu_kind = "shared"
+  cpus = 1
+  memory = "512mb"

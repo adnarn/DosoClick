@@ -116,6 +116,7 @@ export const serializeForm = (form) => ({
   title: form.title,
   description: form.description || "",
   instructions: form.instructions || "",
+  turnaroundText: form.turnaroundText || "",
   price: Number(form.price) || 0,
   currency: form.currency || "NGN",
   status: form.status,

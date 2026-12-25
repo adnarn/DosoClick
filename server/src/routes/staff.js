@@ -503,6 +503,12 @@ export const createStaffRouter = (deps) => {
           slug: request.formSlug,
           version: request.formVersion ?? null,
           title: request.formTitle || request.serviceName || null,
+          fields: inputsSchema.map((entry) => ({
+            key: entry.name,
+            label: entry.label || entry.name,
+            type: entry.type,
+            sensitive: Boolean(entry.sensitive),
+          })),
           uploads: serializeFormUploads(request.formUploads || []),
         };
       } else {

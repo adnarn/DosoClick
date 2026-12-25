@@ -30,6 +30,8 @@ import {
   refundFailedRequest,
 } from "../services/serviceRequests.js";
 import { displayServiceInputs } from "../utils/encryption.js";
+import { normalizeFormFields } from "../services/forms.js";
+import { serializeFormUploads } from "../services/formUploads.js";
 import { resetUserPassword } from "../services/emailVerification.js";
 import { serializeAuditLog } from "../services/audit.js";
 import { syncReservedAccountTransactions } from "../services/monnifyPayments.js";
@@ -188,6 +190,17 @@ const serializeAdminRequest = (doc, usersById, pendingTooLongCutoff) => {
   const user = usersById.get(toObjectIdString(doc.userId));
   const assignedToId = toObjectIdString(doc.claimedBy);
   const assignedTo = assignedToId ? usersById.get(assignedToId) : null;
+  const formFields = doc.formSlug
+    ? normalizeFormFields({ fields: doc.formFields || [] }).map((entry) => ({
+        key: entry.key,
+        label: entry.label,
+        type: entry.type,
+        sensitive: Boolean(entry.sensitive),
+      }))
+    : [];
+  const formUploads = doc.formSlug
+    ? serializeFormUploads(doc.formUploads || [])
+    : [];
 
   return {
     id,
@@ -199,6 +212,19 @@ const serializeAdminRequest = (doc, usersById, pendingTooLongCutoff) => {
     userEmail: user?.email || null,
     status: doc.status,
     maskedInputs: displayServiceInputs(doc.maskedInputs || {}),
+    form: doc.formSlug
+      ? {
+          slug: doc.formSlug,
+          title: doc.formTitle || doc.serviceName || null,
+          version: doc.formVersion ?? null,
+          fields: formFields,
+          uploads: formUploads,
+        }
+      : null,
+    formSlug: doc.formSlug || null,
+    formVersion: doc.formVersion ?? null,
+    formTitle: doc.formTitle || null,
+    uploads: formUploads,
     price: doc.amount ?? doc.price ?? null,
     assignedTo: assignedToId
       ? {
@@ -358,6 +384,11 @@ export const createAdminRouter = (deps) => {
         error: 1,
         note: 1,
         refundReference: 1,
+        formSlug: 1,
+        formVersion: 1,
+        formTitle: 1,
+        formFields: 1,
+        formUploads: 1,
         createdAt: 1,
         updatedAt: 1,
       };
@@ -418,6 +449,11 @@ export const createAdminRouter = (deps) => {
         error: 1,
         note: 1,
         refundReference: 1,
+        formSlug: 1,
+        formVersion: 1,
+        formTitle: 1,
+        formFields: 1,
+        formUploads: 1,
         createdAt: 1,
         updatedAt: 1,
       };

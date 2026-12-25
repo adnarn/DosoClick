@@ -115,6 +115,8 @@ export const DEFAULT_NYSC_FORM = {
     "Submit your NYSC registration details and supporting documents for review and assistance.",
   instructions:
     "Complete every required field and upload clear supporting documents. The applicant must attend in person for biometric capture. DosaClick staff will contact you with appointment details after reviewing your submission. Fields marked sensitive are encrypted and masked in listings and receipts.",
+  turnaroundText:
+    "Most applications are reviewed within 24-48 hours. We will contact you to schedule your in-person biometric capture.",
   price: 2500,
   status: "draft",
   version: 1,
@@ -317,3 +319,82 @@ export const cloneDefaultForm = (definition) => ({
     options: Array.isArray(entry.options) ? [...entry.options] : [],
   })),
 });
+
+const fieldSearchText = (entry) => {
+  const label = typeof entry?.label === "string" ? entry.label : "";
+  const key = typeof (entry?.key || entry?.name) === "string"
+    ? entry.key || entry.name
+    : "";
+  return [label, key]
+    .join(" ")
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/[_\-]+/g, " ")
+    .toLowerCase();
+};
+
+const BLOCKED_FIELD_PATTERNS = [
+  /\bpassword\b/,
+  /\bpasscode\b/,
+  /\bpasswd\b/,
+  /\bpin\b/,
+  /\bcard\b/,
+  /\bcardholder\b/,
+  /\bcvv\b/,
+  /\bcvc\b/,
+];
+
+/**
+ * Password, PIN and card fields must never be created through the form
+ * builder, regardless of the selected field type.
+ */
+export const isBlockedFormField = (entry) => {
+  const text = fieldSearchText(entry);
+  return BLOCKED_FIELD_PATTERNS.some((pattern) => pattern.test(text));
+};
+
+/**
+ * NIN and BVN values are always treated as sensitive regardless of what the
+ * builder sends.
+ */
+export const isAlwaysSensitiveFormField = (entry) => {
+  const text = fieldSearchText(entry);
+  return (
+    /\bnin\b/.test(text) ||
+    /\bnational identification number\b/.test(text) ||
+    /\bbvn\b/.test(text) ||
+    /\bbank verification number\b/.test(text)
+  );
+};
+
+const KEY_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+
+export const generateFormFieldKey = (label, usedKeys = new Set()) => {
+  const normalized = String(label ?? "")
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/[^A-Za-z0-9]+/g, " ")
+    .trim();
+  const words = normalized ? normalized.split(/\s+/) : [];
+  let base = words
+    .map((word, index) =>
+      index === 0
+        ? word.toLowerCase()
+        : `${word.charAt(0).toUpperCase()}${word.slice(1).toLowerCase()}`,
+    )
+    .join("");
+  if (!base) base = "field";
+  if (!/^[A-Za-z]/.test(base)) base = `field${base}`;
+  base = base.slice(0, 56);
+  if (!KEY_PATTERN.test(base)) base = "field";
+
+  let candidate = base;
+  let suffix = 2;
+  while (usedKeys.has(candidate)) {
+    candidate = `${base}${suffix}`;
+    suffix += 1;
+  }
+  return candidate;
+};

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { ChevronLeft, ChevronRight, RefreshCw, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Download, RefreshCw, X } from "lucide-react";
 import { toast } from "react-toastify";
 
 import { useApi } from "@/contexts/ApiContext";
@@ -331,6 +331,17 @@ export default function AdminRequestsPage() {
   const failureReasons = Array.isArray(catalogueService?.failureReasons)
     ? catalogueService.failureReasons
     : [];
+  const requestFormFields = Array.isArray(request?.form?.fields)
+    ? request.form.fields
+    : [];
+  const requestFormFieldLabels = new Map(
+    requestFormFields.map((entry) => [entry.key, entry.label || entry.key]),
+  );
+  const requestUploads = Array.isArray(request?.uploads)
+    ? request.uploads
+    : Array.isArray(request?.form?.uploads)
+      ? request.form.uploads
+      : [];
 
   return (
     <div className="flex flex-col gap-5">
@@ -588,6 +599,132 @@ export default function AdminRequestsPage() {
                   <div className="col-span-2"><dt className="text-xs text-muted">Masked inputs</dt><dd className="mt-1 break-words text-ink">{Object.entries(request.maskedInputs || {}).map(([key, value]) => `${key}: ${value}`).join(" · ") || "—"}</dd></div>
                 </dl>
 
+                {requestFormFields.length > 0 && (
+                  <section
+                    aria-label="Submitted form fields"
+                    className="mt-5 rounded-xl border border-line bg-surface p-4"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="font-semibold text-ink">
+                        Submitted form fields
+                      </h4>
+                      <span className="text-xs text-muted">
+                        {request.form?.title || request.formTitle || "Form"}
+                        {request.form?.version !== null &&
+                        request.form?.version !== undefined
+                          ? ` · v${request.form.version}`
+                          : request.formVersion !== null &&
+                              request.formVersion !== undefined
+                            ? ` · v${request.formVersion}`
+                            : ""}
+                      </span>
+                    </div>
+                    <dl className="mt-3 space-y-2 text-sm">
+                      {requestFormFields
+                        .filter((field) => field.type !== "file")
+                        .map((field) => (
+                          <div
+                            key={field.key}
+                            className="flex flex-wrap justify-between gap-2 border-b border-line/60 pb-2 last:border-b-0 last:pb-0"
+                          >
+                            <dt className="text-xs text-muted">
+                              {field.label || field.key}
+                              {field.sensitive ? (
+                                <span className="ml-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-amber-400">
+                                  Sensitive
+                                </span>
+                              ) : null}
+                            </dt>
+                            <dd className="break-all text-right font-medium text-ink">
+                              {request.maskedInputs?.[field.key] !== undefined
+                                ? String(request.maskedInputs[field.key])
+                                : "Not provided"}
+                            </dd>
+                          </div>
+                        ))}
+                    </dl>
+
+                    {requestUploads.length > 0 && (
+                      <div className="mt-4 border-t border-line pt-3">
+                        <h5 className="text-xs font-semibold uppercase tracking-wide text-muted">
+                          Uploaded files
+                        </h5>
+                        <ul className="mt-2 space-y-2">
+                          {requestUploads.map((upload) => (
+                            <li
+                              key={upload.id}
+                              className="flex flex-wrap items-center justify-between gap-2 text-sm"
+                            >
+                              <span className="text-ink">
+                                {requestFormFieldLabels.get(upload.fieldKey) ||
+                                  upload.fieldKey}
+                                {upload.sensitive ? (
+                                  <span className="ml-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-amber-400">
+                                    Sensitive file
+                                  </span>
+                                ) : null}
+                              </span>
+                              {upload.deleted ? (
+                                <span className="text-xs text-muted">
+                                  Deleted
+                                </span>
+                              ) : upload.downloadUrl ? (
+                                <a
+                                  href={upload.downloadUrl}
+                                  className="inline-flex items-center gap-1 text-xs font-medium text-accent hover:underline"
+                                >
+                                  <Download size={13} />
+                                  Download file
+                                </a>
+                              ) : (
+                                <span className="text-xs text-muted">
+                                  Unavailable
+                                </span>
+                              )}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </section>
+                )}
+
+                {requestFormFields.length === 0 &&
+                  requestUploads.length > 0 && (
+                    <section
+                      aria-label="Uploaded files"
+                      className="mt-5 rounded-xl border border-line bg-surface p-4"
+                    >
+                      <h4 className="font-semibold text-ink">Uploaded files</h4>
+                      <ul className="mt-2 space-y-2">
+                        {requestUploads.map((upload) => (
+                          <li
+                            key={upload.id}
+                            className="flex flex-wrap items-center justify-between gap-2 text-sm"
+                          >
+                            <span className="text-ink">
+                              {requestFormFieldLabels.get(upload.fieldKey) ||
+                                upload.fieldKey}
+                            </span>
+                            {upload.downloadUrl && !upload.deleted ? (
+                              <a
+                                href={upload.downloadUrl}
+                                className="inline-flex items-center gap-1 text-xs font-medium text-accent hover:underline"
+                              >
+                                <Download size={13} />
+                                Download file
+                              </a>
+                            ) : (
+                              <span className="text-xs text-muted">
+                                Unavailable
+                              </span>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    </section>
+                  )}
+
                 {adminChecklist.length > 0 && (
                   <section
                     aria-label="Admin checklist"
@@ -806,7 +943,9 @@ export default function AdminRequestsPage() {
                     <dl className="mt-2 space-y-2 text-sm">
                       {Object.entries(fullInputs).map(([key, value]) => (
                         <div key={key}>
-                          <dt className="text-xs text-muted">{key}</dt>
+                          <dt className="text-xs text-muted">
+                            {requestFormFieldLabels.get(key) || key}
+                          </dt>
                           <dd className="break-all text-ink">{String(value)}</dd>
                         </div>
                       ))}

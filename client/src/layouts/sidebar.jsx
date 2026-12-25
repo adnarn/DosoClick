@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useMemo, useState } from "react";
+import { forwardRef, useContext, useEffect, useMemo, useState } from "react";
 import { NavLink, useLocation } from "react-router-dom";
 import {
   ChevronDown,
@@ -28,6 +28,7 @@ import logoLight from "@/assets/logo-light.svg";
 import logoDark from "@/assets/logo-dark.svg";
 
 import PropTypes from "prop-types";
+import ApiContext from "@/contexts/ApiContext";
 import { useAuth } from "@/contexts/AuthContext";
 
 export const SIDEBAR_OPEN_KEY = "dosaclick.sidebar.openCategories";
@@ -77,6 +78,7 @@ const writeOpenCategories = (ids) => {
 
 export const Sidebar = forwardRef(({ collapsed, onNavigate }, ref) => {
   const { currentUser, logout } = useAuth();
+  const api = useContext(ApiContext);
   const location = useLocation();
   const role = currentUser?.role || "user";
   const isTeamRole = role === "admin" || role === "staff";
@@ -85,6 +87,7 @@ export const Sidebar = forwardRef(({ collapsed, onNavigate }, ref) => {
       ? [
           { to: "/admin", label: "Overview", icon: LayoutDashboard, end: true },
           { to: "/admin/requests", label: "Requests", icon: List },
+          { to: "/admin/forms", label: "Forms", icon: FileText },
           { to: "/admin/users", label: "Users", icon: Users },
           { to: "/admin/staff", label: "Staff", icon: User },
           { to: "/admin/wallet", label: "Wallet & Refunds", icon: Wallet },
@@ -103,6 +106,7 @@ export const Sidebar = forwardRef(({ collapsed, onNavigate }, ref) => {
   const activeCategoryId = activeService?.category || null;
 
   const [query, setQuery] = useState("");
+  const [programmeForms, setProgrammeForms] = useState([]);
   const [openCategories, setOpenCategories] = useState(() => {
     const stored = readOpenCategories();
     if (activeCategoryId && !stored.includes(activeCategoryId)) {
@@ -110,6 +114,32 @@ export const Sidebar = forwardRef(({ collapsed, onNavigate }, ref) => {
     }
     return stored;
   });
+
+  useEffect(() => {
+    let active = true;
+    if (isTeamRole || !api?.get) {
+      setProgrammeForms([]);
+      return undefined;
+    }
+    Promise.resolve(api.get("/forms"))
+      .then((response) => {
+        if (!active) return;
+        const openForms = (Array.isArray(response?.forms) ? response.forms : [])
+          .filter((form) => form?.status === "open" && form?.slug)
+          .map((form) => ({
+            id: form.id || form.slug,
+            slug: form.slug,
+            title: form.title || form.slug,
+          }));
+        setProgrammeForms(openForms);
+      })
+      .catch(() => {
+        if (active) setProgrammeForms([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [api, isTeamRole, location.pathname]);
 
   // Auto-expand (and remember) the category for the active route.
   useEffect(() => {
@@ -166,6 +196,17 @@ export const Sidebar = forwardRef(({ collapsed, onNavigate }, ref) => {
       }))
       .filter((category) => category.services.length > 0);
   }, [normalizedQuery, roleCategories]);
+
+  const visibleProgrammeForms = useMemo(() => {
+    if (!normalizedQuery) return programmeForms;
+    return programmeForms.filter((form) =>
+      [form.title, form.slug].some((text) =>
+        String(text || "")
+          .toLowerCase()
+          .includes(normalizedQuery),
+      ),
+    );
+  }, [normalizedQuery, programmeForms]);
 
   const renderCollapsedService = (service) => {
     const Icon = service.icon;
@@ -395,6 +436,35 @@ export const Sidebar = forwardRef(({ collapsed, onNavigate }, ref) => {
           {!collapsed && <span className="truncate">Dashboard</span>}
         </NavLink>
 
+        {!collapsed && visibleProgrammeForms.length > 0 && (
+          <div className="mt-2 w-full" aria-label="Programmes">
+            <p className="px-3 py-2 text-[11px] font-semibold uppercase tracking-[0.16em] text-muted">
+              Programmes
+            </p>
+            <div className="ml-3 space-y-0.5 border-l border-line/70 pl-2">
+              {visibleProgrammeForms.map((form) => (
+                <NavLink
+                  key={form.id}
+                  to={`/forms/${encodeURIComponent(form.slug)}`}
+                  onClick={onNavigate}
+                  aria-label={form.title}
+                  className={({ isActive }) =>
+                    cn(
+                      "group flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface",
+                      isActive
+                        ? "bg-accent text-white shadow-lg shadow-accent/20"
+                        : "text-muted hover:bg-surface-2 hover:text-ink",
+                    )
+                  }
+                >
+                  <FileText size={16} className="flex-shrink-0" />
+                  <span className="min-w-0 flex-1 truncate">{form.title}</span>
+                </NavLink>
+              ))}
+            </div>
+          </div>
+        )}
+
         {collapsed
           ? roleCategories.map((category) => {
               const CategoryIcon = category.icon;
@@ -472,9 +542,12 @@ export const Sidebar = forwardRef(({ collapsed, onNavigate }, ref) => {
               );
             })}
 
-        {!collapsed && normalizedQuery && visibleCategories.length === 0 && (
-          <p className="px-3 py-4 text-sm text-muted">No services found.</p>
-        )}
+        {!collapsed &&
+          normalizedQuery &&
+          visibleCategories.length === 0 &&
+          visibleProgrammeForms.length === 0 && (
+            <p className="px-3 py-4 text-sm text-muted">No services found.</p>
+          )}
           </>
         )}
       </nav>

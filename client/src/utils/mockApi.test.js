@@ -16,6 +16,61 @@ describe("mock dashboard data", () => {
     expect(txResponse.transactions[0].title).toMatch(/demo|fake/i);
   });
 
+  it("returns only open forms from mock admin actions and keeps server-side versioning", async () => {
+    resetMockState();
+    const created = await mockRequest("/admin/forms", {
+      method: "POST",
+      body: {
+        title: "Mock Grant",
+        price: 500,
+        fields: [
+          { label: "NIN", type: "text" },
+          { label: "Full name", type: "text" },
+        ],
+      },
+    });
+    expect(created.form.status).toBe("draft");
+    expect(created.form.version).toBe(1);
+    expect(created.form.fields[0]).toMatchObject({
+      key: "nin",
+      sensitive: true,
+    });
+
+    const blocked = await mockRequest("/admin/forms", {
+      method: "POST",
+      body: {
+        title: "Blocked",
+        fields: [{ label: "Card number", type: "text" }],
+      },
+    }).catch((error) => error);
+    expect(blocked.code).toBe("BLOCKED_FIELD");
+
+    const opened = await mockRequest(`/admin/forms/${created.form.id}/open`, {
+      method: "POST",
+    });
+    expect(opened.form.status).toBe("open");
+
+    const updated = await mockRequest(`/admin/forms/${created.form.id}`, {
+      method: "PATCH",
+      body: {
+        price: 1000,
+        fields: created.form.fields,
+      },
+    });
+    expect(updated.form.version).toBe(2);
+    expect(updated.form.price).toBe(1000);
+
+    const list = await mockRequest("/admin/forms");
+    expect(list.forms.find((form) => form.id === created.form.id)).toMatchObject(
+      {
+        status: "open",
+        price: 1000,
+        version: 2,
+        submissionCount: 0,
+      },
+    );
+  });
+
   it("uses only obviously fake reserved-account data in mock mode", async () => {
     resetMockState();
     const empty = await mockRequest("/wallet/account");

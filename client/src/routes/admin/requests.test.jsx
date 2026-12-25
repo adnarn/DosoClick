@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import AdminRequestsPage from "./requests";
@@ -272,6 +272,102 @@ describe("admin service requests page", () => {
     fireEvent.click(screen.getByRole("button", { name: "Confirm and view inputs" }));
 
     expect(await screen.findByText("FULL-INPUT-VALUE")).toBeTruthy();
+    expect(get).toHaveBeenCalledWith("/staff/queue/request-1/inputs");
+  });
+
+  it("shows labelled form fields and uploaded files and logs full input views", async () => {
+    const request = {
+      ...makeRequest("processing"),
+      serviceId: "form:community-grant",
+      serviceName: "Community Support Grant",
+      formSlug: "community-grant",
+      formTitle: "Community Support Grant",
+      formVersion: 2,
+      maskedInputs: {
+        applicantName: "Ada Lovelace",
+        nin: "12*******01",
+        supportingDocument: "[file uploaded]",
+      },
+      form: {
+        slug: "community-grant",
+        title: "Community Support Grant",
+        version: 2,
+        fields: [
+          {
+            key: "applicantName",
+            label: "Applicant legal name",
+            type: "text",
+            sensitive: false,
+          },
+          {
+            key: "nin",
+            label: "NIN",
+            type: "text",
+            sensitive: true,
+          },
+          {
+            key: "supportingDocument",
+            label: "Supporting document",
+            type: "file",
+            sensitive: false,
+          },
+        ],
+        uploads: [
+          {
+            id: "upload-1",
+            fieldKey: "supportingDocument",
+            mimeType: "application/pdf",
+            size: 128,
+            sensitive: false,
+            deleted: false,
+            createdAt: "2026-01-05T09:05:00.000Z",
+            downloadUrl: "/api/forms/uploads/abc123",
+          },
+        ],
+      },
+      uploads: [
+        {
+          id: "upload-1",
+          fieldKey: "supportingDocument",
+          mimeType: "application/pdf",
+          size: 128,
+          sensitive: false,
+          deleted: false,
+          createdAt: "2026-01-05T09:05:00.000Z",
+          downloadUrl: "/api/forms/uploads/abc123",
+        },
+      ],
+    };
+    const { get } = renderPage(request);
+    await openDetails();
+
+    const section = await screen.findByRole("region", {
+      name: "Submitted form fields",
+    });
+    expect(within(section).getByText("Applicant legal name")).toBeTruthy();
+    expect(within(section).getByText("Ada Lovelace")).toBeTruthy();
+    expect(within(section).getByText("NIN")).toBeTruthy();
+    expect(within(section).getByText("Sensitive")).toBeTruthy();
+    expect(within(section).getByText("Supporting document")).toBeTruthy();
+    expect(
+      within(section)
+        .getByRole("link", { name: "Download file" })
+        .getAttribute("href"),
+    ).toBe("/api/forms/uploads/abc123");
+    expect(section.textContent).not.toContain("FULL-INPUT-VALUE");
+
+    fireEvent.click(screen.getByRole("button", { name: "View full inputs" }));
+    expect(
+      await screen.findByText(/this access is recorded in the audit log/i),
+    ).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Confirm and view inputs" }),
+    );
+    const fullInputs = await screen.findByRole("region", {
+      name: "Full request inputs",
+    });
+    expect(within(fullInputs).getByText("NIN")).toBeTruthy();
+    expect(within(fullInputs).getByText("FULL-INPUT-VALUE")).toBeTruthy();
     expect(get).toHaveBeenCalledWith("/staff/queue/request-1/inputs");
   });
 

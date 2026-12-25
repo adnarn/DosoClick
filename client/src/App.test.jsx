@@ -31,6 +31,7 @@ vi.mock("@/routes/admin/dashboard", async () => {
     default: () => React.createElement(Outlet),
     AdminOverviewPage: () => React.createElement("div", null, "Admin overview"),
     AdminRequestsPage: () => null,
+    AdminFormsPage: () => null,
     AdminUsersPage: () => null,
     AdminStaffPage: () => null,
     AdminWalletPage: () => null,

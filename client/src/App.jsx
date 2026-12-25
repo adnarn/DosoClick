@@ -30,6 +30,7 @@ import StaffQueuePage from "@/routes/staff/queue";
 import ProgrammeFormPage from "@/routes/forms/ProgrammeFormPage";
 import AdminDashboardPage, {
     AdminAuditPage,
+    AdminFormsPage,
     AdminOverviewPage,
     AdminRequestsPage,
     AdminServicesPage,
@@ -147,6 +148,7 @@ export const appRoutes = [
                     children: [
                         { index: true, element: <AdminOverviewPage /> },
                         { path: "requests", element: <AdminRequestsPage /> },
+                        { path: "forms", element: <AdminFormsPage /> },
                         { path: "users", element: <AdminUsersPage /> },
                         { path: "staff", element: <AdminStaffPage /> },
                         { path: "wallet", element: <AdminWalletPage /> },

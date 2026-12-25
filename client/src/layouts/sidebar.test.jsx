@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
-import { render, screen, fireEvent, cleanup } from "@testing-library/react";
+import { render, screen, fireEvent, cleanup, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
+import ApiContext from "@/contexts/ApiContext";
 import { AuthContext } from "@/contexts/AuthContext";
 import { Sidebar, SIDEBAR_OPEN_KEY } from "@/layouts/sidebar";
 
@@ -18,18 +19,25 @@ afterEach(() => {
 
 const renderSidebar = (
   user,
-  { collapsed = false, initialEntry = "/" } = {},
+  { collapsed = false, initialEntry = "/", api } = {},
 ) => {
   const logout = vi.fn();
+  const content = (
+    <AuthContext.Provider value={{ currentUser: user, logout }}>
+      <Sidebar
+        collapsed={collapsed}
+        onNavigate={vi.fn()}
+      />
+    </AuthContext.Provider>
+  );
 
   render(
     <MemoryRouter initialEntries={[initialEntry]}>
-      <AuthContext.Provider value={{ currentUser: user, logout }}>
-        <Sidebar
-          collapsed={collapsed}
-          onNavigate={vi.fn()}
-        />
-      </AuthContext.Provider>
+      {api ? (
+        <ApiContext.Provider value={api}>{content}</ApiContext.Provider>
+      ) : (
+        content
+      )}
     </MemoryRouter>,
   );
 
@@ -216,6 +224,7 @@ describe("Sidebar", () => {
     [
       "Overview",
       "Requests",
+      "Forms",
       "Users",
       "Staff",
       "Wallet & Refunds",
@@ -248,5 +257,71 @@ describe("Sidebar", () => {
     expect(screen.queryByLabelText("Search services")).toBeNull();
     expect(screen.queryByRole("link", { name: "Dashboard" })).toBeNull();
     expect(screen.queryByRole("link", { name: "NIN Verification" })).toBeNull();
+  });
+
+  it("shows a Programmes group with only open forms to clients", async () => {
+    const get = vi.fn(async (path) => {
+      expect(path).toBe("/forms");
+      return {
+        forms: [
+          {
+            id: "form-open",
+            slug: "open-grant",
+            title: "Open Grant Application",
+            status: "open",
+          },
+          {
+            id: "form-draft",
+            slug: "draft-grant",
+            title: "Draft Grant Application",
+            status: "draft",
+          },
+          {
+            id: "form-closed",
+            slug: "closed-grant",
+            title: "Closed Grant Application",
+            status: "closed",
+          },
+        ],
+      };
+    });
+
+    renderSidebar({ role: "user" }, { api: { get } });
+
+    const link = await screen.findByRole("link", {
+      name: "Open Grant Application",
+    });
+    expect(link.getAttribute("href")).toBe("/forms/open-grant");
+    expect(screen.getByText("Programmes")).toBeTruthy();
+    expect(get).toHaveBeenCalledWith("/forms");
+    expect(
+      screen.queryByRole("link", { name: "Draft Grant Application" }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("link", { name: "Closed Grant Application" }),
+    ).toBeNull();
+  });
+
+  it("does not show programme forms to staff or admins", async () => {
+    const get = vi.fn(async () => ({
+      forms: [
+        {
+          id: "form-open",
+          slug: "open-grant",
+          title: "Open Grant Application",
+          status: "open",
+        },
+      ],
+    }));
+
+    renderSidebar({ role: "staff" }, { api: { get } });
+    await waitFor(() => {
+      expect(screen.getByRole("link", { name: "Queue" })).toBeTruthy();
+    });
+    expect(screen.queryByText("Programmes")).toBeNull();
+    expect(
+      screen.queryByRole("link", { name: "Open Grant Application" }),
+    ).toBeNull();
+    expect(get).not.toHaveBeenCalled();
   });
 });

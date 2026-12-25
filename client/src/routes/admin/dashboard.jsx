@@ -7,10 +7,12 @@ import { cn } from "@/utils/cn";
 import ManagedUsersSection from "@/components/ManagedUsersSection";
 
 export { default as AdminRequestsPage } from "./requests";
+export { default as AdminFormsPage } from "./forms";
 
 const ADMIN_SECTIONS = [
   { to: "/admin", label: "Overview", end: true },
   { to: "/admin/requests", label: "Requests" },
+  { to: "/admin/forms", label: "Forms" },
   { to: "/admin/users", label: "Users" },
   { to: "/admin/staff", label: "Staff" },
   { to: "/admin/wallet", label: "Wallet & Refunds" },

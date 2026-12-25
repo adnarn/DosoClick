@@ -97,6 +97,8 @@ const MOCK_NYSC_FORM = {
     "Submit your NYSC registration details and supporting documents for review and assistance.",
   instructions:
     "Complete every required field and upload clear supporting documents. The applicant must attend in person for biometric capture. DosaClick staff will contact you with appointment details after reviewing your submission. Fields marked sensitive are encrypted and masked in listings and receipts.",
+  turnaroundText:
+    "Most applications are reviewed within 24-48 hours. We will contact you to schedule your in-person biometric capture.",
   price: 2500,
   currency: "NGN",
   status: "draft",
@@ -287,6 +289,145 @@ export const resetMockState = () => {
 resetMockState();
 
 const getMockForm = (slug) => mockForms.find((form) => form.slug === slug);
+
+const mockFormStatusMessage = (status) =>
+  status === "draft"
+    ? "This form is not yet open for submissions."
+    : status === "closed"
+      ? "This form is closed for submissions."
+      : null;
+
+const serializeMockForm = (form) => ({
+  ...form,
+  turnaroundText: form.turnaroundText || "",
+  acceptingSubmissions: form.status === "open",
+  statusMessage: mockFormStatusMessage(form.status),
+  fields: (form.fields || []).map((entry) => ({
+    ...entry,
+    options: [...(entry.options || [])],
+  })),
+});
+
+const serializeMockAdminForm = (form) => ({
+  ...serializeMockForm(form),
+  submissionCount: mockFormSubmissions.filter(
+    (entry) => entry.formSlug === form.slug,
+  ).length,
+});
+
+const mockSlugify = (value) =>
+  String(value || "")
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 70) || "programme-form";
+
+const mockFieldKey = (label, usedKeys) => {
+  const words = String(label || "")
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/[^A-Za-z0-9]+/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  let base =
+    words
+      .map((word, index) =>
+        index === 0
+          ? word.toLowerCase()
+          : `${word.charAt(0).toUpperCase()}${word.slice(1).toLowerCase()}`,
+      )
+      .join("") || "field";
+  if (!/^[A-Za-z]/.test(base)) base = `field${base}`;
+  base = base.slice(0, 56);
+  let candidate = base;
+  let suffix = 2;
+  while (usedKeys.has(candidate)) {
+    candidate = `${base}${suffix}`;
+    suffix += 1;
+  }
+  return candidate;
+};
+
+const mockIsBlockedField = (field) =>
+  /\b(password|passcode|passwd|pin|card|cardholder|cvv|cvc)\b/i.test(
+    `${field?.label || ""} ${field?.key || ""}`,
+  );
+
+const mockIsAlwaysSensitive = (field) =>
+  /\b(nin|bvn|national identification number|bank verification number)\b/i.test(
+    `${field?.label || ""} ${field?.key || ""}`,
+  );
+
+const normalizeMockAdminFields = (rawFields, existingFields = []) => {
+  if (!Array.isArray(rawFields)) {
+    throw new ApiError({
+      status: 400,
+      code: "VALIDATION_ERROR",
+      message: "Fields must be a list.",
+    });
+  }
+  const existingByKey = new Map(
+    (existingFields || []).map((entry) => [entry.key, entry]),
+  );
+  const usedKeys = new Set(existingByKey.keys());
+  return rawFields.map((entry) => {
+    const label = String(entry?.label || "").trim();
+    if (!label) {
+      throw new ApiError({
+        status: 400,
+        code: "VALIDATION_ERROR",
+        message: "Each field requires a label.",
+      });
+    }
+    const candidateKey =
+      typeof entry.key === "string" && existingByKey.has(entry.key)
+        ? entry.key
+        : "";
+    if (mockIsBlockedField({ label, key: candidateKey })) {
+      throw new ApiError({
+        status: 400,
+        code: "BLOCKED_FIELD",
+        message:
+          "Password, PIN, and card fields are not allowed on programme forms.",
+      });
+    }
+    const key = candidateKey || mockFieldKey(label, usedKeys);
+    usedKeys.add(key);
+    const type = String(entry.type || "text");
+    const options =
+      type === "select"
+        ? (Array.isArray(entry.options) ? entry.options : [])
+            .map((option) =>
+              typeof option === "string"
+                ? option.trim()
+                : String(option?.value ?? option?.label ?? "").trim(),
+            )
+            .filter(Boolean)
+        : [];
+    if (type === "select" && options.length === 0) {
+      throw new ApiError({
+        status: 400,
+        code: "VALIDATION_ERROR",
+        message: "Select fields require at least one option.",
+      });
+    }
+    return {
+      key,
+      label,
+      type,
+      required: Boolean(entry.required),
+      options,
+      helpText: String(entry.helpText || "").trim(),
+      sensitive:
+        Boolean(entry.sensitive) ||
+        mockIsAlwaysSensitive({ label, key }),
+    };
+  });
+};
 
 const isMockFile = (value) =>
   value &&
@@ -549,16 +690,185 @@ export async function mockRequest(endpoint, options = {}) {
     };
   }
 
+  if (path === "/admin/forms" && method === "GET") {
+    return {
+      success: true,
+      forms: mockForms.map(serializeMockAdminForm),
+    };
+  }
+
+  if (path === "/admin/forms" && method === "POST") {
+    const payload = parseRequestBody(options.body);
+    const title = String(payload.title || "").trim();
+    if (!title) {
+      throw new ApiError({
+        status: 400,
+        code: "VALIDATION_ERROR",
+        message: "Title is required.",
+      });
+    }
+    const price = Number(payload.price) || 0;
+    if (price < 0) {
+      throw new ApiError({
+        status: 400,
+        code: "VALIDATION_ERROR",
+        message: "Price must be zero or more.",
+      });
+    }
+    const fields = normalizeMockAdminFields(payload.fields || [], []);
+    const baseSlug = mockSlugify(title);
+    let slug = baseSlug;
+    let suffix = 2;
+    while (mockForms.some((form) => form.slug === slug)) {
+      slug = `${baseSlug}-${suffix}`;
+      suffix += 1;
+    }
+    const now = new Date().toISOString();
+    const form = {
+      id: `mock-form-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      slug,
+      title,
+      description: String(payload.description || "").trim(),
+      instructions: String(payload.instructions || "").trim(),
+      turnaroundText: String(payload.turnaroundText || "").trim(),
+      price,
+      currency: "NGN",
+      status: "draft",
+      version: 1,
+      fields,
+      createdAt: now,
+      updatedAt: now,
+    };
+    mockForms = [...mockForms, form];
+    return { success: true, form: serializeMockAdminForm(form) };
+  }
+
+  const adminFormActionMatch = path.match(
+    /^\/admin\/forms\/([^/]+)\/(duplicate|open|close)$/,
+  );
+  if (adminFormActionMatch && method === "POST") {
+    const form = mockForms.find(
+      (entry) => entry.id === decodeURIComponent(adminFormActionMatch[1]),
+    );
+    if (!form) {
+      throw new ApiError({
+        status: 404,
+        code: "FORM_NOT_FOUND",
+        message: "Form not found.",
+      });
+    }
+    const action = adminFormActionMatch[2];
+    if (action === "duplicate") {
+      const baseSlug = `${form.slug}-copy`;
+      let slug = baseSlug;
+      let suffix = 2;
+      while (mockForms.some((entry) => entry.slug === slug)) {
+        slug = `${baseSlug}-${suffix}`;
+        suffix += 1;
+      }
+      const now = new Date().toISOString();
+      const copy = {
+        ...serializeMockForm(form),
+        id: `mock-form-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        slug,
+        title: `${form.title} (Copy)`,
+        status: "draft",
+        version: 1,
+        createdAt: now,
+        updatedAt: now,
+      };
+      mockForms = [...mockForms, copy];
+      return { success: true, form: serializeMockAdminForm(copy) };
+    }
+    if (action === "open" && (!form.fields || form.fields.length === 0)) {
+      throw new ApiError({
+        status: 400,
+        code: "FORM_FIELDS_REQUIRED",
+        message: "Add at least one field before opening this form.",
+      });
+    }
+    form.status = action === "open" ? "open" : "closed";
+    form.updatedAt = new Date().toISOString();
+    return { success: true, form: serializeMockAdminForm(form) };
+  }
+
+  const adminFormMatch = path.match(/^\/admin\/forms\/([^/]+)$/);
+  if (adminFormMatch) {
+    const id = decodeURIComponent(adminFormMatch[1]);
+    const form = mockForms.find((entry) => entry.id === id);
+    if (!form) {
+      throw new ApiError({
+        status: 404,
+        code: "FORM_NOT_FOUND",
+        message: "Form not found.",
+      });
+    }
+    if (method === "GET") {
+      return { success: true, form: serializeMockAdminForm(form) };
+    }
+    if (method === "PATCH") {
+      const payload = parseRequestBody(options.body);
+      if (payload.title !== undefined) {
+        const title = String(payload.title || "").trim();
+        if (!title) {
+          throw new ApiError({
+            status: 400,
+            code: "VALIDATION_ERROR",
+            message: "Title is required.",
+          });
+        }
+        form.title = title;
+      }
+      if (payload.description !== undefined) {
+        form.description = String(payload.description || "").trim();
+      }
+      if (payload.instructions !== undefined) {
+        form.instructions = String(payload.instructions || "").trim();
+      }
+      if (payload.turnaroundText !== undefined) {
+        form.turnaroundText = String(payload.turnaroundText || "").trim();
+      }
+      if (payload.price !== undefined) {
+        const price = Number(payload.price) || 0;
+        if (price < 0) {
+          throw new ApiError({
+            status: 400,
+            code: "VALIDATION_ERROR",
+            message: "Price must be zero or more.",
+          });
+        }
+        form.price = price;
+      }
+      if (payload.fields !== undefined) {
+        form.fields = normalizeMockAdminFields(payload.fields, form.fields);
+      }
+      if (form.status !== "draft") {
+        form.version = (Number(form.version) || 1) + 1;
+      }
+      form.updatedAt = new Date().toISOString();
+      return { success: true, form: serializeMockAdminForm(form) };
+    }
+    if (method === "DELETE") {
+      const submissionCount = mockFormSubmissions.filter(
+        (entry) => entry.formSlug === form.slug,
+      ).length;
+      if (submissionCount > 0) {
+        throw new ApiError({
+          status: 409,
+          code: "FORM_HAS_SUBMISSIONS",
+          message:
+            "Forms with submissions cannot be deleted. Close the form instead.",
+        });
+      }
+      mockForms = mockForms.filter((entry) => entry.id !== id);
+      return { success: true, id, slug: form.slug, deleted: true };
+    }
+  }
+
   if (path === "/forms" && method === "GET") {
     return {
       success: true,
-      forms: mockForms.map((form) => ({
-        ...form,
-        fields: form.fields.map((entry) => ({
-          ...entry,
-          options: [...entry.options],
-        })),
-      })),
+      forms: mockForms.map(serializeMockForm),
     };
   }
 
@@ -721,13 +1031,7 @@ export async function mockRequest(endpoint, options = {}) {
     }
     return {
       success: true,
-      form: {
-        ...form,
-        fields: form.fields.map((entry) => ({
-          ...entry,
-          options: [...entry.options],
-        })),
-      },
+      form: serializeMockForm(form),
     };
   }
 

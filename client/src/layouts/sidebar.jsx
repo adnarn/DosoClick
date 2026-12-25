@@ -115,13 +115,15 @@ export const Sidebar = forwardRef(({ collapsed, onNavigate }, ref) => {
     return stored;
   });
 
+  const get = api?.get;
+
   useEffect(() => {
     let active = true;
-    if (isTeamRole || !api?.get) {
-      setProgrammeForms([]);
+    if (isTeamRole || !get) {
+      setProgrammeForms((previous) => (previous.length ? [] : previous));
       return undefined;
     }
-    Promise.resolve(api.get("/forms"))
+    Promise.resolve(get("/forms"))
       .then((response) => {
         if (!active) return;
         const openForms = (Array.isArray(response?.forms) ? response.forms : [])
@@ -134,12 +136,14 @@ export const Sidebar = forwardRef(({ collapsed, onNavigate }, ref) => {
         setProgrammeForms(openForms);
       })
       .catch(() => {
-        if (active) setProgrammeForms([]);
+        if (active) {
+          setProgrammeForms((previous) => (previous.length ? [] : previous));
+        }
       });
     return () => {
       active = false;
     };
-  }, [api, isTeamRole, location.pathname]);
+  }, [get, isTeamRole, location.pathname]);
 
   // Auto-expand (and remember) the category for the active route.
   useEffect(() => {

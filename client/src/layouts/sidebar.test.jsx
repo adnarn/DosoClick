@@ -302,6 +302,42 @@ describe("Sidebar", () => {
     ).toBeNull();
   });
 
+  it("does not refetch programme forms when only the API context object changes", async () => {
+    const get = vi.fn(async () => ({
+      forms: [
+        {
+          id: "form-open",
+          slug: "open-grant",
+          title: "Open Grant Application",
+          status: "open",
+        },
+      ],
+    }));
+    const user = { role: "user" };
+    const renderTree = (api) => (
+      <MemoryRouter initialEntries={["/"]}>
+        <ApiContext.Provider value={api}>
+          <AuthContext.Provider value={{ currentUser: user, logout: vi.fn() }}>
+            <Sidebar collapsed={false} onNavigate={vi.fn()} />
+          </AuthContext.Provider>
+        </ApiContext.Provider>
+      </MemoryRouter>
+    );
+
+    const { rerender } = render(renderTree({ get, loading: false }));
+    expect(
+      await screen.findByRole("link", { name: "Open Grant Application" }),
+    ).toBeTruthy();
+    expect(get).toHaveBeenCalledTimes(1);
+
+    rerender(renderTree({ get, loading: true }));
+    rerender(renderTree({ get, loading: false, error: null }));
+
+    await waitFor(() => {
+      expect(get).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it("does not show programme forms to staff or admins", async () => {
     const get = vi.fn(async () => ({
       forms: [

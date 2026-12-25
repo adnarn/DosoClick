@@ -102,6 +102,15 @@ export const createApp = ({
     res.status(200).json({ status: "ok" });
   });
 
+  app.get("/", (req, res) => {
+    res.status(200).json({
+      success: true,
+      service: "DosaClick API",
+      status: "ok",
+      health: "/health",
+    });
+  });
+
   app.use("/api", createApiLimiter(config));
   app.use("/api/auth", createAuthLimiter(config), createAuthRouter(deps));
   app.use("/api/wallet", createWalletRouter(deps));

@@ -237,6 +237,14 @@ describe("auth", () => {
   });
 
   it("sets helmet headers and rate limits auth endpoints", async () => {
+    const root = await ctx.request.get("/");
+    expect(root.status).toBe(200);
+    expect(root.body).toMatchObject({
+      success: true,
+      service: "DosaClick API",
+      status: "ok",
+    });
+
     const health = await ctx.request.get("/health");
     expect(health.status).toBe(200);
     expect(health.headers["x-content-type-options"]).toBe("nosniff");

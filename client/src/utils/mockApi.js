@@ -89,6 +89,183 @@ let mockHistory = [];
 let mockNotifications = INITIAL_DEMO_NOTIFICATIONS.map((item) => ({ ...item }));
 const mockIdempotency = new Map();
 
+const MOCK_NYSC_FORM = {
+  id: "mock-form-nysc",
+  slug: "nysc-registration-assistance",
+  title: "NYSC Registration Assistance",
+  description:
+    "Submit your NYSC registration details and supporting documents for review and assistance.",
+  instructions:
+    "Complete every required field and upload clear supporting documents. The applicant must attend in person for biometric capture. DosaClick staff will contact you with appointment details after reviewing your submission. Fields marked sensitive are encrypted and masked in listings and receipts.",
+  price: 2500,
+  currency: "NGN",
+  status: "draft",
+  version: 1,
+  acceptingSubmissions: false,
+  statusMessage: "This form is not yet open for submissions.",
+  fields: [
+    {
+      key: "nin",
+      label: "NIN",
+      type: "text",
+      required: true,
+      options: [],
+      helpText: "Enter your 11-digit National Identification Number.",
+      sensitive: true,
+    },
+    {
+      key: "fullName",
+      label: "Full name",
+      type: "text",
+      required: true,
+      options: [],
+      helpText: "Enter your full name as it appears on your NYSC documents.",
+      sensitive: false,
+    },
+    {
+      key: "dateOfBirth",
+      label: "Date of birth",
+      type: "date",
+      required: true,
+      options: [],
+      helpText: "",
+      sensitive: false,
+    },
+    {
+      key: "jambRegNumber",
+      label: "JAMB registration number",
+      type: "text",
+      required: true,
+      options: [],
+      helpText: "",
+      sensitive: false,
+    },
+    {
+      key: "matricNumber",
+      label: "Matriculation number",
+      type: "text",
+      required: true,
+      options: [],
+      helpText: "",
+      sensitive: false,
+    },
+    {
+      key: "institution",
+      label: "Institution",
+      type: "text",
+      required: true,
+      options: [],
+      helpText: "",
+      sensitive: false,
+    },
+    {
+      key: "course",
+      label: "Course of study",
+      type: "text",
+      required: true,
+      options: [],
+      helpText: "",
+      sensitive: false,
+    },
+    {
+      key: "qualification",
+      label: "Qualification",
+      type: "text",
+      required: true,
+      options: [],
+      helpText: "For example: B.Sc., HND or ND.",
+      sensitive: false,
+    },
+    {
+      key: "graduationDate",
+      label: "Graduation date",
+      type: "date",
+      required: true,
+      options: [],
+      helpText: "",
+      sensitive: false,
+    },
+    {
+      key: "email",
+      label: "Email address",
+      type: "email",
+      required: true,
+      options: [],
+      helpText: "",
+      sensitive: false,
+    },
+    {
+      key: "phone",
+      label: "Phone number",
+      type: "phone",
+      required: true,
+      options: [],
+      helpText: "Enter a Nigerian phone number, e.g. 08012345678.",
+      sensitive: false,
+    },
+    {
+      key: "stateOfOrigin",
+      label: "State of origin",
+      type: "select",
+      required: true,
+      options: ["Lagos", "Abuja", "Kano"],
+      helpText: "",
+      sensitive: false,
+    },
+    {
+      key: "maritalStatus",
+      label: "Marital status",
+      type: "select",
+      required: true,
+      options: ["Single", "Married", "Divorced", "Widowed"],
+      helpText: "",
+      sensitive: false,
+    },
+    {
+      key: "passportPhoto",
+      label: "Passport photograph",
+      type: "file",
+      required: true,
+      options: [],
+      helpText:
+        "Upload a recent passport photograph (PDF, JPG or PNG, max 5 MB).",
+      sensitive: false,
+    },
+    {
+      key: "marriageCertificate",
+      label: "Marriage certificate",
+      type: "file",
+      required: false,
+      options: [],
+      helpText: "Optional. Upload if married (PDF, JPG or PNG, max 5 MB).",
+      sensitive: false,
+    },
+    {
+      key: "medicalReport",
+      label: "Medical report",
+      type: "file",
+      required: false,
+      options: [],
+      helpText:
+        "Optional. Upload if applicable (PDF, JPG or PNG, max 5 MB). Treated as sensitive.",
+      sensitive: true,
+    },
+    {
+      key: "consent",
+      label: "Consent",
+      type: "checkbox",
+      required: true,
+      options: [],
+      helpText:
+        "I confirm the information provided is accurate and consent to DosaClick processing this application.",
+      sensitive: false,
+    },
+  ],
+};
+
+let mockForms = [];
+let mockFormSubmissions = [];
+
 export const resetMockState = () => {
   mockWalletBalance = DEMO_WALLET.balance;
   mockTransactions = [...INITIAL_DEMO_TRANSACTIONS];
@@ -96,6 +273,122 @@ export const resetMockState = () => {
   mockHistory = [];
   mockNotifications = INITIAL_DEMO_NOTIFICATIONS.map((item) => ({ ...item }));
   mockIdempotency.clear();
+  mockForms = [
+    {
+      ...MOCK_NYSC_FORM,
+      fields: MOCK_NYSC_FORM.fields.map((entry) => ({
+        ...entry,
+        options: [...entry.options],
+      })),
+    },
+  ];
+  mockFormSubmissions = [];
+};
+resetMockState();
+
+const getMockForm = (slug) => mockForms.find((form) => form.slug === slug);
+
+const isMockFile = (value) =>
+  value &&
+  typeof value === "object" &&
+  typeof value.name === "string" &&
+  (typeof value.size === "number" || typeof value.type === "string");
+
+const parseFormPayload = (body) => {
+  if (typeof FormData !== "undefined" && body instanceof FormData) {
+    let inputs = {};
+    const raw = body.get("inputs");
+    if (raw !== null && raw !== undefined) {
+      try {
+        const parsed = JSON.parse(String(raw));
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          inputs = parsed;
+        }
+      } catch {
+        inputs = {};
+      }
+    }
+    const files = {};
+    body.forEach((value, key) => {
+      if (key !== "inputs" && isMockFile(value)) files[key] = value;
+    });
+    return { inputs, files };
+  }
+  const payload = parseRequestBody(body);
+  const inputs =
+    payload.inputs && typeof payload.inputs === "object" && !Array.isArray(payload.inputs)
+      ? payload.inputs
+      : {};
+  return { inputs, files: {} };
+};
+
+const validateMockFormSubmission = (form, inputs, files) => {
+  const errors = {};
+  const fieldByKey = new Map(form.fields.map((entry) => [entry.key, entry]));
+
+  Object.keys(inputs).forEach((key) => {
+    const field = fieldByKey.get(key);
+    if (!field) {
+      errors[key] = "Unknown field is not allowed.";
+    } else if (field.type === "file") {
+      errors[key] = `${field.label} must be uploaded as a file.`;
+    }
+  });
+
+  form.fields.forEach((field) => {
+    if (errors[field.key]) return;
+    if (field.type === "file") {
+      const file = files[field.key];
+      if (!file) {
+        if (field.required) errors[field.key] = `${field.label} is required.`;
+        return;
+      }
+      const extension = String(file.name || "").toLowerCase().split(".").pop();
+      if (!["pdf", "jpg", "jpeg", "png"].includes(extension)) {
+        errors[field.key] = `${field.label}: Only PDF, JPG, and PNG files are allowed.`;
+        return;
+      }
+      if (file.size > 5 * 1024 * 1024) {
+        errors[field.key] = `${field.label}: Files must be 5 MB or smaller.`;
+      }
+      return;
+    }
+
+    const value = inputs[field.key];
+    if (field.type === "checkbox") {
+      const checked = value === true || value === "true" || value === "on";
+      if (field.required && !checked) {
+        errors[field.key] = `${field.label} must be checked.`;
+      }
+      return;
+    }
+
+    const text = value === undefined || value === null ? "" : String(value).trim();
+    if (!text) {
+      if (field.required) errors[field.key] = `${field.label} is required.`;
+      return;
+    }
+    if (field.key === "nin" && !/^\d{11}$/.test(text)) {
+      errors[field.key] = "Enter a valid 11-digit NIN.";
+    } else if (
+      field.type === "email" &&
+      !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(text)
+    ) {
+      errors[field.key] = "Enter a valid email address.";
+    } else if (
+      field.type === "phone" &&
+      !/^(?:\+234|0)[789][01]\d{8}$/.test(text)
+    ) {
+      errors[field.key] =
+        "Enter a valid Nigerian phone number (e.g. 08012345678).";
+    } else if (field.type === "select") {
+      if (!field.options.some((option) => String(option) === text)) {
+        errors[field.key] = `Select a valid option for ${field.label}.`;
+      }
+    }
+  });
+
+  return errors;
 };
 
 const parseRequestBody = (body) => {
@@ -253,6 +546,188 @@ export async function mockRequest(endpoint, options = {}) {
     return {
       success: true,
       message: "Mock mode: no email was sent.",
+    };
+  }
+
+  if (path === "/forms" && method === "GET") {
+    return {
+      success: true,
+      forms: mockForms.map((form) => ({
+        ...form,
+        fields: form.fields.map((entry) => ({
+          ...entry,
+          options: [...entry.options],
+        })),
+      })),
+    };
+  }
+
+  const formSubmissionsMatch = path.match(/^\/forms\/([^/]+)\/submissions$/);
+  if (formSubmissionsMatch && method === "GET") {
+    const slug = decodeURIComponent(formSubmissionsMatch[1]);
+    return {
+      success: true,
+      submissions: mockFormSubmissions
+        .filter((entry) => entry.formSlug === slug)
+        .map((entry) => ({ ...entry, maskedInputs: { ...entry.maskedInputs } })),
+    };
+  }
+
+  if (formSubmissionsMatch && method === "POST") {
+    const slug = decodeURIComponent(formSubmissionsMatch[1]);
+    const form = getMockForm(slug);
+    if (!form) {
+      throw new ApiError({
+        status: 404,
+        code: "FORM_NOT_FOUND",
+        message: "Form not found.",
+      });
+    }
+    if (form.status !== "open") {
+      throw new ApiError({
+        status: 403,
+        code: "FORM_NOT_OPEN",
+        message:
+          form.statusMessage ||
+          (form.status === "draft"
+            ? "This form is not yet open for submissions."
+            : "This form is closed for submissions."),
+      });
+    }
+
+    const idempotencyKey =
+      options.idempotencyKey ||
+      options.headers?.["Idempotency-Key"] ||
+      options.headers?.["idempotency-key"];
+    if (!idempotencyKey) {
+      throw new ApiError({
+        status: 400,
+        code: "IDEMPOTENCY_KEY_REQUIRED",
+        message: "Idempotency-Key header is required for form submissions.",
+      });
+    }
+    if (mockIdempotency.has(idempotencyKey)) {
+      return {
+        ...mockIdempotency.get(idempotencyKey),
+        idempotentReplay: true,
+      };
+    }
+
+    const { inputs, files } = parseFormPayload(options.body);
+    const fieldErrors = validateMockFormSubmission(form, inputs, files);
+    if (Object.keys(fieldErrors).length > 0) {
+      throw new ApiError({
+        status: 422,
+        code: "VALIDATION_ERROR",
+        message: "Please check the submitted details.",
+        details: { fields: fieldErrors },
+      });
+    }
+
+    const amount = Number(form.price) || 0;
+    if (amount > mockWalletBalance) {
+      throw new ApiError({
+        status: 402,
+        code: "INSUFFICIENT_BALANCE",
+        message: "Insufficient wallet balance.",
+      });
+    }
+    mockWalletBalance -= amount;
+    const balance = mockWalletBalance;
+
+    const nonFileSchema = form.fields
+      .filter((entry) => entry.type !== "file")
+      .map((entry) => ({ ...entry, name: entry.key }));
+    const maskedInputs = maskFields(nonFileSchema, inputs);
+    const uploads = [];
+    form.fields
+      .filter((entry) => entry.type === "file")
+      .forEach((entry) => {
+        const file = files[entry.key];
+        if (!file) return;
+        const uploadId = `mock-upload-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        maskedInputs[entry.key] = entry.sensitive
+          ? "[REDACTED]"
+          : "[file uploaded]";
+        uploads.push({
+          id: uploadId,
+          fieldKey: entry.key,
+          mimeType: file.type || "application/octet-stream",
+          size: file.size || 0,
+          sensitive: Boolean(entry.sensitive),
+          deleted: false,
+          createdAt: new Date().toISOString(),
+          downloadUrl: `/api/forms/uploads/${uploadId}`,
+        });
+      });
+
+    const requestId = `mock-form-req-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const reference = `FORM-${requestId.replace(/^mock-form-req-/, "MOCK-").toUpperCase()}`;
+    const now = new Date().toISOString();
+    const response = {
+      success: true,
+      requestId,
+      serviceId: `form:${form.slug}`,
+      serviceName: form.title,
+      formSlug: form.slug,
+      formVersion: form.version,
+      form: {
+        slug: form.slug,
+        version: form.version,
+        title: form.title,
+      },
+      status: "pending",
+      amount,
+      currency: "NGN",
+      balance,
+      reference,
+      providerReference: null,
+      maskedInputs,
+      uploads,
+      result: null,
+      message: "Request submitted and awaiting staff/admin fulfilment.",
+    };
+    mockFormSubmissions = [
+      {
+        id: requestId,
+        reference,
+        formSlug: form.slug,
+        formVersion: form.version,
+        status: "pending",
+        maskedInputs,
+        message: response.message,
+        refundReference: null,
+        price: amount,
+        currency: "NGN",
+        uploads,
+        createdAt: now,
+        updatedAt: now,
+      },
+      ...mockFormSubmissions,
+    ];
+    mockIdempotency.set(idempotencyKey, response);
+    return response;
+  }
+
+  const formMatch = path.match(/^\/forms\/([^/]+)$/);
+  if (formMatch && method === "GET") {
+    const form = getMockForm(decodeURIComponent(formMatch[1]));
+    if (!form) {
+      throw new ApiError({
+        status: 404,
+        code: "FORM_NOT_FOUND",
+        message: "Form not found.",
+      });
+    }
+    return {
+      success: true,
+      form: {
+        ...form,
+        fields: form.fields.map((entry) => ({
+          ...entry,
+          options: [...entry.options],
+        })),
+      },
     };
   }
 

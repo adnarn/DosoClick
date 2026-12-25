@@ -9,6 +9,7 @@ import { createRequestLogger } from "./middleware/requestLogger.js";
 import { createAuditRouter } from "./routes/audit.js";
 import { createAuthRouter } from "./routes/auth.js";
 import { createServicesRouter } from "./routes/services.js";
+import { createFormsRouter } from "./routes/forms.js";
 import { createWalletRouter } from "./routes/wallet.js";
 import { createWebhooksRouter } from "./routes/webhooks.js";
 import { createAdminRouter } from "./routes/admin.js";
@@ -101,6 +102,7 @@ export const createApp = ({
   app.use("/api/auth", createAuthLimiter(config), createAuthRouter(deps));
   app.use("/api/wallet", createWalletRouter(deps));
   app.use("/api/services", createServicesRouter(deps));
+  app.use("/api/forms", createFormsRouter(deps));
   app.use("/api/audit-logs", createAuditRouter(deps));
   app.use("/api/webhooks", createWebhooksRouter(deps));
   app.use("/api/admin", createAdminRouter(deps));

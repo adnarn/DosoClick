@@ -7,6 +7,8 @@ import {
   backfillServiceRequestReferences,
   redactExpiredSensitiveInputs,
 } from "./services/serviceRequests.js";
+import { ensureDefaultFormsSeeded } from "./services/forms.js";
+import { deleteExpiredFormUploads } from "./services/formUploads.js";
 import { createLogger } from "./utils/logger.js";
 
 const start = async () => {
@@ -17,6 +19,11 @@ const start = async () => {
     uri: config.mongoUri,
     dbName: config.mongoDbName,
   });
+
+  const seededForms = await ensureDefaultFormsSeeded(db);
+  if (seededForms > 0) {
+    logger.info("Seeded default programme forms", { count: seededForms });
+  }
 
   const backfilledReferences = await backfillServiceRequestReferences(db);
   if (backfilledReferences > 0) {
@@ -31,10 +38,16 @@ const start = async () => {
         retentionDays: config.sensitiveInputRetentionDays,
         pinRetentionDays: config.pinRetentionDays,
       });
-      if (redacted > 0) {
-        logger.info("Redacted expired sensitive service inputs", {
-          count: redacted,
+      const deletedUploads = await deleteExpiredFormUploads(db, {
+        uploadRetentionDays: config.uploadRetentionDays,
+        sensitiveRetentionDays: config.sensitiveInputRetentionDays,
+      });
+      if (redacted > 0 || deletedUploads > 0) {
+        logger.info("Applied sensitive data retention", {
+          redacted,
+          deletedUploads,
           retentionDays: config.sensitiveInputRetentionDays,
+          uploadRetentionDays: config.uploadRetentionDays,
           pinRetentionDays: config.pinRetentionDays,
         });
       }

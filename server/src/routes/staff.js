@@ -27,6 +27,8 @@ import {
   validateDownloadExpiry,
   verifyDownloadSignature,
 } from "../utils/downloadSignature.js";
+import { normalizeFormFields } from "../services/forms.js";
+import { serializeFormUploads } from "../services/formUploads.js";
 import path from "path";
 import fs from "fs";
 import { fileURLToPath } from "node:url";
@@ -304,6 +306,10 @@ const serializeServiceRequest = (doc) => ({
   rejectionReason: doc.rejectionReason || null,
   result: serializeResult(doc),
   fileReference: doc.fileReference || null,
+  formSlug: doc.formSlug || null,
+  formVersion: doc.formVersion ?? null,
+  formTitle: doc.formTitle || null,
+  uploads: serializeFormUploads(doc.formUploads || []),
   mock: Boolean(doc.result?.mock),
   createdAt: doc.createdAt,
   updatedAt: doc.updatedAt,
@@ -422,6 +428,10 @@ export const createStaffRouter = (deps) => {
             rejectionReason: 1,
             result: 1,
             fileReference: 1,
+            formSlug: 1,
+            formVersion: 1,
+            formTitle: 1,
+            formUploads: 1,
             createdAt: 1,
             updatedAt: 1,
           })
@@ -470,7 +480,32 @@ export const createStaffRouter = (deps) => {
       const service =
         catalogue?.getServiceById?.(request.serviceId) ||
         catalogue?.services?.find((entry) => entry.id === request.serviceId);
-      if (!service) {
+
+      let inputsSchema;
+      let formPayload = null;
+      if (service) {
+        inputsSchema = service.inputs;
+      } else if (request.formSlug) {
+        let snapshotFields = Array.isArray(request.formFields)
+          ? request.formFields
+          : [];
+        if (snapshotFields.length === 0) {
+          const form = await db
+            .collection("forms")
+            .findOne({ slug: request.formSlug });
+          snapshotFields = normalizeFormFields(form || {});
+        }
+        inputsSchema = snapshotFields.map((entry) => ({
+          ...entry,
+          name: entry.key || entry.name,
+        }));
+        formPayload = {
+          slug: request.formSlug,
+          version: request.formVersion ?? null,
+          title: request.formTitle || request.serviceName || null,
+          uploads: serializeFormUploads(request.formUploads || []),
+        };
+      } else {
         throw notFound("SERVICE_NOT_FOUND", "Service definition not found.");
       }
 
@@ -478,10 +513,14 @@ export const createStaffRouter = (deps) => {
         db,
         request,
         actor: req.user,
-        inputs: service.inputs,
+        inputs: inputsSchema,
         fieldEncryptionKey: config.fieldEncryptionKey,
       });
-      res.status(200).json({ success: true, inputs });
+      res.status(200).json({
+        success: true,
+        inputs,
+        ...(formPayload ? { form: formPayload } : {}),
+      });
     }),
   );
 

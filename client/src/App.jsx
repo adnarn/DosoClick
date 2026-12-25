@@ -27,6 +27,7 @@ import {
     serviceUnavailableRoute,
 } from "@/routes/serviceRoutes";
 import StaffQueuePage from "@/routes/staff/queue";
+import ProgrammeFormPage from "@/routes/forms/ProgrammeFormPage";
 import AdminDashboardPage, {
     AdminAuditPage,
     AdminOverviewPage,
@@ -88,6 +89,14 @@ export const appRoutes = [
                 },
                 ...serviceRoutes,
                 serviceUnavailableRoute,
+                {
+                    path: "forms/:slug",
+                    element: (
+                        <ProtectedRoute allowedRoles={ALL_ROLES}>
+                            <ProgrammeFormPage />
+                        </ProtectedRoute>
+                    ),
+                },
                 {
                     path: "verification",
                     element: <Navigate to="/verification/nin" replace />,

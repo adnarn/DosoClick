@@ -63,6 +63,18 @@ export const ensureIndexes = async (db) => {
       { status: 1, createdAt: 1 },
       { name: "service_requests_status_created" },
     ),
+    db.collection("service_requests").createIndex(
+      { "formUploads.id": 1 },
+      { name: "service_requests_form_upload_id" },
+    ),
+    db.collection("service_requests").createIndex(
+      { userId: 1, formSlug: 1, createdAt: -1 },
+      { name: "service_requests_user_form_created" },
+    ),
+    db.collection("forms").createIndex(
+      { slug: 1 },
+      { unique: true, name: "unique_form_slug" },
+    ),
     db.collection("refresh_tokens").createIndex(
       { jti: 1 },
       { unique: true, name: "unique_refresh_jti" },

@@ -69,8 +69,8 @@ const runSmoke = async () => {
         verifyTransaction: async (transactionReference) => ({
           transactionReference,
           paymentStatus: "PAID",
-          currencyCode: "NGN",
-          amountPaid: 5000,
+          currency: "NGN",
+          amountPaid: "5000.00",
           product: { reference: accountReference },
         }),
       },
@@ -141,6 +141,12 @@ const runSmoke = async () => {
     tokenStore.setTokens({ accessToken: loggedIn.accessToken });
     const initialWallet = await api.get("/wallet");
     assert.equal(initialWallet.balance, 0, "initial wallet balance should be 0");
+    await db
+      .collection("users")
+      .updateOne(
+        { _id: new ObjectId(userId) },
+        { $set: { emailVerified: true, updatedAt: new Date() } },
+      );
     console.log("PASS 2/7 login and confirm initial balance is 0");
 
     // 3. Fund via a signed Monnify webhook with mocked transaction verification

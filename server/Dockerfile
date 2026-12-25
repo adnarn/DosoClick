@@ -12,6 +12,6 @@ COPY server/scripts ./scripts
 
 RUN mkdir -p /app/server/uploads
 
-EXPOSE 8080
+EXPOSE 4000
 
 CMD ["node", "src/index.js"]

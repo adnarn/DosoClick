@@ -7,7 +7,7 @@ primary_region = "fra"
 [env]
   NODE_ENV = "production"
   HOST = "0.0.0.0"
-  PORT = "8080"
+  PORT = "4000"
   TRUST_PROXY = "1"
   UPLOAD_DIR = "/data/uploads"
   EMAIL_PROVIDER = "resend"
@@ -16,7 +16,7 @@ primary_region = "fra"
   PROVIDER_MODE = "mock"
 
 [http_service]
-  internal_port = 8080
+  internal_port = 4000
   force_https = true
   auto_stop_machines = "off"
   auto_start_machines = true

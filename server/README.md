@@ -75,7 +75,7 @@ The repository root contains `fly.toml` and `server/Dockerfile` (Fly build conte
 
    ```bash
    fly apps create dosaclick-api
-   fly volumes create dosaclick_uploads --region jnb --size 1
+   fly volumes create dosaclick_uploads --region fra --size 1
    ```
 
    If the app name is already taken, choose another name and update `app` in `fly.toml`.

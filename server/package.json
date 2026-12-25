@@ -7,6 +7,8 @@
     "dev": "nodemon --config nodemon.json src/index.js",
     "start": "node src/index.js",
     "smoke": "node scripts/smoke.mjs",
+    "seed:admin": "node scripts/seedAdmin.js",
+    "seed:accounts": "node scripts/seedAccounts.js",
     "test": "vitest run",
     "test:watch": "vitest"
   },

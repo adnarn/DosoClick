@@ -125,6 +125,16 @@ ADMIN_EMAIL=admin@example.com ADMIN_PASSWORD=AdminPassword123! node scripts/seed
 
 Creates the first admin user from `ADMIN_EMAIL`/`ADMIN_PASSWORD`. Refuses to run if an admin already exists. The admin user is created with `emailVerified: true` and `status: "active"`.
 
+To create or reset both a verified admin and a verified regular user (useful for testing a deployment), set these environment variables and run:
+
+```bash
+ADMIN_EMAIL=admin@example.com ADMIN_PASSWORD=AdminPassword123! \
+USER_EMAIL=user@example.com USER_PASSWORD=UserPassword123! \
+node scripts/seedAccounts.js
+```
+
+Both accounts are created or updated with `emailVerified: true` and `status: "active"`. Passwords are hashed, and no credentials are printed. Never commit the values.
+
 ## API
 
 All JSON responses include `success`. Errors use:

@@ -1,44 +1,45 @@
-app = "dosaclick-api"
-primary_region = "fra"
+# fly.toml app configuration file generated for dosoclick on 2026-12-25T08:10:59Z
+#
+# See https://docs.fly.io/reference/configuration for information about how to use this file.
+#
+
+app = 'dosoclick'
+primary_region = 'fra'
 
 [build]
-  dockerfile = "server/Dockerfile"
+  dockerfile = 'server/Dockerfile'
 
 [env]
-  NODE_ENV = "production"
-  HOST = "0.0.0.0"
-  PORT = "4000"
-  TRUST_PROXY = "1"
-  UPLOAD_DIR = "/data/uploads"
-  EMAIL_PROVIDER = "resend"
-  LOG_LEVEL = "info"
-  ENABLE_NIMC_SERVICES = "false"
-  PROVIDER_MODE = "mock"
+  EMAIL_PROVIDER = 'resend'
+  ENABLE_NIMC_SERVICES = 'false'
+  HOST = '0.0.0.0'
+  LOG_LEVEL = 'info'
+  NODE_ENV = 'production'
+  PORT = '4000'
+  PROVIDER_MODE = 'mock'
+  TRUST_PROXY = '1'
+  UPLOAD_DIR = '/data/uploads'
+
+[[mounts]]
+  source = 'dosaclick_uploads'
+  destination = '/data'
 
 [http_service]
   internal_port = 4000
   force_https = true
-  auto_stop_machines = "off"
+  auto_stop_machines = 'off'
   auto_start_machines = true
   min_machines_running = 1
-  processes = ["app"]
+  processes = ['app']
 
-[[http_service.checks]]
-  interval = "15s"
-  timeout = "5s"
-  grace_period = "20s"
-  method = "GET"
-  path = "/health"
-
-# Persistent storage for programme form uploads and staff completion files.
-# The volume must exist in primary_region before deploying:
-#   fly volumes create dosaclick_uploads --region fra --size 1
-# Keep the app at one machine because uploads are stored on this volume.
-[[mounts]]
-  source = "dosaclick_uploads"
-  destination = "/data"
+  [[http_service.checks]]
+    interval = '15s'
+    timeout = '5s'
+    grace_period = '20s'
+    method = 'GET'
+    path = '/health'
 
 [[vm]]
-  cpu_kind = "shared"
+  memory = '512mb'
+  cpu_kind = 'shared'
   cpus = 1
-  memory = "512mb"

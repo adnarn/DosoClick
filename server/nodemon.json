@@ -1,0 +1,6 @@
+{
+  "watch": ["src", "../shared"],
+  "ext": "js,mjs,cjs,json",
+  "ignore": ["test/**", "uploads/**", "node_modules/**"],
+  "delay": 200
+}

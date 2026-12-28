@@ -1,0 +1,257 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+
+import StaffQueuePage from "./queue";
+
+const state = vi.hoisted(() => ({ api: null, user: null }));
+
+vi.mock("@/contexts/ApiContext", () => ({
+  useApi: () => state.api,
+}));
+
+vi.mock("@/contexts/AuthContext", () => ({
+  useAuth: () => state.user,
+}));
+
+vi.mock("react-toastify", () => ({
+  toast: { success: vi.fn(), error: vi.fn() },
+}));
+
+const bulkRequest = (overrides = {}) => ({
+  id: "bulk-job-1",
+  serviceId: "nimc-nin-personalization",
+  serviceName: "NIN Personalization",
+  status: "processing",
+  amount: 5000,
+  currency: "NGN",
+  maskedInputs: { trackingId: "AB***23" },
+  trackingIdMasked: "AB***23",
+  isBulkJob: true,
+  requestType: "bulk_job",
+  claimedBy: "staff-1",
+  slipAvailable: false,
+  hasSlip: false,
+  createdAt: "2026-12-01T10:00:00.000Z",
+  ...overrides,
+});
+
+const setupApi = ({ requests = [bulkRequest()], post } = {}) => {
+  const get = vi.fn(async (endpoint) => {
+    if (endpoint === "/staff/queue/stats") {
+      return {
+        stats: {
+          pending: 0,
+          processing: requests.length,
+          completed: 0,
+          rejected: 0,
+          pendingTooLong: 0,
+        },
+      };
+    }
+    return {
+      success: true,
+      requests,
+      pagination: {
+        page: 1,
+        limit: 10,
+        total: requests.length,
+        totalPages: 1,
+      },
+    };
+  });
+  state.api = {
+    get,
+    post: post || vi.fn().mockResolvedValue({ success: true }),
+    mockMode: false,
+    apiConfigured: true,
+  };
+  state.user = { currentUser: { id: "staff-1", role: "staff" } };
+  return { get, post: state.api.post };
+};
+
+const renderQueue = () =>
+  render(
+    <MemoryRouter>
+      <StaffQueuePage />
+    </MemoryRouter>,
+  );
+
+const chooseFile = (input, file) => {
+  Object.defineProperty(input, "files", {
+    configurable: true,
+    value: [file],
+  });
+  fireEvent.change(input);
+};
+
+afterEach(() => {
+  vi.clearAllMocks();
+  vi.restoreAllMocks();
+  state.api = null;
+  state.user = null;
+});
+
+describe("staff queue bulk job handling", () => {
+  it("shows the masked tracking ID and uploads the official slip PDF with optional name and NIN", async () => {
+    const { post } = setupApi();
+    renderQueue();
+
+    expect(await screen.findByText("NIN Personalization")).toBeTruthy();
+    expect(screen.getByText("Bulk job")).toBeTruthy();
+    expect(screen.getByText("AB***23")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Complete" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      screen.getByRole("heading", {
+        name: "Complete bulk job with official slip",
+      }),
+    ).toBeTruthy();
+    expect(dialog.textContent).toContain("AB***23");
+    expect(
+      screen.getByRole("button", { name: "Complete with official slip" })
+        .disabled,
+    ).toBe(true);
+
+    const file = new File(["%PDF-1.4\n%test slip"], "official-slip.pdf", {
+      type: "application/pdf",
+    });
+    chooseFile(screen.getByLabelText("Official slip PDF"), file);
+    fireEvent.change(screen.getByLabelText("Recipient name"), {
+      target: { value: "Adaeze Okafor" },
+    });
+    fireEvent.change(screen.getByLabelText("Recipient NIN"), {
+      target: { value: "12345678901" },
+    });
+    fireEvent.change(screen.getByLabelText("Completion message"), {
+      target: { value: "Official slip ready for pickup." },
+    });
+
+    const submit = screen.getByRole("button", {
+      name: "Complete with official slip",
+    });
+    expect(submit.disabled).toBe(false);
+    fireEvent.click(submit);
+
+    await waitFor(() => {
+      expect(post).toHaveBeenCalledTimes(1);
+    });
+    const [endpoint, body, options] = post.mock.calls[0];
+    expect(endpoint).toBe("/staff/queue/bulk-job-1/complete");
+    expect(options).toEqual({ auth: true });
+    expect(body).toBeInstanceOf(FormData);
+    expect(body.get("file")).toBe(file);
+    expect(body.get("name")).toBe("Adaeze Okafor");
+    expect(body.get("nin")).toBe("12345678901");
+    expect(JSON.parse(body.get("result"))).toEqual({
+      title: "NIN Personalization completed",
+      message: "Official slip ready for pickup.",
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+  });
+
+  it("rejects non-PDF files, invalid NIN, and invalid names before uploading", async () => {
+    const { post } = setupApi();
+    renderQueue();
+    await screen.findByText("NIN Personalization");
+
+    fireEvent.click(screen.getByRole("button", { name: "Complete" }));
+    const fileInput = screen.getByLabelText("Official slip PDF");
+
+    chooseFile(
+      fileInput,
+      new File(["not a pdf"], "slip.jpg", { type: "image/jpeg" }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Complete with official slip" }),
+    );
+    expect(screen.getByRole("alert").textContent).toContain(
+      "The official slip must be a PDF file.",
+    );
+    expect(post).not.toHaveBeenCalled();
+
+    chooseFile(
+      fileInput,
+      new File(["%PDF-1.4\n%test"], "official-slip.pdf", {
+        type: "application/pdf",
+      }),
+    );
+    fireEvent.change(screen.getByLabelText("Recipient NIN"), {
+      target: { value: "123" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Complete with official slip" }),
+    );
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Enter a valid 11-digit NIN.",
+    );
+    expect(post).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText("Recipient NIN"), {
+      target: { value: "12345678901" },
+    });
+    fireEvent.change(screen.getByLabelText("Recipient name"), {
+      target: { value: "A" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Complete with official slip" }),
+    );
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Enter a valid name (2-80 letters).",
+    );
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it("rejects a bulk job with a reason and relies on the single automatic refund", async () => {
+    const { post } = setupApi();
+    const promptSpy = vi
+      .spyOn(window, "prompt")
+      .mockReturnValue("NIN record not found at NIMC.");
+    renderQueue();
+    await screen.findByText("NIN Personalization");
+
+    fireEvent.click(screen.getByRole("button", { name: "Mark failed" }));
+
+    await waitFor(() => {
+      expect(post).toHaveBeenCalledWith(
+        "/staff/queue/bulk-job-1/reject",
+        { reason: "NIN record not found at NIMC." },
+        { auth: true },
+      );
+    });
+    expect(promptSpy.mock.calls[0][0]).toMatch(/refunded once/i);
+  });
+
+  it("keeps the non-bulk completion flow as a single manual result call", async () => {
+    const { post } = setupApi({
+      requests: [
+        bulkRequest({
+          id: "plain-request-1",
+          serviceId: "waec-verification",
+          serviceName: "WAEC Verification",
+          isBulkJob: false,
+          requestType: "service",
+          maskedInputs: { candidate: "CA***01" },
+        }),
+      ],
+    });
+    vi.spyOn(window, "prompt").mockReturnValue("Verification complete");
+    renderQueue();
+    await screen.findByText("WAEC Verification");
+
+    expect(screen.queryByText("Bulk job")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Complete" }));
+
+    await waitFor(() => {
+      expect(post).toHaveBeenCalledWith(
+        "/staff/queue/plain-request-1/complete",
+        { result: { title: "Verification complete", message: "Manual fulfilment completed." } },
+        { auth: true },
+      );
+    });
+  });
+});

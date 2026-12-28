@@ -1,0 +1,1810 @@
+/**
+ * Obviously fake data used only when VITE_USE_MOCK=true for pure-frontend demos.
+ * Mirrors the real backend API contract. Nothing in this file is real customer,
+ * account, or financial data.
+ */
+
+import {
+  NIMC_DISABLED_REASON,
+  getServiceById,
+  isNimcService,
+  isServiceAvailable,
+  services,
+} from "@/config/services";
+import { validateServiceInputs, hasValidationErrors } from "@/config/serviceValidation";
+import { executeProviderOperation } from "@/services/providers";
+import { ApiError } from "@/api/errors";
+import { maskFields } from "@/utils/mask";
+
+export const DEMO_TOKEN = "demo-access-token-not-a-real-credential";
+
+export const DEMO_USER = Object.freeze({
+  id: "demo-user-001",
+  name: "Demo Admin",
+  email: "demo@dosaclick.local",
+  role: "admin",
+  emailVerified: true,
+  createdAt: "2026-01-01T09:00:00.000Z",
+});
+
+export const DEMO_WALLET = Object.freeze({
+  balance: 48250,
+  currency: "NGN",
+  updatedAt: "2026-01-05T09:00:00.000Z",
+});
+
+const INITIAL_DEMO_TRANSACTIONS = [
+  {
+    id: "demo-tx-101",
+    type: "debit",
+    reason: "service_purchase",
+    title: "Data bundle — Demo 2GB",
+    amount: 1500,
+    currency: "NGN",
+    balanceBefore: 49750,
+    balanceAfter: 48250,
+    status: "completed",
+    reference: "MOCK-DEBIT-101",
+    createdAt: "2026-01-05T08:30:00.000Z",
+  },
+  {
+    id: "demo-tx-102",
+    type: "debit",
+    reason: "service_purchase",
+    title: "Phone verification — Sample",
+    amount: 500,
+    currency: "NGN",
+    balanceBefore: 50250,
+    balanceAfter: 49750,
+    status: "completed",
+    reference: "MOCK-DEBIT-102",
+    createdAt: "2026-01-04T16:10:00.000Z",
+  },
+  {
+    id: "demo-tx-103",
+    type: "credit",
+    reason: "wallet_funding",
+    title: "Wallet funding — Fake deposit",
+    amount: 50250,
+    currency: "NGN",
+    balanceBefore: 0,
+    balanceAfter: 50250,
+    status: "completed",
+    reference: "MOCK-FUND-103",
+    createdAt: "2026-01-03T11:00:00.000Z",
+  },
+];
+
+const INITIAL_DEMO_NOTIFICATIONS = [
+  {
+    id: "demo-notification-1",
+    type: "completed",
+    title: "Request completed",
+    body: "NIN Verification - nin: 12*******01",
+    requestId: "demo-request-100",
+    serviceId: "nin-verification",
+    readAt: null,
+    createdAt: "2026-01-05T09:00:00.000Z",
+  },
+];
+
+let mockWalletBalance = DEMO_WALLET.balance;
+let mockTransactions = [...INITIAL_DEMO_TRANSACTIONS];
+let mockWalletAccount = null;
+let mockHistory = [];
+let mockNotifications = INITIAL_DEMO_NOTIFICATIONS.map((item) => ({ ...item }));
+const mockIdempotency = new Map();
+
+// NIMC services stay locked in mock mode unless a demo explicitly enables the
+// exact service ids, mirroring the server's ENABLED_NIMC_SERVICES list.
+let mockEnabledNimcServices = [];
+const mockBulkSubmissions = new Map();
+let mockBulkJobs = [];
+let mockBulkSlipFee = 0;
+let mockBulkSequence = 0;
+
+const BULK_DEMO_SERVICE_ID = "nimc-nin-personalization";
+const BULK_DEFAULT_PATTERN = /^[A-Za-z0-9]{6,30}$/;
+const BULK_MAX_IDS = 100;
+
+export const setMockEnabledNimcServices = (ids = []) => {
+  mockEnabledNimcServices = Array.isArray(ids) ? [...ids] : [];
+};
+
+export const setMockBulkSlipFee = (fee) => {
+  const numeric = Number(fee);
+  mockBulkSlipFee = Number.isFinite(numeric) && numeric >= 0 ? numeric : 0;
+};
+
+const buildMockServiceAvailability = () => {
+  const map = {};
+  for (const entry of services) {
+    if (!isNimcService(entry)) continue;
+    const enabled = mockEnabledNimcServices.includes(entry.id);
+    map[entry.id] = {
+      enabled,
+      disabledReason: enabled ? null : NIMC_DISABLED_REASON,
+    };
+  }
+  return map;
+};
+
+const maskDemoTrackingId = (value) => {
+  const text = String(value || "");
+  if (text.length <= 4) return "*".repeat(text.length);
+  return `${text.slice(0, 2)}${"*".repeat(Math.max(3, text.length - 4))}${text.slice(-2)}`;
+};
+
+const makeBulkJobId = () => {
+  mockBulkSequence += 1;
+  return `mock-bulk-job-${mockBulkSequence}`;
+};
+
+const makeBulkSubmissionId = () => {
+  mockBulkSequence += 1;
+  return `mock-bulk-sub-${mockBulkSequence}`;
+};
+
+const seedMockBulkJobs = () => {
+  const now = Date.now();
+  const iso = (offsetMs) => new Date(now - offsetMs).toISOString();
+  mockBulkJobs = [
+    {
+      id: "mock-bulk-job-1",
+      trackingId: "DEMO123456",
+      requestId: "mock-bulk-job-1",
+      reference: "NIMC-BULK-DEMO0001",
+      serviceId: BULK_DEMO_SERVICE_ID,
+      serviceName: "NIN Personalization",
+      status: "completed",
+      amount: 5000,
+      currency: "NGN",
+      message: "Completed",
+      rejectionReason: null,
+      refundReference: null,
+      result: { name: "Ad***e", nin: "12*******01", message: "Official slip ready." },
+      hasSlip: true,
+      slipAvailable: true,
+      slipFee: 0,
+      slipFeeChargedAt: null,
+      createdAt: iso(1000 * 60 * 60 * 30),
+      updatedAt: iso(1000 * 60 * 60 * 5),
+      claimedAt: iso(1000 * 60 * 60 * 6),
+      completedAt: iso(1000 * 60 * 60 * 5),
+      rejectedAt: null,
+    },
+    {
+      id: "mock-bulk-job-2",
+      trackingId: "DEMO789012",
+      requestId: "mock-bulk-job-2",
+      reference: "NIMC-BULK-DEMO0002",
+      serviceId: BULK_DEMO_SERVICE_ID,
+      serviceName: "NIN Personalization",
+      status: "processing",
+      amount: 5000,
+      currency: "NGN",
+      message: "Being processed by staff.",
+      rejectionReason: null,
+      refundReference: null,
+      result: null,
+      hasSlip: false,
+      slipAvailable: false,
+      slipFee: 0,
+      slipFeeChargedAt: null,
+      createdAt: iso(1000 * 60 * 60 * 3),
+      updatedAt: iso(1000 * 60 * 60 * 2),
+      claimedAt: iso(1000 * 60 * 60 * 2),
+      completedAt: null,
+      rejectedAt: null,
+    },
+    {
+      id: "mock-bulk-job-3",
+      trackingId: "DEMO345678",
+      requestId: "mock-bulk-job-3",
+      reference: "NIMC-BULK-DEMO0003",
+      serviceId: BULK_DEMO_SERVICE_ID,
+      serviceName: "NIN Personalization",
+      status: "rejected",
+      amount: 5000,
+      currency: "NGN",
+      message: null,
+      rejectionReason: "NIN record not found at NIMC.",
+      refundReference: "REFUND-MOCK-0003",
+      result: null,
+      hasSlip: false,
+      slipAvailable: false,
+      slipFee: 0,
+      slipFeeChargedAt: null,
+      createdAt: iso(1000 * 60 * 60 * 8),
+      updatedAt: iso(1000 * 60 * 60 * 7),
+      claimedAt: iso(1000 * 60 * 60 * 8),
+      completedAt: null,
+      rejectedAt: iso(1000 * 60 * 60 * 7),
+    },
+  ];
+  mockBulkSequence = 3;
+};
+
+const serializeMockBulkJob = (job) => ({
+  id: job.id,
+  requestId: job.requestId,
+  reference: job.reference,
+  serviceId: job.serviceId,
+  serviceName: job.serviceName,
+  isBulkJob: true,
+  requestType: "bulk_job",
+  status: job.status,
+  trackingIdMasked: maskDemoTrackingId(job.trackingId),
+  maskedTrackingId: maskDemoTrackingId(job.trackingId),
+  maskedInputs: { trackingId: maskDemoTrackingId(job.trackingId) },
+  amount: job.amount,
+  currency: job.currency,
+  message: job.message,
+  rejectionReason: job.rejectionReason,
+  refundReference: job.refundReference,
+  result: job.result,
+  hasSlip: job.hasSlip,
+  slipAvailable: job.slipAvailable,
+  slipFee: job.slipFeeChargedAt
+    ? Number(job.slipFee) || 0
+    : mockBulkSlipFee,
+  slipFeeCharged: Boolean(job.slipFeeChargedAt),
+  slipFeeChargedAt: job.slipFeeChargedAt,
+  createdAt: job.createdAt,
+  updatedAt: job.updatedAt,
+  claimedAt: job.claimedAt,
+  completedAt: job.completedAt,
+  rejectedAt: job.rejectedAt,
+});
+
+const MOCK_NYSC_FORM = {
+  id: "mock-form-nysc",
+  slug: "nysc-registration-assistance",
+  title: "NYSC Registration Assistance",
+  description:
+    "Submit your NYSC registration details and supporting documents for review and assistance.",
+  instructions:
+    "Complete every required field and upload clear supporting documents. The applicant must attend in person for biometric capture. DosaClick staff will contact you with appointment details after reviewing your submission. Fields marked sensitive are encrypted and masked in listings and receipts.",
+  turnaroundText:
+    "Most applications are reviewed within 24-48 hours. We will contact you to schedule your in-person biometric capture.",
+  price: 2500,
+  currency: "NGN",
+  status: "draft",
+  version: 1,
+  acceptingSubmissions: false,
+  statusMessage: "This form is not yet open for submissions.",
+  fields: [
+    {
+      key: "nin",
+      label: "NIN",
+      type: "text",
+      required: true,
+      options: [],
+      helpText: "Enter your 11-digit National Identification Number.",
+      sensitive: true,
+    },
+    {
+      key: "fullName",
+      label: "Full name",
+      type: "text",
+      required: true,
+      options: [],
+      helpText: "Enter your full name as it appears on your NYSC documents.",
+      sensitive: false,
+    },
+    {
+      key: "dateOfBirth",
+      label: "Date of birth",
+      type: "date",
+      required: true,
+      options: [],
+      helpText: "",
+      sensitive: false,
+    },
+    {
+      key: "jambRegNumber",
+      label: "JAMB registration number",
+      type: "text",
+      required: true,
+      options: [],
+      helpText: "",
+      sensitive: false,
+    },
+    {
+      key: "matricNumber",
+      label: "Matriculation number",
+      type: "text",
+      required: true,
+      options: [],
+      helpText: "",
+      sensitive: false,
+    },
+    {
+      key: "institution",
+      label: "Institution",
+      type: "text",
+      required: true,
+      options: [],
+      helpText: "",
+      sensitive: false,
+    },
+    {
+      key: "course",
+      label: "Course of study",
+      type: "text",
+      required: true,
+      options: [],
+      helpText: "",
+      sensitive: false,
+    },
+    {
+      key: "qualification",
+      label: "Qualification",
+      type: "text",
+      required: true,
+      options: [],
+      helpText: "For example: B.Sc., HND or ND.",
+      sensitive: false,
+    },
+    {
+      key: "graduationDate",
+      label: "Graduation date",
+      type: "date",
+      required: true,
+      options: [],
+      helpText: "",
+      sensitive: false,
+    },
+    {
+      key: "email",
+      label: "Email address",
+      type: "email",
+      required: true,
+      options: [],
+      helpText: "",
+      sensitive: false,
+    },
+    {
+      key: "phone",
+      label: "Phone number",
+      type: "phone",
+      required: true,
+      options: [],
+      helpText: "Enter a Nigerian phone number, e.g. 08012345678.",
+      sensitive: false,
+    },
+    {
+      key: "stateOfOrigin",
+      label: "State of origin",
+      type: "select",
+      required: true,
+      options: ["Lagos", "Abuja", "Kano"],
+      helpText: "",
+      sensitive: false,
+    },
+    {
+      key: "maritalStatus",
+      label: "Marital status",
+      type: "select",
+      required: true,
+      options: ["Single", "Married", "Divorced", "Widowed"],
+      helpText: "",
+      sensitive: false,
+    },
+    {
+      key: "passportPhoto",
+      label: "Passport photograph",
+      type: "file",
+      required: true,
+      options: [],
+      helpText:
+        "Upload a recent passport photograph (PDF, JPG or PNG, max 5 MB).",
+      sensitive: false,
+    },
+    {
+      key: "marriageCertificate",
+      label: "Marriage certificate",
+      type: "file",
+      required: false,
+      options: [],
+      helpText: "Optional. Upload if married (PDF, JPG or PNG, max 5 MB).",
+      sensitive: false,
+    },
+    {
+      key: "medicalReport",
+      label: "Medical report",
+      type: "file",
+      required: false,
+      options: [],
+      helpText:
+        "Optional. Upload if applicable (PDF, JPG or PNG, max 5 MB). Treated as sensitive.",
+      sensitive: true,
+    },
+    {
+      key: "consent",
+      label: "Consent",
+      type: "checkbox",
+      required: true,
+      options: [],
+      helpText:
+        "I confirm the information provided is accurate and consent to DosaClick processing this application.",
+      sensitive: false,
+    },
+  ],
+};
+
+let mockForms = [];
+let mockFormSubmissions = [];
+
+export const resetMockState = () => {
+  mockWalletBalance = DEMO_WALLET.balance;
+  mockTransactions = [...INITIAL_DEMO_TRANSACTIONS];
+  mockWalletAccount = null;
+  mockHistory = [];
+  mockNotifications = INITIAL_DEMO_NOTIFICATIONS.map((item) => ({ ...item }));
+  mockIdempotency.clear();
+  mockEnabledNimcServices = [];
+  mockBulkSubmissions.clear();
+  mockBulkSlipFee = 0;
+  seedMockBulkJobs();
+  mockForms = [
+    {
+      ...MOCK_NYSC_FORM,
+      fields: MOCK_NYSC_FORM.fields.map((entry) => ({
+        ...entry,
+        options: [...entry.options],
+      })),
+    },
+  ];
+  mockFormSubmissions = [];
+};
+resetMockState();
+
+const getMockForm = (slug) => mockForms.find((form) => form.slug === slug);
+
+const mockFormStatusMessage = (status) =>
+  status === "draft"
+    ? "This form is not yet open for submissions."
+    : status === "closed"
+      ? "This form is closed for submissions."
+      : null;
+
+const serializeMockForm = (form) => ({
+  ...form,
+  turnaroundText: form.turnaroundText || "",
+  acceptingSubmissions: form.status === "open",
+  statusMessage: mockFormStatusMessage(form.status),
+  fields: (form.fields || []).map((entry) => ({
+    ...entry,
+    options: [...(entry.options || [])],
+  })),
+});
+
+const serializeMockAdminForm = (form) => ({
+  ...serializeMockForm(form),
+  submissionCount: mockFormSubmissions.filter(
+    (entry) => entry.formSlug === form.slug,
+  ).length,
+});
+
+const mockSlugify = (value) =>
+  String(value || "")
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 70) || "programme-form";
+
+const mockFieldKey = (label, usedKeys) => {
+  const words = String(label || "")
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/[^A-Za-z0-9]+/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  let base =
+    words
+      .map((word, index) =>
+        index === 0
+          ? word.toLowerCase()
+          : `${word.charAt(0).toUpperCase()}${word.slice(1).toLowerCase()}`,
+      )
+      .join("") || "field";
+  if (!/^[A-Za-z]/.test(base)) base = `field${base}`;
+  base = base.slice(0, 56);
+  let candidate = base;
+  let suffix = 2;
+  while (usedKeys.has(candidate)) {
+    candidate = `${base}${suffix}`;
+    suffix += 1;
+  }
+  return candidate;
+};
+
+const mockIsBlockedField = (field) =>
+  /\b(password|passcode|passwd|pin|card|cardholder|cvv|cvc)\b/i.test(
+    `${field?.label || ""} ${field?.key || ""}`,
+  );
+
+const mockIsAlwaysSensitive = (field) =>
+  /\b(nin|bvn|national identification number|bank verification number)\b/i.test(
+    `${field?.label || ""} ${field?.key || ""}`,
+  );
+
+const normalizeMockAdminFields = (rawFields, existingFields = []) => {
+  if (!Array.isArray(rawFields)) {
+    throw new ApiError({
+      status: 400,
+      code: "VALIDATION_ERROR",
+      message: "Fields must be a list.",
+    });
+  }
+  const existingByKey = new Map(
+    (existingFields || []).map((entry) => [entry.key, entry]),
+  );
+  const usedKeys = new Set(existingByKey.keys());
+  return rawFields.map((entry) => {
+    const label = String(entry?.label || "").trim();
+    if (!label) {
+      throw new ApiError({
+        status: 400,
+        code: "VALIDATION_ERROR",
+        message: "Each field requires a label.",
+      });
+    }
+    const candidateKey =
+      typeof entry.key === "string" && existingByKey.has(entry.key)
+        ? entry.key
+        : "";
+    if (mockIsBlockedField({ label, key: candidateKey })) {
+      throw new ApiError({
+        status: 400,
+        code: "BLOCKED_FIELD",
+        message:
+          "Password, PIN, and card fields are not allowed on programme forms.",
+      });
+    }
+    const key = candidateKey || mockFieldKey(label, usedKeys);
+    usedKeys.add(key);
+    const type = String(entry.type || "text");
+    const options =
+      type === "select"
+        ? (Array.isArray(entry.options) ? entry.options : [])
+            .map((option) =>
+              typeof option === "string"
+                ? option.trim()
+                : String(option?.value ?? option?.label ?? "").trim(),
+            )
+            .filter(Boolean)
+        : [];
+    if (type === "select" && options.length === 0) {
+      throw new ApiError({
+        status: 400,
+        code: "VALIDATION_ERROR",
+        message: "Select fields require at least one option.",
+      });
+    }
+    return {
+      key,
+      label,
+      type,
+      required: Boolean(entry.required),
+      options,
+      helpText: String(entry.helpText || "").trim(),
+      sensitive:
+        Boolean(entry.sensitive) ||
+        mockIsAlwaysSensitive({ label, key }),
+    };
+  });
+};
+
+const isMockFile = (value) =>
+  value &&
+  typeof value === "object" &&
+  typeof value.name === "string" &&
+  (typeof value.size === "number" || typeof value.type === "string");
+
+const parseFormPayload = (body) => {
+  if (typeof FormData !== "undefined" && body instanceof FormData) {
+    let inputs = {};
+    const raw = body.get("inputs");
+    if (raw !== null && raw !== undefined) {
+      try {
+        const parsed = JSON.parse(String(raw));
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          inputs = parsed;
+        }
+      } catch {
+        inputs = {};
+      }
+    }
+    const files = {};
+    body.forEach((value, key) => {
+      if (key !== "inputs" && isMockFile(value)) files[key] = value;
+    });
+    return { inputs, files };
+  }
+  const payload = parseRequestBody(body);
+  const inputs =
+    payload.inputs && typeof payload.inputs === "object" && !Array.isArray(payload.inputs)
+      ? payload.inputs
+      : {};
+  return { inputs, files: {} };
+};
+
+const validateMockFormSubmission = (form, inputs, files) => {
+  const errors = {};
+  const fieldByKey = new Map(form.fields.map((entry) => [entry.key, entry]));
+
+  Object.keys(inputs).forEach((key) => {
+    const field = fieldByKey.get(key);
+    if (!field) {
+      errors[key] = "Unknown field is not allowed.";
+    } else if (field.type === "file") {
+      errors[key] = `${field.label} must be uploaded as a file.`;
+    }
+  });
+
+  form.fields.forEach((field) => {
+    if (errors[field.key]) return;
+    if (field.type === "file") {
+      const file = files[field.key];
+      if (!file) {
+        if (field.required) errors[field.key] = `${field.label} is required.`;
+        return;
+      }
+      const extension = String(file.name || "").toLowerCase().split(".").pop();
+      if (!["pdf", "jpg", "jpeg", "png"].includes(extension)) {
+        errors[field.key] = `${field.label}: Only PDF, JPG, and PNG files are allowed.`;
+        return;
+      }
+      if (file.size > 5 * 1024 * 1024) {
+        errors[field.key] = `${field.label}: Files must be 5 MB or smaller.`;
+      }
+      return;
+    }
+
+    const value = inputs[field.key];
+    if (field.type === "checkbox") {
+      const checked = value === true || value === "true" || value === "on";
+      if (field.required && !checked) {
+        errors[field.key] = `${field.label} must be checked.`;
+      }
+      return;
+    }
+
+    const text = value === undefined || value === null ? "" : String(value).trim();
+    if (!text) {
+      if (field.required) errors[field.key] = `${field.label} is required.`;
+      return;
+    }
+    if (field.key === "nin" && !/^\d{11}$/.test(text)) {
+      errors[field.key] = "Enter a valid 11-digit NIN.";
+    } else if (
+      field.type === "email" &&
+      !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(text)
+    ) {
+      errors[field.key] = "Enter a valid email address.";
+    } else if (
+      field.type === "phone" &&
+      !/^(?:\+234|0)[789][01]\d{8}$/.test(text)
+    ) {
+      errors[field.key] =
+        "Enter a valid Nigerian phone number (e.g. 08012345678).";
+    } else if (field.type === "select") {
+      if (!field.options.some((option) => String(option) === text)) {
+        errors[field.key] = `Select a valid option for ${field.label}.`;
+      }
+    }
+  });
+
+  return errors;
+};
+
+const parseRequestBody = (body) => {
+  if (!body) return {};
+  if (typeof body === "string") {
+    try {
+      const parsed = JSON.parse(body);
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+  if (typeof body === "object") return body;
+  return {};
+};
+
+const withQuery = (endpoint) => String(endpoint).split("?")[0];
+
+export async function mockRequest(endpoint, options = {}) {
+  const path = withQuery(endpoint);
+  const method = (options.method || "GET").toUpperCase();
+
+  if (path === "/auth/login" && method === "POST") {
+    return {
+      success: true,
+      user: { ...DEMO_USER },
+      tokenType: "Bearer",
+      accessToken: DEMO_TOKEN,
+      expiresIn: "15m",
+    };
+  }
+
+  if (path === "/auth/register" && method === "POST") {
+    return {
+      success: true,
+      user: { ...DEMO_USER },
+      tokenType: "Bearer",
+      accessToken: DEMO_TOKEN,
+      expiresIn: "15m",
+    };
+  }
+
+  if (path === "/auth/verify-email" && method === "POST") {
+    return { success: true, message: "Email verified." };
+  }
+
+  if (path === "/auth/resend-verification" && method === "POST") {
+    return { success: true, message: "Verification email sent." };
+  }
+
+  if (path === "/auth/refresh" && method === "POST") {
+    return {
+      success: true,
+      user: { ...DEMO_USER },
+      tokenType: "Bearer",
+      accessToken: DEMO_TOKEN,
+      expiresIn: "15m",
+    };
+  }
+
+  if (path === "/auth/logout" && method === "POST") {
+    return { success: true };
+  }
+
+  if (path === "/auth/me" && method === "GET") {
+    return { success: true, user: { ...DEMO_USER } };
+  }
+
+  if (path === "/wallet/account" && method === "POST") {
+    mockWalletAccount = {
+      accountReference: "MOCK-RESERVED-ACCOUNT",
+      status: "ACTIVE",
+      accounts: [
+        {
+          accountNumber: "0000000000",
+          bankName: "Demo Bank",
+        },
+      ],
+      createdAt: new Date().toISOString(),
+    };
+    return {
+      success: true,
+      account: { ...mockWalletAccount },
+      fundingFeeNaira: 0,
+    };
+  }
+
+  if (path === "/wallet/sync" && method === "POST") {
+    return {
+      success: true,
+      checked: 0,
+      credited: 0,
+      alreadyCredited: 0,
+      ignored: 0,
+      flagged: 0,
+      wallet: {
+        balance: mockWalletBalance,
+        currency: "NGN",
+        updatedAt: DEMO_WALLET.updatedAt,
+      },
+    };
+  }
+
+  if (path === "/notifications" && method === "GET") {
+    const query = new URLSearchParams(String(endpoint).split("?")[1] || "");
+    const page = Math.max(1, Number.parseInt(query.get("page"), 10) || 1);
+    const limit = Math.min(
+      100,
+      Math.max(1, Number.parseInt(query.get("limit"), 10) || 10),
+    );
+    const sorted = [...mockNotifications].sort(
+      (left, right) =>
+        new Date(right.createdAt).getTime() -
+        new Date(left.createdAt).getTime(),
+    );
+    return {
+      success: true,
+      notifications: sorted.slice((page - 1) * limit, page * limit),
+      unreadCount: mockNotifications.filter((item) => !item.readAt).length,
+      pagination: {
+        page,
+        limit,
+        total: sorted.length,
+        totalPages: Math.ceil(sorted.length / limit),
+      },
+    };
+  }
+
+  if (path === "/notifications/read-all" && method === "POST") {
+    const readAt = new Date().toISOString();
+    const modifiedCount = mockNotifications.filter((item) => !item.readAt).length;
+    mockNotifications = mockNotifications.map((item) =>
+      item.readAt ? item : { ...item, readAt },
+    );
+    return { success: true, modifiedCount };
+  }
+
+  const notificationReadMatch = path.match(/^\/notifications\/([^/]+)\/read$/);
+  if (notificationReadMatch && method === "POST") {
+    const notification = mockNotifications.find(
+      (item) => item.id === notificationReadMatch[1],
+    );
+    if (!notification) {
+      throw new ApiError({
+        status: 404,
+        code: "NOTIFICATION_NOT_FOUND",
+        message: "Notification not found.",
+      });
+    }
+    if (!notification.readAt) notification.readAt = new Date().toISOString();
+    return { success: true, notification: { ...notification } };
+  }
+
+  if (path === "/auth/forgot-password") {
+    return {
+      success: true,
+      message: "Mock mode: no email was sent.",
+    };
+  }
+
+  if (path === "/admin/forms" && method === "GET") {
+    return {
+      success: true,
+      forms: mockForms.map(serializeMockAdminForm),
+    };
+  }
+
+  if (path === "/admin/forms" && method === "POST") {
+    const payload = parseRequestBody(options.body);
+    const title = String(payload.title || "").trim();
+    if (!title) {
+      throw new ApiError({
+        status: 400,
+        code: "VALIDATION_ERROR",
+        message: "Title is required.",
+      });
+    }
+    const price = Number(payload.price) || 0;
+    if (price < 0) {
+      throw new ApiError({
+        status: 400,
+        code: "VALIDATION_ERROR",
+        message: "Price must be zero or more.",
+      });
+    }
+    const fields = normalizeMockAdminFields(payload.fields || [], []);
+    const baseSlug = mockSlugify(title);
+    let slug = baseSlug;
+    let suffix = 2;
+    while (mockForms.some((form) => form.slug === slug)) {
+      slug = `${baseSlug}-${suffix}`;
+      suffix += 1;
+    }
+    const now = new Date().toISOString();
+    const form = {
+      id: `mock-form-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      slug,
+      title,
+      description: String(payload.description || "").trim(),
+      instructions: String(payload.instructions || "").trim(),
+      turnaroundText: String(payload.turnaroundText || "").trim(),
+      price,
+      currency: "NGN",
+      status: "draft",
+      version: 1,
+      fields,
+      createdAt: now,
+      updatedAt: now,
+    };
+    mockForms = [...mockForms, form];
+    return { success: true, form: serializeMockAdminForm(form) };
+  }
+
+  const adminFormActionMatch = path.match(
+    /^\/admin\/forms\/([^/]+)\/(duplicate|open|close)$/,
+  );
+  if (adminFormActionMatch && method === "POST") {
+    const form = mockForms.find(
+      (entry) => entry.id === decodeURIComponent(adminFormActionMatch[1]),
+    );
+    if (!form) {
+      throw new ApiError({
+        status: 404,
+        code: "FORM_NOT_FOUND",
+        message: "Form not found.",
+      });
+    }
+    const action = adminFormActionMatch[2];
+    if (action === "duplicate") {
+      const baseSlug = `${form.slug}-copy`;
+      let slug = baseSlug;
+      let suffix = 2;
+      while (mockForms.some((entry) => entry.slug === slug)) {
+        slug = `${baseSlug}-${suffix}`;
+        suffix += 1;
+      }
+      const now = new Date().toISOString();
+      const copy = {
+        ...serializeMockForm(form),
+        id: `mock-form-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        slug,
+        title: `${form.title} (Copy)`,
+        status: "draft",
+        version: 1,
+        createdAt: now,
+        updatedAt: now,
+      };
+      mockForms = [...mockForms, copy];
+      return { success: true, form: serializeMockAdminForm(copy) };
+    }
+    if (action === "open" && (!form.fields || form.fields.length === 0)) {
+      throw new ApiError({
+        status: 400,
+        code: "FORM_FIELDS_REQUIRED",
+        message: "Add at least one field before opening this form.",
+      });
+    }
+    form.status = action === "open" ? "open" : "closed";
+    form.updatedAt = new Date().toISOString();
+    return { success: true, form: serializeMockAdminForm(form) };
+  }
+
+  const adminFormMatch = path.match(/^\/admin\/forms\/([^/]+)$/);
+  if (adminFormMatch) {
+    const id = decodeURIComponent(adminFormMatch[1]);
+    const form = mockForms.find((entry) => entry.id === id);
+    if (!form) {
+      throw new ApiError({
+        status: 404,
+        code: "FORM_NOT_FOUND",
+        message: "Form not found.",
+      });
+    }
+    if (method === "GET") {
+      return { success: true, form: serializeMockAdminForm(form) };
+    }
+    if (method === "PATCH") {
+      const payload = parseRequestBody(options.body);
+      if (payload.title !== undefined) {
+        const title = String(payload.title || "").trim();
+        if (!title) {
+          throw new ApiError({
+            status: 400,
+            code: "VALIDATION_ERROR",
+            message: "Title is required.",
+          });
+        }
+        form.title = title;
+      }
+      if (payload.description !== undefined) {
+        form.description = String(payload.description || "").trim();
+      }
+      if (payload.instructions !== undefined) {
+        form.instructions = String(payload.instructions || "").trim();
+      }
+      if (payload.turnaroundText !== undefined) {
+        form.turnaroundText = String(payload.turnaroundText || "").trim();
+      }
+      if (payload.price !== undefined) {
+        const price = Number(payload.price) || 0;
+        if (price < 0) {
+          throw new ApiError({
+            status: 400,
+            code: "VALIDATION_ERROR",
+            message: "Price must be zero or more.",
+          });
+        }
+        form.price = price;
+      }
+      if (payload.fields !== undefined) {
+        form.fields = normalizeMockAdminFields(payload.fields, form.fields);
+      }
+      if (form.status !== "draft") {
+        form.version = (Number(form.version) || 1) + 1;
+      }
+      form.updatedAt = new Date().toISOString();
+      return { success: true, form: serializeMockAdminForm(form) };
+    }
+    if (method === "DELETE") {
+      const submissionCount = mockFormSubmissions.filter(
+        (entry) => entry.formSlug === form.slug,
+      ).length;
+      if (submissionCount > 0) {
+        throw new ApiError({
+          status: 409,
+          code: "FORM_HAS_SUBMISSIONS",
+          message:
+            "Forms with submissions cannot be deleted. Close the form instead.",
+        });
+      }
+      mockForms = mockForms.filter((entry) => entry.id !== id);
+      return { success: true, id, slug: form.slug, deleted: true };
+    }
+  }
+
+  if (path === "/forms" && method === "GET") {
+    return {
+      success: true,
+      forms: mockForms.map(serializeMockForm),
+    };
+  }
+
+  const formSubmissionsMatch = path.match(/^\/forms\/([^/]+)\/submissions$/);
+  if (formSubmissionsMatch && method === "GET") {
+    const slug = decodeURIComponent(formSubmissionsMatch[1]);
+    return {
+      success: true,
+      submissions: mockFormSubmissions
+        .filter((entry) => entry.formSlug === slug)
+        .map((entry) => ({ ...entry, maskedInputs: { ...entry.maskedInputs } })),
+    };
+  }
+
+  if (formSubmissionsMatch && method === "POST") {
+    const slug = decodeURIComponent(formSubmissionsMatch[1]);
+    const form = getMockForm(slug);
+    if (!form) {
+      throw new ApiError({
+        status: 404,
+        code: "FORM_NOT_FOUND",
+        message: "Form not found.",
+      });
+    }
+    if (form.status !== "open") {
+      throw new ApiError({
+        status: 403,
+        code: "FORM_NOT_OPEN",
+        message:
+          form.statusMessage ||
+          (form.status === "draft"
+            ? "This form is not yet open for submissions."
+            : "This form is closed for submissions."),
+      });
+    }
+
+    const idempotencyKey =
+      options.idempotencyKey ||
+      options.headers?.["Idempotency-Key"] ||
+      options.headers?.["idempotency-key"];
+    if (!idempotencyKey) {
+      throw new ApiError({
+        status: 400,
+        code: "IDEMPOTENCY_KEY_REQUIRED",
+        message: "Idempotency-Key header is required for form submissions.",
+      });
+    }
+    if (mockIdempotency.has(idempotencyKey)) {
+      return {
+        ...mockIdempotency.get(idempotencyKey),
+        idempotentReplay: true,
+      };
+    }
+
+    const { inputs, files } = parseFormPayload(options.body);
+    const fieldErrors = validateMockFormSubmission(form, inputs, files);
+    if (Object.keys(fieldErrors).length > 0) {
+      throw new ApiError({
+        status: 422,
+        code: "VALIDATION_ERROR",
+        message: "Please check the submitted details.",
+        details: { fields: fieldErrors },
+      });
+    }
+
+    const amount = Number(form.price) || 0;
+    if (amount > mockWalletBalance) {
+      throw new ApiError({
+        status: 402,
+        code: "INSUFFICIENT_BALANCE",
+        message: "Insufficient wallet balance.",
+      });
+    }
+    mockWalletBalance -= amount;
+    const balance = mockWalletBalance;
+
+    const nonFileSchema = form.fields
+      .filter((entry) => entry.type !== "file")
+      .map((entry) => ({ ...entry, name: entry.key }));
+    const maskedInputs = maskFields(nonFileSchema, inputs);
+    const uploads = [];
+    form.fields
+      .filter((entry) => entry.type === "file")
+      .forEach((entry) => {
+        const file = files[entry.key];
+        if (!file) return;
+        const uploadId = `mock-upload-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        maskedInputs[entry.key] = entry.sensitive
+          ? "[REDACTED]"
+          : "[file uploaded]";
+        uploads.push({
+          id: uploadId,
+          fieldKey: entry.key,
+          mimeType: file.type || "application/octet-stream",
+          size: file.size || 0,
+          sensitive: Boolean(entry.sensitive),
+          deleted: false,
+          createdAt: new Date().toISOString(),
+          downloadUrl: `/api/forms/uploads/${uploadId}`,
+        });
+      });
+
+    const requestId = `mock-form-req-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const reference = `FORM-${requestId.replace(/^mock-form-req-/, "MOCK-").toUpperCase()}`;
+    const now = new Date().toISOString();
+    const response = {
+      success: true,
+      requestId,
+      serviceId: `form:${form.slug}`,
+      serviceName: form.title,
+      formSlug: form.slug,
+      formVersion: form.version,
+      form: {
+        slug: form.slug,
+        version: form.version,
+        title: form.title,
+      },
+      status: "pending",
+      amount,
+      currency: "NGN",
+      balance,
+      reference,
+      providerReference: null,
+      maskedInputs,
+      uploads,
+      result: null,
+      message: "Request submitted and awaiting staff/admin fulfilment.",
+    };
+    mockFormSubmissions = [
+      {
+        id: requestId,
+        reference,
+        formSlug: form.slug,
+        formVersion: form.version,
+        status: "pending",
+        maskedInputs,
+        message: response.message,
+        refundReference: null,
+        price: amount,
+        currency: "NGN",
+        uploads,
+        createdAt: now,
+        updatedAt: now,
+      },
+      ...mockFormSubmissions,
+    ];
+    mockIdempotency.set(idempotencyKey, response);
+    return response;
+  }
+
+  const formMatch = path.match(/^\/forms\/([^/]+)$/);
+  if (formMatch && method === "GET") {
+    const form = getMockForm(decodeURIComponent(formMatch[1]));
+    if (!form) {
+      throw new ApiError({
+        status: 404,
+        code: "FORM_NOT_FOUND",
+        message: "Form not found.",
+      });
+    }
+    return {
+      success: true,
+      form: serializeMockForm(form),
+    };
+  }
+
+  if (path === "/services" && method === "GET") {
+    const availability = buildMockServiceAvailability();
+    return {
+      success: true,
+      services: services.map((entry) => {
+        const nimc = isNimcService(entry);
+        const enabled = isServiceAvailable(entry, availability);
+        return {
+          id: entry.id,
+          name: entry.name,
+          category: entry.category,
+          subgroup: entry.subgroup || null,
+          description: entry.description,
+          price: entry.priceMock,
+          currency: "NGN",
+          enabled,
+          nimc,
+          available: enabled,
+          disabledReason: nimc && !enabled ? NIMC_DISABLED_REASON : null,
+          fulfilment: entry.fulfilment || null,
+          requiredRoles: Array.isArray(entry.requiredRole)
+            ? entry.requiredRole
+            : ["user", "staff", "admin"],
+          requestable: !entry.placeholder && !entry.page,
+          ...(entry.bulk
+            ? {
+                bulk: {
+                  ...entry.bulk,
+                  slipFee: mockBulkSlipFee,
+                },
+              }
+            : {}),
+        };
+      }),
+    };
+  }
+
+  if (path === "/services/history" && method === "GET") {
+    return {
+      success: true,
+      entries: mockHistory.map((item) => ({ ...item })),
+    };
+  }
+
+  const serviceRequestsMatch = path.match(/^\/services\/([^/]+)\/requests$/);
+  if (serviceRequestsMatch && method === "GET") {
+    const serviceId = decodeURIComponent(serviceRequestsMatch[1]);
+    const query = new URLSearchParams(String(endpoint).split("?")[1] || "");
+    const page = Math.max(1, Number.parseInt(query.get("page"), 10) || 1);
+    const limit = Math.min(
+      100,
+      Math.max(1, Number.parseInt(query.get("limit"), 10) || 20),
+    );
+    const status = query.get("status");
+    const search = (query.get("search") || "").trim().toLowerCase();
+    const matchingRequests = mockHistory
+      .filter((entry) => {
+        if (entry.serviceId !== serviceId) return false;
+        if (status === "failed") {
+          if (!["rejected", "refunded"].includes(entry.status)) return false;
+        } else if (status && entry.status !== status) {
+          return false;
+        }
+        return (
+          !search ||
+          [entry.reference, entry.refundReference]
+            .filter(Boolean)
+            .some((reference) => reference.toLowerCase().includes(search))
+        );
+      })
+      .sort(
+        (left, right) =>
+          new Date(right.createdAt).getTime() -
+          new Date(left.createdAt).getTime(),
+      );
+    const total = matchingRequests.length;
+    const start = (page - 1) * limit;
+
+    return {
+      success: true,
+      requests: matchingRequests.slice(start, start + limit).map((entry) => ({
+        reference: entry.reference || null,
+        serviceName: entry.serviceName,
+        status: entry.status,
+        maskedInputs: entry.maskedInputs || {},
+        message: entry.message || null,
+        refundReference: entry.refundReference || null,
+        price: entry.amount,
+        createdAt: entry.createdAt,
+        updatedAt: entry.updatedAt || entry.createdAt,
+        hasResult: Boolean(entry.result || entry.fileReference),
+      })),
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit),
+      },
+    };
+  }
+
+  if (path.startsWith("/services/") && method === "POST") {
+    const serviceId = path.slice("/services/".length);
+    const service = getServiceById(serviceId);
+    if (!service) {
+      throw new ApiError({
+        status: 404,
+        code: "SERVICE_NOT_FOUND",
+        message: "Service not found.",
+      });
+    }
+
+    if (
+      isNimcService(service) &&
+      !isServiceAvailable(service, buildMockServiceAvailability())
+    ) {
+      throw new ApiError({
+        status: 403,
+        code: "NIMC_LICENCE_REQUIRED",
+        message: "Requires NIMC licence. NIMC Services are disabled.",
+      });
+    }
+
+    if (!service.enabled) {
+      throw new ApiError({
+        status: 403,
+        code: "SERVICE_DISABLED",
+        message: "This service is currently disabled.",
+      });
+    }
+
+    const idempotencyKey =
+      options.idempotencyKey ||
+      options.headers?.["Idempotency-Key"] ||
+      options.headers?.["idempotency-key"];
+
+    if (!idempotencyKey) {
+      throw new ApiError({
+        status: 400,
+        code: "IDEMPOTENCY_KEY_REQUIRED",
+        message: "Idempotency-Key header is required for service requests.",
+      });
+    }
+
+    if (mockIdempotency.has(idempotencyKey)) {
+      return {
+        ...mockIdempotency.get(idempotencyKey),
+        idempotentReplay: true,
+      };
+    }
+
+    const payload = parseRequestBody(options.body);
+    const inputs = payload.inputs || {};
+    const validationErrors = validateServiceInputs(service.inputs, inputs);
+    if (hasValidationErrors(validationErrors)) {
+      throw new ApiError({
+        status: 422,
+        code: "VALIDATION_ERROR",
+        message: "Please check the submitted details.",
+        details: { fields: validationErrors },
+      });
+    }
+
+    const amount = Number(service.priceMock) || 0;
+    if (amount > mockWalletBalance) {
+      throw new ApiError({
+        status: 402,
+        code: "INSUFFICIENT_BALANCE",
+        message: "Insufficient wallet balance.",
+      });
+    }
+
+    const balanceBefore = mockWalletBalance;
+    mockWalletBalance -= amount;
+    const balanceAfter = mockWalletBalance;
+    const maskedInputs = maskFields(service.inputs, inputs);
+    const manual = service.fulfilment === "manual";
+    const providerResult = manual
+      ? null
+      : await executeProviderOperation(service.providerKey, inputs, {
+          mockMode: true,
+        });
+    const now = new Date().toISOString();
+    const requestId = `mock-req-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const reference = `SRV-${requestId.replace(/^mock-req-/, "MOCK-").toUpperCase()}`;
+
+    const response = {
+      success: true,
+      requestId,
+      serviceId: service.id,
+      serviceName: service.name,
+      status: manual ? "pending" : "completed",
+      amount,
+      currency: "NGN",
+      balance: balanceAfter,
+      reference,
+      providerReference: providerResult?.reference || null,
+      maskedInputs,
+      result: providerResult,
+      message: manual
+        ? "Request submitted and awaiting staff/admin fulfilment."
+        : providerResult?.message || "Request completed.",
+    };
+
+    mockHistory = [
+      {
+        id: requestId,
+        serviceId: service.id,
+        serviceName: service.name,
+        category: service.category,
+        amount,
+        currency: "NGN",
+        status: response.status,
+        reference: response.reference,
+        providerReference: response.providerReference,
+        refundReference: null,
+        maskedInputs,
+        mock: true,
+        createdAt: now,
+        updatedAt: now,
+        completedAt: manual ? null : now,
+        refundedAt: null,
+        message: response.message,
+        result: providerResult,
+      },
+      ...mockHistory,
+    ];
+
+    mockTransactions = [
+      {
+        id: `mock-tx-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        type: "debit",
+        reason: "service_purchase",
+        amount,
+        currency: "NGN",
+        balanceBefore,
+        balanceAfter,
+        status: "completed",
+        reference: `MOCK-DEBIT-${requestId}`,
+        serviceRequestId: requestId,
+        createdAt: now,
+      },
+      ...mockTransactions,
+    ];
+
+    mockIdempotency.set(idempotencyKey, response);
+    return response;
+  }
+
+  const bulkStatusMatches = (job, status) => {
+    if (!status) return true;
+    if (status === "failed") {
+      return job.status === "rejected" || job.status === "refunded";
+    }
+    if (status === "processing") {
+      return job.status === "pending" || job.status === "processing";
+    }
+    return job.status === status;
+  };
+
+  const listMockBulkJobs = (rawEndpoint, { includeOwner = false } = {}) => {
+    const query = new URLSearchParams(String(rawEndpoint).split("?")[1] || "");
+    const serviceId =
+      query.get("serviceId") || query.get("service") || BULK_DEMO_SERVICE_ID;
+    const status = query.get("status") || "";
+    const search = (query.get("search") || "").trim();
+    const page = Math.max(1, Number.parseInt(query.get("page"), 10) || 1);
+    const limit = Math.min(
+      100,
+      Math.max(1, Number.parseInt(query.get("limit"), 10) || 10),
+    );
+    const sortField = query.get("sort") || "createdAt";
+    const order = query.get("order") === "asc" ? 1 : -1;
+    const forService = mockBulkJobs.filter((job) => job.serviceId === serviceId);
+    const countBy = (predicate) => forService.filter(predicate).length;
+    const completed = countBy((job) => job.status === "completed");
+    const failed = countBy(
+      (job) => job.status === "rejected" || job.status === "refunded",
+    );
+    const pending = countBy((job) => job.status === "pending");
+    const inProgress = countBy((job) => job.status === "processing");
+    const stats = {
+      total: forService.length,
+      pending,
+      inProgress,
+      processing: pending + inProgress,
+      completed,
+      failed,
+    };
+    const filtered = forService.filter((job) => {
+      if (!bulkStatusMatches(job, status)) return false;
+      if (!search) return true;
+      return (
+        job.trackingId === search ||
+        String(job.reference || "").toLowerCase().includes(search.toLowerCase())
+      );
+    });
+    const sorted = [...filtered].sort((left, right) => {
+      const a = left[sortField];
+      const b = right[sortField];
+      if (typeof a === "number" && typeof b === "number") {
+        return (a - b) * order;
+      }
+      return String(a ?? "").localeCompare(String(b ?? "")) * order;
+    });
+    const total = filtered.length;
+    const items = sorted
+      .slice((page - 1) * limit, page * limit)
+      .map((job) => ({
+        ...serializeMockBulkJob(job),
+        ...(includeOwner
+          ? {
+              userId: DEMO_USER.id,
+              userName: DEMO_USER.name,
+              userEmail: DEMO_USER.email,
+              claimedBy: null,
+              claimedByName: null,
+            }
+          : {}),
+      }));
+    return {
+      success: true,
+      jobs: items,
+      stats,
+      slipFee: mockBulkSlipFee,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: total ? Math.ceil(total / limit) : 0,
+      },
+    };
+  };
+
+  // NIN Personalization bulk tracking-ID jobs (demo/mock mode).
+  if (path === "/bulk-jobs" && method === "GET") {
+    return listMockBulkJobs(endpoint);
+  }
+
+  if (path === "/bulk-jobs" && method === "POST") {
+    const payload = parseRequestBody(options.body);
+    const service = getServiceById(payload.serviceId || BULK_DEMO_SERVICE_ID);
+    if (
+      !service ||
+      !isServiceAvailable(service, buildMockServiceAvailability()) ||
+      !service.bulk
+    ) {
+      throw new ApiError({
+        status: 403,
+        code: "NIMC_LICENCE_REQUIRED",
+        message: "Requires NIMC licence. This service is locked on the server.",
+      });
+    }
+    const idempotencyKey =
+      options.idempotencyKey ||
+      options.headers?.["Idempotency-Key"] ||
+      options.headers?.["idempotency-key"];
+    if (!idempotencyKey) {
+      throw new ApiError({
+        status: 400,
+        code: "IDEMPOTENCY_KEY_REQUIRED",
+        message: "Idempotency-Key header is required for bulk submissions.",
+      });
+    }
+    if (mockBulkSubmissions.has(idempotencyKey)) {
+      return { ...mockBulkSubmissions.get(idempotencyKey), idempotentReplay: true };
+    }
+    const rawIds = Array.isArray(payload.trackingIds)
+      ? payload.trackingIds
+      : String(payload.trackingIds ?? payload.trackingIdsText ?? "").split(/[\s,]+/);
+    const tokens = rawIds.map((value) => String(value ?? "").trim()).filter(Boolean);
+    const uniqueIds = Array.from(new Set(tokens));
+    const invalidIds = uniqueIds.filter(
+      (id) => !BULK_DEFAULT_PATTERN.test(id),
+    );
+    if (
+      uniqueIds.length === 0 ||
+      invalidIds.length > 0 ||
+      uniqueIds.length > BULK_MAX_IDS
+    ) {
+      throw new ApiError({
+        status: 422,
+        code: "VALIDATION_ERROR",
+        message:
+          uniqueIds.length > BULK_MAX_IDS
+            ? `Submit at most ${BULK_MAX_IDS} tracking IDs at once.`
+            : "Enter valid tracking IDs (letters and numbers only).",
+        details: { fields: { trackingIds: "Invalid tracking IDs." }, invalidCount: invalidIds.length },
+      });
+    }
+    const unitPrice = Number(service.priceMock) || 0;
+    const total = unitPrice * uniqueIds.length;
+    if (total > mockWalletBalance) {
+      throw new ApiError({
+        status: 402,
+        code: "INSUFFICIENT_BALANCE",
+        message: "Insufficient wallet balance. No request was submitted and nothing was deducted.",
+      });
+    }
+    const submissionId = makeBulkSubmissionId();
+    const now = new Date().toISOString();
+    const balanceBefore = mockWalletBalance;
+    mockWalletBalance -= total;
+    const created = uniqueIds.map((trackingId, index) => {
+      const job = {
+        id: makeBulkJobId(),
+        trackingId,
+        requestId: makeBulkJobId(),
+        reference: `NIMC-BULK-${submissionId.replace(/\D/g, "").slice(-4)}${index + 1}`,
+        serviceId: service.id,
+        serviceName: service.name,
+        status: "pending",
+        amount: unitPrice,
+        currency: "NGN",
+        message: null,
+        rejectionReason: null,
+        refundReference: null,
+        result: null,
+        hasSlip: false,
+        slipAvailable: false,
+        slipFee: mockBulkSlipFee,
+        slipFeeChargedAt: null,
+        createdAt: now,
+        updatedAt: now,
+        claimedAt: null,
+        completedAt: null,
+        rejectedAt: null,
+      };
+      mockBulkJobs.unshift(job);
+      return job;
+    });
+    mockTransactions = [
+      {
+        id: `mock-tx-${Date.now()}-bulk`,
+        type: "debit",
+        reason: "service_purchase",
+        title: `${service.name} (${uniqueIds.length} tracking IDs)`,
+        amount: total,
+        currency: "NGN",
+        balanceBefore,
+        balanceAfter: mockWalletBalance,
+        status: "completed",
+        reference: `MOCK-BULK-DEBIT-${submissionId}`,
+        createdAt: now,
+      },
+      ...mockTransactions,
+    ];
+    const response = {
+      success: true,
+      submissionId,
+      serviceId: service.id,
+      serviceName: service.name,
+      count: uniqueIds.length,
+      unitPrice,
+      total,
+      currency: "NGN",
+      balance: mockWalletBalance,
+      jobs: created.map(serializeMockBulkJob),
+      idempotentReplay: false,
+    };
+    mockBulkSubmissions.set(idempotencyKey, response);
+    return response;
+  }
+
+  if (path === "/bulk-jobs/check-status" && method === "POST") {
+    const payload = parseRequestBody(options.body);
+    const trackingId = String(payload.trackingId || "").trim();
+    const serviceId = payload.serviceId || BULK_DEMO_SERVICE_ID;
+    const job = mockBulkJobs.find(
+      (entry) => entry.serviceId === serviceId && entry.trackingId === trackingId,
+    );
+    if (!trackingId || !job) {
+      throw new ApiError({
+        status: 404,
+        code: "JOB_NOT_FOUND",
+        message: "No job was found for that tracking ID.",
+      });
+    }
+    return { success: true, job: serializeMockBulkJob(job) };
+  }
+
+  const bulkSlipMatch = path.match(/^\/bulk-jobs\/([^/]+)\/slip-access$/);
+  if (bulkSlipMatch && method === "POST") {
+    const job = mockBulkJobs.find((entry) => entry.id === bulkSlipMatch[1]);
+    if (!job) {
+      throw new ApiError({
+        status: 404,
+        code: "JOB_NOT_FOUND",
+        message: "Bulk job not found.",
+      });
+    }
+    if (job.status !== "completed" || !job.slipAvailable) {
+      throw new ApiError({
+        status: 409,
+        code: "SLIP_NOT_AVAILABLE",
+        message: "A slip is not available for this job.",
+      });
+    }
+    const fee = mockBulkSlipFee;
+    const alreadyCharged = Boolean(job.slipFeeChargedAt);
+    let feeChargedNow = false;
+    if (!alreadyCharged) {
+      if (fee > mockWalletBalance) {
+        throw new ApiError({
+          status: 402,
+          code: "INSUFFICIENT_BALANCE",
+          message: "Insufficient wallet balance to pay the slip fee.",
+        });
+      }
+      mockWalletBalance -= fee;
+      job.slipFee = fee;
+      job.slipFeeChargedAt = new Date().toISOString();
+      feeChargedNow = fee > 0;
+    }
+    return {
+      success: true,
+      downloadUrl: `/api/bulk-jobs/${job.id}/slip-file?mock=1`,
+      fee: job.slipFeeChargedAt ? Number(job.slipFee) || 0 : fee,
+      feeChargedNow,
+      alreadyCharged,
+      balance: mockWalletBalance,
+      job: serializeMockBulkJob(job),
+    };
+  }
+
+  if (path === "/admin/bulk-jobs" && method === "GET") {
+    return listMockBulkJobs(endpoint, { includeOwner: true });
+  }
+
+  if (path === "/admin/bulk-jobs/slip-fee" && method === "POST") {
+    const payload = parseRequestBody(options.body);
+    const fee = Number(payload.fee ?? payload.slipFee);
+    if (!Number.isFinite(fee) || fee < 0) {
+      throw new ApiError({
+        status: 400,
+        code: "VALIDATION_ERROR",
+        message: "Enter a valid slip fee (0 or more).",
+      });
+    }
+    mockBulkSlipFee = Math.round(fee * 100) / 100;
+    return {
+      success: true,
+      serviceId: payload.serviceId || BULK_DEMO_SERVICE_ID,
+      slipFee: mockBulkSlipFee,
+    };
+  }
+
+  const bulkCopyMatch = path.match(
+    /^\/admin\/bulk-jobs\/([^/]+)\/copy-tracking-id$/,
+  );
+  if (bulkCopyMatch && method === "POST") {
+    const job = mockBulkJobs.find((entry) => entry.id === bulkCopyMatch[1]);
+    if (!job) {
+      throw new ApiError({
+        status: 404,
+        code: "JOB_NOT_FOUND",
+        message: "Bulk job not found.",
+      });
+    }
+    return {
+      success: true,
+      trackingId: job.trackingId,
+      job: serializeMockBulkJob(job),
+    };
+  }
+
+  if (method !== "GET") {
+    return {
+      success: true,
+      message: "Mock mode: changes are not saved to a backend.",
+    };
+  }
+
+  if (path === "/wallet") {
+    return {
+      success: true,
+      wallet: {
+        balance: mockWalletBalance,
+        currency: "NGN",
+        updatedAt: DEMO_WALLET.updatedAt,
+      },
+      balance: mockWalletBalance,
+      currency: "NGN",
+      updatedAt: DEMO_WALLET.updatedAt,
+    };
+  }
+  if (path === "/wallet/account") {
+    return {
+      success: true,
+      account: mockWalletAccount ? { ...mockWalletAccount } : null,
+      fundingFeeNaira: 0,
+    };
+  }
+  if (path === "/wallet/transactions") {
+    return {
+      success: true,
+      transactions: mockTransactions.map((item) => ({ ...item })),
+    };
+  }
+  return {};
+}

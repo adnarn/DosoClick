@@ -284,9 +284,9 @@ export default function AdminBulkJobsPage() {
           </span>
           <h1 className="title">Bulk tracking-ID jobs</h1>
           <p className="text-sm text-muted">
-            Review bulk jobs across NIN Personalization, NIN Validation, and IPE
-            Clearance, copy encrypted inputs with an audit record, and set the
-            one-time slip download fee.
+            Review bulk jobs across NIN Personalization, NIN Validation, Mod
+            Validation, and IPE Clearance, copy encrypted inputs with an audit
+            record, and set the one-time slip download fee.
           </p>
         </div>
         <button

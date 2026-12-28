@@ -114,7 +114,13 @@ export const getBulkServiceConfig = (service) => {
       ? [...bulk.csvModes]
       : [...(definition?.csvModes || ["all"])],
     copySuccessful: Boolean(bulk.copySuccessful ?? definition?.copySuccessful),
-    requiresSlip: bulk.requiresSlip !== false,
+    requiresSlip:
+      bulk.requiresSlip !== undefined
+        ? bulk.requiresSlip !== false
+        : definition?.requiresSlip !== false,
+    requiresDateOfBirth: Boolean(
+      bulk.requiresDateOfBirth ?? definition?.requiresDateOfBirth,
+    ),
     completionTitle: String(
       bulk.completionTitle || definition?.completionTitle || `${service.name} completed`,
     ),
@@ -136,6 +142,8 @@ export const serializeBulkServiceConfig = (bulkConfig) => ({
   columnLabels: bulkConfig.columnLabels,
   csvModes: bulkConfig.csvModes,
   copySuccessful: bulkConfig.copySuccessful,
+  requiresSlip: bulkConfig.requiresSlip,
+  requiresDateOfBirth: bulkConfig.requiresDateOfBirth,
   resultFields: bulkConfig.resultFields,
 });
 
@@ -804,29 +812,47 @@ export const buildBulkListFilter = ({
 
 export const getBulkJobStats = async ({ db, userId, serviceId }) => {
   const base = buildOwnerFilter({ userId, serviceId });
-  const [total, pending, inProgress, completed, failed] = await Promise.all([
-    db.collection("service_requests").countDocuments(base),
-    db
-      .collection("service_requests")
-      .countDocuments({ ...base, status: "pending" }),
-    db
-      .collection("service_requests")
-      .countDocuments({ ...base, status: "processing" }),
-    db
-      .collection("service_requests")
-      .countDocuments({ ...base, status: "completed" }),
-    db.collection("service_requests").countDocuments({
-      ...base,
-      status: { $in: [...BULK_FAILED_STATUSES] },
-    }),
-  ]);
+  const [total, pending, inProgress, completed, failed, latestCompleted] =
+    await Promise.all([
+      db.collection("service_requests").countDocuments(base),
+      db
+        .collection("service_requests")
+        .countDocuments({ ...base, status: "pending" }),
+      db
+        .collection("service_requests")
+        .countDocuments({ ...base, status: "processing" }),
+      db
+        .collection("service_requests")
+        .countDocuments({ ...base, status: "completed" }),
+      db.collection("service_requests").countDocuments({
+        ...base,
+        status: { $in: [...BULK_FAILED_STATUSES] },
+      }),
+      db
+        .collection("service_requests")
+        .findOne(
+          { ...base, status: "completed" },
+          {
+            sort: { completedAt: -1, updatedAt: -1, _id: -1 },
+            projection: { completedAt: 1, updatedAt: 1 },
+          },
+        ),
+    ]);
+  const successRate =
+    total > 0 ? Math.round((completed / total) * 1000) / 10 : 0;
+  const lastValidationAt =
+    latestCompleted?.completedAt || latestCompleted?.updatedAt || null;
   return {
     total,
     pending,
     inProgress,
     processing: pending + inProgress,
     completed,
+    successful: completed,
     failed,
+    successRate,
+    lastValidationAt,
+    lastCompletedAt: lastValidationAt,
   };
 };
 

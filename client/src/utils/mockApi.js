@@ -319,8 +319,40 @@ const seedMockBulkJobs = () => {
       updatedAt: iso(1000 * 60 * 60 * 1),
       claimedAt: iso(1000 * 60 * 60 * 1),
     }),
+    makeSeedJob({
+      id: "mock-bulk-job-8",
+      reference: "NIMC-MOD-DEMO0001",
+      serviceId: "nimc-mod-validation",
+      input: "45678901234",
+      status: "completed",
+      amount: 1500,
+      rawResult: {
+        dateOfBirth: "1985-11-02",
+        message: "Modification record validated.",
+      },
+      hasSlip: false,
+      slipAvailable: false,
+      createdAt: iso(1000 * 60 * 60 * 12),
+      updatedAt: iso(1000 * 60 * 60 * 6),
+      claimedAt: iso(1000 * 60 * 60 * 7),
+      completedAt: iso(1000 * 60 * 60 * 6),
+    }),
+    makeSeedJob({
+      id: "mock-bulk-job-9",
+      reference: "NIMC-MOD-DEMO0002",
+      serviceId: "nimc-mod-validation",
+      input: "56789012345",
+      status: "rejected",
+      amount: 1500,
+      rejectionReason: "Modification record not found at NIMC.",
+      refundReference: "REFUND-MOCK-0009",
+      createdAt: iso(1000 * 60 * 60 * 10),
+      updatedAt: iso(1000 * 60 * 60 * 9),
+      claimedAt: iso(1000 * 60 * 60 * 10),
+      rejectedAt: iso(1000 * 60 * 60 * 9),
+    }),
   ];
-  mockBulkSequence = 7;
+  mockBulkSequence = 9;
 };
 
 const serializeMockBulkJob = (job) => {
@@ -1595,13 +1627,27 @@ export async function mockRequest(endpoint, options = {}) {
     );
     const pending = countBy((job) => job.status === "pending");
     const inProgress = countBy((job) => job.status === "processing");
+    const lastValidationAt =
+      forService
+        .filter((job) => job.status === "completed")
+        .map((job) => job.completedAt || job.updatedAt)
+        .filter(Boolean)
+        .sort()
+        .pop() || null;
     const stats = {
       total: forService.length,
       pending,
       inProgress,
       processing: pending + inProgress,
       completed,
+      successful: completed,
       failed,
+      successRate:
+        forService.length > 0
+          ? Math.round((completed / forService.length) * 1000) / 10
+          : 0,
+      lastValidationAt,
+      lastCompletedAt: lastValidationAt,
     };
     const filtered = forService.filter((job) => {
       if (!bulkStatusMatches(job, status)) return false;
@@ -1648,8 +1694,8 @@ export async function mockRequest(endpoint, options = {}) {
     };
   };
 
-  // Bulk jobs for NIN Personalization, NIN Validation, and IPE Clearance
-  // (demo/mock mode).
+  // Bulk jobs for NIN Personalization, NIN Validation, Mod Validation, and
+  // IPE Clearance (demo/mock mode).
   if (path === "/bulk-jobs" && method === "GET") {
     return listMockBulkJobs(endpoint);
   }

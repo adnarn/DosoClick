@@ -229,20 +229,33 @@ export default function StaffQueuePage() {
   const handleBulkComplete = async (event) => {
     event.preventDefault();
     if (!bulkCompletionRequest || bulkSubmitting) return;
+    const definition = getBulkDefinitionForRequest(bulkCompletionRequest);
+    const requiresSlip = definition?.requiresSlip !== false;
+    const requiresDob = Boolean(definition?.requiresDateOfBirth);
     const file = bulkSlipFile;
-    if (!file) {
+    if (requiresSlip && !file) {
       setBulkError("Upload the official slip PDF before completing this job.");
       return;
     }
-    if (!/\.pdf$/i.test(file.name || "")) {
-      setBulkError("The official slip must be a PDF file.");
-      return;
+    if (file) {
+      const fileName = file.name || "";
+      if (requiresSlip && !/\.pdf$/i.test(fileName)) {
+        setBulkError("The official slip must be a PDF file.");
+        return;
+      }
+      if (!requiresSlip && !/\.(pdf|jpg|png)$/i.test(fileName)) {
+        setBulkError("The result file must be a PDF, JPG, or PNG file.");
+        return;
+      }
+      if (file.size > BULK_MAX_SLIP_BYTES) {
+        setBulkError(
+          requiresSlip
+            ? "The official slip PDF must be 10 MB or smaller."
+            : "The result file must be 10 MB or smaller.",
+        );
+        return;
+      }
     }
-    if (file.size > BULK_MAX_SLIP_BYTES) {
-      setBulkError("The official slip PDF must be 10 MB or smaller.");
-      return;
-    }
-    const definition = getBulkDefinitionForRequest(bulkCompletionRequest);
     const name = bulkResultName.trim();
     const nin = bulkNin.trim();
     const dateOfBirth = bulkDateOfBirth.trim();
@@ -255,6 +268,10 @@ export default function StaffQueuePage() {
       setBulkError("Enter a valid 11-digit NIN.");
       return;
     }
+    if (requiresDob && !dateOfBirth) {
+      setBulkError("Enter the date of birth.");
+      return;
+    }
     if (dateOfBirth && !/^\d{4}-\d{2}-\d{2}$/.test(dateOfBirth)) {
       setBulkError("Enter a valid date of birth (YYYY-MM-DD).");
       return;
@@ -265,12 +282,14 @@ export default function StaffQueuePage() {
     }
 
     const formData = new FormData();
-    formData.append("file", file);
+    if (file) formData.append("file", file);
     formData.append(
       "result",
       JSON.stringify({
         title: definition?.completionTitle || "NIN Personalization completed",
-        message: bulkNote.trim() || "Official slip uploaded.",
+        message:
+          bulkNote.trim() ||
+          (requiresSlip ? "Official slip uploaded." : "Validation completed."),
       }),
     );
     if (name) formData.append("name", name);
@@ -286,7 +305,11 @@ export default function StaffQueuePage() {
         formData,
         { auth: true },
       );
-      toast.success("Bulk job completed with the official slip.");
+      toast.success(
+        requiresSlip
+          ? "Bulk job completed with the official slip."
+          : "Bulk job completed.",
+      );
       setBulkCompletionRequest(null);
       setBulkSlipFile(null);
       setBulkResultName("");
@@ -334,6 +357,10 @@ export default function StaffQueuePage() {
     : null;
   const bulkResultKeys = new Set(
     (bulkModalDefinition?.resultFields || []).map((field) => field.key),
+  );
+  const bulkModalRequiresSlip = bulkModalDefinition?.requiresSlip !== false;
+  const bulkModalRequiresDob = Boolean(
+    bulkModalDefinition?.requiresDateOfBirth,
   );
 
   return (
@@ -714,12 +741,14 @@ export default function StaffQueuePage() {
                 id="bulk-completion-title"
                 className="text-lg font-semibold text-ink"
               >
-                Complete bulk job with official slip
+                {bulkModalRequiresSlip
+                  ? "Complete bulk job with official slip"
+                  : "Complete bulk job"}
               </h2>
               <p className="mt-1 text-sm text-muted">
-                Upload the official NIMC slip PDF. The app never generates or
-                edits slips. The customer can download this slip after
-                completion.
+                {bulkModalRequiresSlip
+                  ? "Upload the official NIMC slip PDF. The app never generates or edits slips. The customer can download this slip after completion."
+                  : "Enter the validation result. Date of birth and message are saved encrypted/masked, and a result file is optional."}
               </p>
               <div className="mt-2 rounded-lg border border-line bg-app px-3 py-2 text-xs">
                 <span className="text-muted">
@@ -743,11 +772,23 @@ export default function StaffQueuePage() {
             )}
 
             <label className="flex flex-col gap-1 text-sm font-medium text-muted">
-              Official slip (PDF) <span className="text-rose-400">*</span>
+              {bulkModalRequiresSlip ? (
+                <>
+                  Official slip (PDF) <span className="text-rose-400">*</span>
+                </>
+              ) : (
+                "Result file (optional)"
+              )}
               <input
-                aria-label="Official slip PDF"
+                aria-label={
+                  bulkModalRequiresSlip ? "Official slip PDF" : "Result file"
+                }
                 type="file"
-                accept=".pdf,application/pdf"
+                accept={
+                  bulkModalRequiresSlip
+                    ? ".pdf,application/pdf"
+                    : ".pdf,.jpg,.png,application/pdf,image/jpeg,image/png"
+                }
                 onChange={(event) => {
                   setBulkSlipFile(event.target.files?.[0] || null);
                   setBulkError("");
@@ -755,7 +796,8 @@ export default function StaffQueuePage() {
                 className="block w-full cursor-pointer rounded-lg border border-line bg-app px-3 py-2 text-sm text-ink file:mr-3 file:cursor-pointer file:rounded-md file:border-0 file:bg-accent file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-white"
               />
               <span className="text-xs font-normal text-muted">
-                PDF only, up to 10 MB.{" "}
+                {bulkModalRequiresSlip ? "PDF only" : "PDF, JPG, or PNG"}, up to
+                10 MB.{" "}
                 {bulkSlipFile
                   ? `Selected: ${bulkSlipFile.name}`
                   : "No file selected."}
@@ -796,7 +838,13 @@ export default function StaffQueuePage() {
               )}
               {bulkResultKeys.has("dateOfBirth") && (
                 <label className="flex flex-col gap-1 text-sm font-medium text-muted">
-                  Date of birth (optional)
+                  {bulkModalRequiresDob ? (
+                    <>
+                      Date of birth <span className="text-rose-400">*</span>
+                    </>
+                  ) : (
+                    "Date of birth (optional)"
+                  )}
                   <input
                     aria-label="Date of birth"
                     type="date"
@@ -833,7 +881,11 @@ export default function StaffQueuePage() {
                 maxLength={500}
                 value={bulkNote}
                 onChange={(event) => setBulkNote(event.target.value)}
-                placeholder="Official slip uploaded."
+                placeholder={
+                  bulkModalRequiresSlip
+                    ? "Official slip uploaded."
+                    : "Validation completed."
+                }
                 className="h-10 rounded-lg border border-line bg-app px-3 text-sm text-ink"
               />
             </label>
@@ -854,10 +906,19 @@ export default function StaffQueuePage() {
               </button>
               <button
                 type="submit"
-                disabled={bulkSubmitting || !bulkSlipFile}
+                disabled={
+                  bulkSubmitting ||
+                  (bulkModalRequiresSlip && !bulkSlipFile)
+                }
                 className="h-10 rounded-lg bg-emerald-500 px-4 text-sm font-medium text-white disabled:opacity-60"
               >
-                {bulkSubmitting ? "Uploading..." : "Complete with official slip"}
+                {bulkSubmitting
+                  ? bulkModalRequiresSlip
+                    ? "Uploading..."
+                    : "Submitting..."
+                  : bulkModalRequiresSlip
+                    ? "Complete with official slip"
+                    : "Complete job"}
               </button>
             </div>
           </form>

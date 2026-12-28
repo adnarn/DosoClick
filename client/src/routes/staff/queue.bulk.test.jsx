@@ -226,7 +226,7 @@ describe("staff queue bulk job handling", () => {
     expect(promptSpy.mock.calls[0][0]).toMatch(/refunded once/i);
   });
 
-  it("completes a NIN Validation bulk job with only the date-of-birth result field", async () => {
+  it("completes a NIN Validation bulk job with a required DOB and no file", async () => {
     const { post } = setupApi({
       requests: [
         bulkRequest({
@@ -250,23 +250,30 @@ describe("staff queue bulk job handling", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Complete" }));
     await screen.findByRole("dialog");
+    expect(
+      screen.getByRole("heading", { name: "Complete bulk job" }),
+    ).toBeTruthy();
+    expect(screen.getByLabelText("Result file")).toBeTruthy();
     expect(screen.getByLabelText("Date of birth")).toBeTruthy();
+    expect(screen.queryByLabelText("Official slip PDF")).toBeNull();
     expect(screen.queryByLabelText("Recipient name")).toBeNull();
     expect(screen.queryByLabelText("Recipient NIN")).toBeNull();
     expect(screen.queryByLabelText("Old tracking ID")).toBeNull();
 
-    chooseFile(
-      screen.getByLabelText("Official slip PDF"),
-      new File(["%PDF-1.4\n%test slip"], "validation-slip.pdf", {
-        type: "application/pdf",
-      }),
+    // Missing DOB is blocked client-side before any request is sent.
+    fireEvent.click(screen.getByRole("button", { name: "Complete job" }));
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Enter the date of birth.",
     );
+    expect(post).not.toHaveBeenCalled();
+
     fireEvent.change(screen.getByLabelText("Date of birth"), {
       target: { value: "1990-05-14" },
     });
-    fireEvent.click(
-      screen.getByRole("button", { name: "Complete with official slip" }),
-    );
+    fireEvent.change(screen.getByLabelText("Completion message"), {
+      target: { value: "NIN validated successfully." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Complete job" }));
 
     await waitFor(() => {
       expect(post).toHaveBeenCalledTimes(1);
@@ -274,12 +281,72 @@ describe("staff queue bulk job handling", () => {
     const [endpoint, body] = post.mock.calls[0];
     expect(endpoint).toBe("/staff/queue/bulk-val-1/complete");
     expect(body.get("dateOfBirth")).toBe("1990-05-14");
+    expect(body.get("file")).toBeNull();
     expect(body.get("name")).toBeNull();
     expect(body.get("nin")).toBeNull();
     expect(body.get("oldTrackingId")).toBeNull();
-    expect(JSON.parse(body.get("result")).title).toBe(
-      "NIN Validation completed",
+    const result = JSON.parse(body.get("result"));
+    expect(result.title).toBe("NIN Validation completed");
+    expect(result.message).toBe("NIN validated successfully.");
+  });
+
+  it("completes a Mod Validation bulk job with DOB, message, and an optional result file", async () => {
+    const { post } = setupApi({
+      requests: [
+        bulkRequest({
+          id: "bulk-mod-1",
+          serviceId: "nimc-mod-validation",
+          serviceName: "Mod Validation",
+          amount: 1500,
+          inputKey: "nin",
+          inputMasked: "45*******34",
+          maskedInput: "45*******34",
+          ninMasked: "45*******34",
+          maskedInputs: { nin: "45*******34" },
+          trackingIdMasked: undefined,
+        }),
+      ],
+    });
+    renderQueue();
+
+    expect(await screen.findByText("Mod Validation")).toBeTruthy();
+    expect(screen.getByText("NIN:")).toBeTruthy();
+    expect(screen.getByText("45*******34")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Complete" }));
+    await screen.findByRole("dialog");
+    expect(
+      screen.getByRole("heading", { name: "Complete bulk job" }),
+    ).toBeTruthy();
+    expect(screen.queryByLabelText("Recipient name")).toBeNull();
+    expect(screen.queryByLabelText("Recipient NIN")).toBeNull();
+    expect(screen.queryByLabelText("Old tracking ID")).toBeNull();
+
+    chooseFile(
+      screen.getByLabelText("Result file"),
+      new File(["result"], "mod-result.png", { type: "image/png" }),
     );
+    fireEvent.change(screen.getByLabelText("Date of birth"), {
+      target: { value: "1985-11-02" },
+    });
+    fireEvent.change(screen.getByLabelText("Completion message"), {
+      target: { value: "Modification record validated." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Complete job" }));
+
+    await waitFor(() => {
+      expect(post).toHaveBeenCalledTimes(1);
+    });
+    const [endpoint, body] = post.mock.calls[0];
+    expect(endpoint).toBe("/staff/queue/bulk-mod-1/complete");
+    expect(body.get("dateOfBirth")).toBe("1985-11-02");
+    expect(body.get("file").name).toBe("mod-result.png");
+    expect(body.get("name")).toBeNull();
+    expect(body.get("nin")).toBeNull();
+    expect(body.get("oldTrackingId")).toBeNull();
+    const result = JSON.parse(body.get("result"));
+    expect(result.title).toBe("Mod Validation completed");
+    expect(result.message).toBe("Modification record validated.");
   });
 
   it("completes an IPE Clearance bulk job with old tracking ID and NIN result fields", async () => {

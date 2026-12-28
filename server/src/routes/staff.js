@@ -758,34 +758,49 @@ export const createStaffRouter = (deps) => {
         masked,
         ...encryptValue(value, config.fieldEncryptionKey),
       });
+      const bulkConfig = isBulkJob ? getBulkServiceConfig(service) : null;
+      const requiresSlip = bulkConfig ? bulkConfig.requiresSlip !== false : isBulkJob;
+      const requiresDateOfBirth = Boolean(bulkConfig?.requiresDateOfBirth);
       let safeResult;
       if (isBulkJob) {
-        // Bulk tracking-ID jobs require the official slip PDF uploaded by
-        // staff/admin. The app never generates or edits a slip.
+        // Slip-based bulk services (NIN Personalization, IPE Clearance)
+        // require the official PDF uploaded by staff/admin. Validation bulk
+        // jobs (NIN Validation, Mod Validation) accept an optional file.
         if (req.file) {
           const extension = path.extname(req.file.originalname || "").toLowerCase();
-          if (extension !== ".pdf") {
+          if (requiresSlip && extension !== ".pdf") {
             throw badRequest(
               "INVALID_SLIP_TYPE",
               "The official slip must be a PDF file.",
             );
           }
           if (
-            hasValidFileSignature(req.file) === false ||
-            req.file.buffer.subarray(0, 5).toString("ascii") !== "%PDF-"
+            !requiresSlip &&
+            ![".pdf", ".jpg", ".png"].includes(extension)
+          ) {
+            throw badRequest(
+              "INVALID_UPLOAD_TYPE",
+              "The result file must be a PDF, JPG, or PNG file.",
+            );
+          }
+          if (
+            requiresSlip &&
+            (hasValidFileSignature(req.file) === false ||
+              req.file.buffer.subarray(0, 5).toString("ascii") !== "%PDF-")
           ) {
             throw badRequest(
               "INVALID_UPLOAD_CONTENT",
               "The uploaded slip is not a valid PDF file.",
             );
           }
-        } else if (!req.body.fileReference) {
+        } else if (requiresSlip && !req.body.fileReference) {
           throw badRequest(
             "SLIP_REQUIRED",
             "Upload the official slip PDF before completing this job.",
           );
         }
         if (
+          requiresSlip &&
           req.body.fileReference &&
           !/\.pdf$/i.test(String(req.body.fileReference))
         ) {
@@ -795,7 +810,6 @@ export const createStaffRouter = (deps) => {
           );
         }
 
-        const bulkConfig = getBulkServiceConfig(service);
         const rawResult =
           result && typeof result === "object" && !Array.isArray(result)
             ? { ...result }
@@ -836,7 +850,10 @@ export const createStaffRouter = (deps) => {
         if (nin && !/^\d{11}$/.test(nin)) {
           fieldErrors.nin = "Enter a valid 11-digit NIN.";
         }
-        if (dateOfBirth && !/^\d{4}-\d{2}-\d{2}$/.test(dateOfBirth)) {
+        if (requiresDateOfBirth && !dateOfBirth) {
+          fieldErrors.dateOfBirth =
+            "Enter a valid date of birth (YYYY-MM-DD).";
+        } else if (dateOfBirth && !/^\d{4}-\d{2}-\d{2}$/.test(dateOfBirth)) {
           fieldErrors.dateOfBirth =
             "Enter a valid date of birth (YYYY-MM-DD).";
         }
@@ -921,7 +938,7 @@ export const createStaffRouter = (deps) => {
       const fileReference = req.fileReference || req.body.fileReference || null;
       const filename = fileReference?.match(/^\/api\/downloads\/(.+)$/)?.[1];
       const filePath = filename ? resolveUploadPath(filename) : null;
-      if (isBulkJob && !fileReference) {
+      if (requiresSlip && !fileReference) {
         if (uploadedPath) await fs.promises.unlink(uploadedPath);
         throw badRequest(
           "SLIP_REQUIRED",

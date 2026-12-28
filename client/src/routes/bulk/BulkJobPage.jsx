@@ -42,6 +42,7 @@ import { formatNaira } from "@/utils/formatNaira";
 
 const DEFAULT_PATTERN = "^[A-Za-z0-9]{6,30}$";
 const PAGE_SIZE = 10;
+const PAGE_SIZE_OPTIONS = [10, 25, 50, 100];
 const DEFAULT_BULK_DEFINITION = getBulkServiceDefinition(
   "nimc-nin-personalization",
 );
@@ -106,7 +107,11 @@ const EMPTY_STATS = Object.freeze({
   inProgress: 0,
   processing: 0,
   completed: 0,
+  successful: 0,
   failed: 0,
+  successRate: null,
+  lastValidationAt: null,
+  lastCompletedAt: null,
 });
 
 const createIdempotencyKey = () => {
@@ -141,10 +146,15 @@ export const parseTrackingIds = (text, pattern) => {
     const match = regex.exec(id);
     return !match || match[0] !== id;
   });
+  const invalidSet = new Set(invalidIds);
+  const validIds = uniqueIds.filter((id) => !invalidSet.has(id));
   return {
     tokens,
     uniqueIds,
+    validIds,
     invalidIds,
+    validCount: validIds.length,
+    invalidCount: invalidIds.length,
     duplicatesRemoved: tokens.length - uniqueIds.length,
   };
 };
@@ -188,17 +198,21 @@ const jobMessage = (job) =>
  * Build CSV rows using only masked identifiers and masked result fields.
  * Raw tracking IDs, NINs and names never reach this function.
  */
+const isValidationBulkService = (serviceId) =>
+  serviceId === "nimc-nin-validation" || serviceId === "nimc-mod-validation";
+
 export const buildBulkJobCsvRows = (jobs = [], options = {}) => {
   const serviceId = options?.serviceId;
-  if (serviceId === "nimc-nin-validation") {
-    return (jobs || []).map((job) => {
+  if (isValidationBulkService(serviceId)) {
+    return (jobs || []).map((job, index) => {
       const status = String(job.status || "");
       return {
+        "S/N": index + 1,
         "NIN masked": maskJobInput(job, "nin"),
         Status: STATUS_LABEL[status] || status,
         DOB: job.result?.dateOfBirth || "",
         Message: jobMessage(job),
-        Date: job.completedAt || job.createdAt || "",
+        "Date / time": job.completedAt || job.createdAt || "",
       };
     });
   }
@@ -334,6 +348,7 @@ const BulkJobPage = ({ service }) => {
   );
   const inputKey = bulkConfig.inputKey || "trackingId";
   const isPersonalizationLayout = columns.includes("reference");
+  const isValidationLayout = columns.includes("sn") && columns.includes("dob");
 
   const availabilityPending = !availability.loaded;
   const locked = availability.loaded && (!entry || !entry.enabled);
@@ -359,6 +374,7 @@ const BulkJobPage = ({ service }) => {
   const [statusFilter, setStatusFilter] = useState("");
   const [sort, setSort] = useState("createdAt:desc");
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(PAGE_SIZE);
 
   const [trackingText, setTrackingText] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -386,12 +402,27 @@ const BulkJobPage = ({ service }) => {
     () => parseTrackingIds(trackingText, pattern),
     [pattern, trackingText],
   );
-  const total = parsed.uniqueIds.length * unitPrice;
+  const total = parsed.validIds.length * unitPrice;
   const insufficient =
     walletBalance !== null &&
-    parsed.uniqueIds.length > 0 &&
+    parsed.validIds.length > 0 &&
     total > Number(walletBalance);
   const [sortField, sortOrder] = sort.split(":");
+  const successfulCount = Number(
+    stats.successful ?? stats.completed ?? 0,
+  );
+  const hasServerSuccessRate =
+    stats.successRate !== null &&
+    stats.successRate !== undefined &&
+    stats.successRate !== "" &&
+    Number.isFinite(Number(stats.successRate));
+  const successRate = hasServerSuccessRate
+    ? Math.round(Number(stats.successRate) * 10) / 10
+    : stats.total > 0
+      ? Math.round((successfulCount / stats.total) * 1000) / 10
+      : 0;
+  const lastValidation =
+    stats.lastValidationAt || stats.lastCompletedAt || null;
 
   useEffect(() => {
     loadServiceAvailability(get);
@@ -439,7 +470,7 @@ const BulkJobPage = ({ service }) => {
         const params = new URLSearchParams({
           serviceId: service.id,
           page: String(page),
-          limit: String(PAGE_SIZE),
+          limit: String(pageSize),
           sort: sortField || "createdAt",
           order: sortOrder || "desc",
         });
@@ -452,7 +483,7 @@ const BulkJobPage = ({ service }) => {
         setPagination(
           data?.pagination || {
             page,
-            limit: PAGE_SIZE,
+            limit: pageSize,
             total: items.length,
             totalPages: items.length ? 1 : 0,
           },
@@ -470,6 +501,7 @@ const BulkJobPage = ({ service }) => {
       get,
       mockMode,
       page,
+      pageSize,
       search,
       service.id,
       sortField,
@@ -699,29 +731,51 @@ const BulkJobPage = ({ service }) => {
   };
 
   const handleExportCsv = async () => {
-    let exportJobs = jobs;
-    if (exportMode !== "all") {
-      const params = new URLSearchParams({
-        serviceId: service.id,
-        page: "1",
-        limit: "100",
-        sort: sortField || "createdAt",
-        order: sortOrder || "desc",
-        status: exportMode === "success" ? "completed" : "failed",
-      });
-      if (search.trim()) params.set("search", search.trim());
-      try {
+    const baseParams = {
+      serviceId: service.id,
+      limit: "100",
+      sort: sortField || "createdAt",
+      order: sortOrder || "desc",
+    };
+    if (exportMode === "success") baseParams.status = "completed";
+    else if (exportMode === "failed") baseParams.status = "failed";
+    if (search.trim()) baseParams.search = search.trim();
+    let exportJobs = [];
+    try {
+      let exportPage = 1;
+      while (true) {
+        const params = new URLSearchParams({
+          ...baseParams,
+          page: String(exportPage),
+        });
         const data = await get(`/bulk-jobs?${params.toString()}`);
-        exportJobs = (Array.isArray(data?.jobs) ? data.jobs : []).filter(
-          (job) =>
-            exportMode === "success"
-              ? job.status === "completed"
-              : FAILED_STATUSES.has(String(job.status || "")),
-        );
-      } catch (error) {
-        setExportNotice(error?.message || "CSV export failed.");
-        return;
+        const batch = Array.isArray(data?.jobs) ? data.jobs : [];
+        exportJobs.push(...batch);
+        const totalPages = Number(data?.pagination?.totalPages) || 0;
+        const total = Number(data?.pagination?.total) || 0;
+        // Keep fetching only when the server returned a full 100-row page
+        // and more matching rows exist. This exports every match while still
+        // tolerating lightweight/mock responses that omit real pagination.
+        if (
+          batch.length < 100 ||
+          exportJobs.length >= total ||
+          exportPage >= totalPages ||
+          exportPage >= 50
+        ) {
+          break;
+        }
+        exportPage += 1;
       }
+      if (exportMode === "success") {
+        exportJobs = exportJobs.filter((job) => job.status === "completed");
+      } else if (exportMode === "failed") {
+        exportJobs = exportJobs.filter((job) =>
+          FAILED_STATUSES.has(String(job.status || "")),
+        );
+      }
+    } catch (error) {
+      setExportNotice(error?.message || "CSV export failed.");
+      return;
     }
     if (exportJobs.length === 0) {
       setExportNotice("No jobs to export.");
@@ -787,10 +841,11 @@ const BulkJobPage = ({ service }) => {
     const fee = Number(job.slipFee) || 0;
     const charged = Boolean(job.slipFeeCharged);
     const loading = slipLoadingId === job.id;
+    const fileNoun = isValidationLayout ? "file" : "slip";
     const label =
       fee > 0 && !charged
-        ? `Download slip (${formatNaira(fee)})`
-        : "Download slip";
+        ? `Download ${fileNoun} (${formatNaira(fee)})`
+        : `Download ${fileNoun}`;
     return (
       <div className="flex flex-col items-start gap-1">
         <button
@@ -811,7 +866,7 @@ const BulkJobPage = ({ service }) => {
         </button>
         {fee > 0 && charged && (
           <span className="text-[11px] text-muted">
-            Slip fee {formatNaira(fee)} paid
+            {isValidationLayout ? "File" : "Slip"} fee {formatNaira(fee)} paid
           </span>
         )}
         {fee > 0 && !charged && (
@@ -823,8 +878,16 @@ const BulkJobPage = ({ service }) => {
     );
   };
 
-  const renderJobCell = (job, columnKey) => {
+  const renderJobCell = (job, columnKey, rowIndex = 0) => {
     switch (columnKey) {
+      case "sn":
+        return (
+          <td className="px-4 py-3 text-xs font-medium text-muted">
+            {(Number(pagination.page) - 1) * Number(pagination.limit || pageSize) +
+              rowIndex +
+              1}
+          </td>
+        );
       case "input":
         return (
           <td className="px-4 py-3">
@@ -917,7 +980,9 @@ const BulkJobPage = ({ service }) => {
               {renderSlipButton(job, { compact: true })}
               {job.status === "completed" &&
                 (job.slipAvailable === false || job.hasSlip === false) && (
-                  <span className="text-xs text-muted">Slip unavailable</span>
+                  <span className="text-xs text-muted">
+                    {isValidationLayout ? "No file" : "Slip unavailable"}
+                  </span>
                 )}
               {job.status !== "completed" && (
                 <span className="text-xs text-muted">—</span>
@@ -1022,28 +1087,71 @@ const BulkJobPage = ({ service }) => {
     <div className="flex flex-col gap-6">
       {header}
 
-      <section aria-label="Bulk job summary" className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <section
+        aria-label="Bulk job summary"
+        className={[
+          "grid grid-cols-2 gap-3",
+          isValidationLayout ? "lg:grid-cols-5" : "lg:grid-cols-4",
+        ].join(" ")}
+      >
         <div className="rounded-2xl border border-line bg-surface p-4">
           <div className="text-xs font-medium text-muted">Total</div>
           <div className="mt-1 text-2xl font-bold text-ink">{stats.total}</div>
         </div>
-        <div className="rounded-2xl border border-line bg-surface p-4">
-          <div className="text-xs font-medium text-muted">Processing</div>
-          <div className="mt-1 text-2xl font-bold text-sky-400">
-            {stats.processing}
-          </div>
-          <div className="mt-0.5 text-[11px] text-muted">Includes pending</div>
-        </div>
-        <div className="rounded-2xl border border-line bg-surface p-4">
-          <div className="text-xs font-medium text-muted">Completed</div>
-          <div className="mt-1 text-2xl font-bold text-emerald-400">
-            {stats.completed}
-          </div>
-        </div>
-        <div className="rounded-2xl border border-line bg-surface p-4">
-          <div className="text-xs font-medium text-muted">Failed</div>
-          <div className="mt-1 text-2xl font-bold text-rose-400">{stats.failed}</div>
-        </div>
+        {isValidationLayout ? (
+          <>
+            <div className="rounded-2xl border border-line bg-surface p-4">
+              <div className="text-xs font-medium text-muted">Successful</div>
+              <div className="mt-1 text-2xl font-bold text-emerald-400">
+                {successfulCount}
+              </div>
+            </div>
+            <div className="rounded-2xl border border-line bg-surface p-4">
+              <div className="text-xs font-medium text-muted">Failed</div>
+              <div className="mt-1 text-2xl font-bold text-rose-400">
+                {stats.failed}
+              </div>
+            </div>
+            <div className="rounded-2xl border border-line bg-surface p-4">
+              <div className="text-xs font-medium text-muted">Success rate</div>
+              <div className="mt-1 text-2xl font-bold text-accent">
+                {successRate}%
+              </div>
+            </div>
+            <div className="rounded-2xl border border-line bg-surface p-4">
+              <div className="text-xs font-medium text-muted">
+                Last validation
+              </div>
+              <div className="mt-2 text-sm font-semibold text-ink">
+                {lastValidation ? formatDate(lastValidation) : "—"}
+              </div>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="rounded-2xl border border-line bg-surface p-4">
+              <div className="text-xs font-medium text-muted">Processing</div>
+              <div className="mt-1 text-2xl font-bold text-sky-400">
+                {stats.processing}
+              </div>
+              <div className="mt-0.5 text-[11px] text-muted">
+                Includes pending
+              </div>
+            </div>
+            <div className="rounded-2xl border border-line bg-surface p-4">
+              <div className="text-xs font-medium text-muted">Completed</div>
+              <div className="mt-1 text-2xl font-bold text-emerald-400">
+                {stats.completed}
+              </div>
+            </div>
+            <div className="rounded-2xl border border-line bg-surface p-4">
+              <div className="text-xs font-medium text-muted">Failed</div>
+              <div className="mt-1 text-2xl font-bold text-rose-400">
+                {stats.failed}
+              </div>
+            </div>
+          </>
+        )}
       </section>
 
       <section
@@ -1207,22 +1315,82 @@ const BulkJobPage = ({ service }) => {
 
           <div
             aria-label="Submission summary"
-            className="grid gap-2 rounded-xl border border-line bg-app p-3 text-sm sm:grid-cols-3"
+            className={[
+              "grid gap-2 rounded-xl border border-line bg-app p-3 text-sm",
+              isValidationLayout
+                ? "grid-cols-2 sm:grid-cols-5"
+                : "sm:grid-cols-3",
+            ].join(" ")}
           >
-            <div>
-              <div className="text-xs text-muted">{ui.uniqueLabel}</div>
-              <div className="font-semibold text-ink">{parsed.uniqueIds.length}</div>
-            </div>
-            <div>
-              <div className="text-xs text-muted">{ui.perIdLabel}</div>
-              <div className="font-semibold text-ink">{formatNaira(unitPrice)}</div>
-            </div>
-            <div>
-              <div className="text-xs text-muted">Total to pay</div>
-              <div className="text-base font-bold text-accent">{formatNaira(total)}</div>
-            </div>
+            {isValidationLayout ? (
+              <>
+                <div>
+                  <div className="text-xs text-muted">Total</div>
+                  <div className="font-semibold text-ink">
+                    {parsed.uniqueIds.length}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-xs text-muted">Valid</div>
+                  <div className="font-semibold text-emerald-400">
+                    {parsed.validCount}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-xs text-muted">Invalid</div>
+                  <div
+                    className={[
+                      "font-semibold",
+                      parsed.invalidCount > 0
+                        ? "text-rose-400"
+                        : "text-ink",
+                    ].join(" ")}
+                  >
+                    {parsed.invalidCount}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-xs text-muted">{ui.perIdLabel}</div>
+                  <div className="font-semibold text-ink">
+                    {formatNaira(unitPrice)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-xs text-muted">Total price</div>
+                  <div className="text-base font-bold text-accent">
+                    {formatNaira(total)}
+                  </div>
+                </div>
+              </>
+            ) : (
+              <>
+                <div>
+                  <div className="text-xs text-muted">{ui.uniqueLabel}</div>
+                  <div className="font-semibold text-ink">
+                    {parsed.uniqueIds.length}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-xs text-muted">{ui.perIdLabel}</div>
+                  <div className="font-semibold text-ink">
+                    {formatNaira(unitPrice)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-xs text-muted">Total to pay</div>
+                  <div className="text-base font-bold text-accent">
+                    {formatNaira(total)}
+                  </div>
+                </div>
+              </>
+            )}
             {(parsed.duplicatesRemoved > 0 || parsed.invalidIds.length > 0) && (
-              <div className="sm:col-span-3 flex flex-wrap gap-x-4 gap-y-1 text-xs">
+              <div
+                className={[
+                  "flex flex-wrap gap-x-4 gap-y-1 text-xs",
+                  isValidationLayout ? "col-span-2 sm:col-span-5" : "sm:col-span-3",
+                ].join(" ")}
+              >
                 {parsed.duplicatesRemoved > 0 && (
                   <span className="text-muted">
                     Duplicates removed: {parsed.duplicatesRemoved}
@@ -1376,7 +1544,7 @@ const BulkJobPage = ({ service }) => {
 
         <div
           aria-label="Bulk job filters"
-          className="grid gap-3 rounded-xl border border-line bg-surface p-4 sm:grid-cols-2 lg:grid-cols-4"
+          className="grid gap-3 rounded-xl border border-line bg-surface p-4 sm:grid-cols-2 lg:grid-cols-5"
         >
           <form onSubmit={handleSearch} className="flex flex-col gap-1 sm:col-span-2 lg:col-span-2">
             <label
@@ -1436,6 +1604,24 @@ const BulkJobPage = ({ service }) => {
               {SORT_OPTIONS.map((option) => (
                 <option key={option.value} value={option.value}>
                   {option.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="flex flex-col gap-1 text-xs font-medium text-muted">
+            Page size
+            <select
+              aria-label="Page size"
+              value={pageSize}
+              onChange={(event) => {
+                setPageSize(Number(event.target.value));
+                setPage(1);
+              }}
+              className="h-10 rounded-lg border border-line bg-app px-3 text-sm text-ink"
+            >
+              {PAGE_SIZE_OPTIONS.map((size) => (
+                <option key={size} value={size}>
+                  {size}
                 </option>
               ))}
             </select>
@@ -1526,11 +1712,11 @@ const BulkJobPage = ({ service }) => {
                   </td>
                 </tr>
               ) : (
-                jobs.map((job) => (
+                jobs.map((job, rowIndex) => (
                   <tr key={job.id} className="align-top transition-colors hover:bg-surface-2/60">
                     {columns.map((columnKey) => (
                       <Fragment key={`${job.id}-${columnKey}`}>
-                        {renderJobCell(job, columnKey)}
+                        {renderJobCell(job, columnKey, rowIndex)}
                       </Fragment>
                     ))}
                   </tr>
@@ -1577,8 +1763,8 @@ const BulkJobPage = ({ service }) => {
 
       <ConfirmModal
         open={confirmOpen}
-        title={`Submit ${parsed.uniqueIds.length} ${ui.singular}${
-          parsed.uniqueIds.length === 1 ? "" : "s"
+        title={`Submit ${parsed.validIds.length} ${ui.singular}${
+          parsed.validIds.length === 1 ? "" : "s"
         }?`}
         tone="primary"
         confirmLabel="Pay & submit"
@@ -1602,18 +1788,41 @@ const BulkJobPage = ({ service }) => {
                   {service.name}
                 </span>
               </div>
-              <div className="flex justify-between gap-4">
-                <span>{ui.uniquePluralLabel}</span>
-                <span className="font-medium text-ink">
-                  {parsed.uniqueIds.length}
-                </span>
-              </div>
+              {isValidationLayout ? (
+                <>
+                  <div className="flex justify-between gap-4">
+                    <span>Total</span>
+                    <span className="font-medium text-ink">
+                      {parsed.uniqueIds.length}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-4">
+                    <span>Valid</span>
+                    <span className="font-medium text-emerald-400">
+                      {parsed.validCount}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-4">
+                    <span>Invalid</span>
+                    <span className="font-medium text-rose-400">
+                      {parsed.invalidCount}
+                    </span>
+                  </div>
+                </>
+              ) : (
+                <div className="flex justify-between gap-4">
+                  <span>{ui.uniquePluralLabel}</span>
+                  <span className="font-medium text-ink">
+                    {parsed.uniqueIds.length}
+                  </span>
+                </div>
+              )}
               <div className="flex justify-between gap-4">
                 <span>{ui.perIdLabel}</span>
                 <span className="text-ink">{formatNaira(unitPrice)}</span>
               </div>
               <div className="flex justify-between gap-4 border-t border-line pt-1">
-                <span>Total</span>
+                <span>{isValidationLayout ? "Total price" : "Total"}</span>
                 <span className="font-semibold text-ink">{formatNaira(total)}</span>
               </div>
               {walletBalance !== null && (
@@ -1624,13 +1833,13 @@ const BulkJobPage = ({ service }) => {
               )}
             </div>
             <div className="max-h-32 overflow-y-auto rounded-xl border border-line bg-app p-2 font-mono text-[11px] text-muted">
-              {parsed.uniqueIds.slice(0, 8).map((id) => (
+              {parsed.validIds.slice(0, 8).map((id) => (
                 <div key={id} className="break-all py-0.5">
                   {maskTrackingIdPreview(id)}
                 </div>
               ))}
-              {parsed.uniqueIds.length > 8 && (
-                <div className="pt-1">+{parsed.uniqueIds.length - 8} more</div>
+              {parsed.validIds.length > 8 && (
+                <div className="pt-1">+{parsed.validIds.length - 8} more</div>
               )}
             </div>
             <p className="text-xs text-muted">{ui.confirmEncryptedNote}</p>

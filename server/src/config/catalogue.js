@@ -747,6 +747,7 @@ export const services = [
     providerKey: "nimc.modValidation",
     nimc: true,
     inputs: [NIN_FIELD, MOD_NUMBER_FIELD],
+    bulk: getBulkServiceDefinition("nimc-mod-validation"),
     adminChecklist: RESULT_CHECK_CHECKLIST,
     failureReasons: RESULT_CHECK_FAILURE_REASONS,
   }),

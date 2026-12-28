@@ -900,6 +900,8 @@ const serviceDefinitions = [
     requiredRole: "all",
     providerKey: "nimc.modValidation",
     enabled: true,
+    page: "bulk-jobs",
+    bulk: getBulkServiceDefinition("nimc-mod-validation"),
   },
   {
     id: "nimc-ipe-clearance",

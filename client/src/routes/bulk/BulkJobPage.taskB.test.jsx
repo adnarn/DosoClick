@@ -15,12 +15,14 @@ import {
   resetServiceAvailability,
   setServiceAvailability,
 } from "@/config/serviceAvailability";
+import { formatNaira } from "@/utils/formatNaira";
 import BulkJobPage, {
   buildBulkJobsCsv,
   parseTrackingIds,
 } from "./BulkJobPage";
 
 const VALIDATION = getServiceById("nimc-nin-validation");
+const MOD = getServiceById("nimc-mod-validation");
 const IPE = getServiceById("nimc-ipe-clearance");
 
 const enableService = (service, overrides = {}) =>
@@ -28,11 +30,13 @@ const enableService = (service, overrides = {}) =>
     {
       id: service.id,
       enabled: true,
-      price: service.id === VALIDATION.id ? 1000 : 3000,
+      price: service.costPrice,
       bulk: {
         enabled: true,
         maxIdsPerSubmission: 100,
         slipFee: 0,
+        requiresSlip: service.bulk?.requiresSlip,
+        requiresDateOfBirth: service.bulk?.requiresDateOfBirth,
       },
       ...overrides,
     },
@@ -69,7 +73,10 @@ const listResponse = ({ jobs = [], stats = {} } = {}) => ({
     inProgress: 0,
     processing: 0,
     completed: 0,
+    successful: 0,
     failed: 0,
+    successRate: 0,
+    lastValidationAt: null,
     ...stats,
   },
   pagination: {
@@ -149,6 +156,7 @@ afterEach(() => {
 describe("Task B bulk services", () => {
   it.each([
     ["nimc-nin-validation", "NIN Validation"],
+    ["nimc-mod-validation", "Mod Validation"],
     ["nimc-ipe-clearance", "IPE Clearance"],
   ])(
     "keeps %s locked with no wallet or job requests unless the server enables it",
@@ -176,14 +184,21 @@ describe("Task B bulk services", () => {
     },
   );
 
-  it("NIN Validation: validates 11-digit NINs, submits with an idempotency key, renders DOB, and exports success/failed/all CSV", async () => {
+  it("NIN Validation: validates 11-digit NINs, shows summary cards and valid/invalid counts, and exports success/failed/all CSV", async () => {
     enableService(VALIDATION);
     const get = vi.fn(async (endpoint) => {
       if (endpoint === "/wallet") return { balance: 5000 };
       if (endpoint.startsWith("/bulk-jobs?")) {
         return listResponse({
           jobs: [validationJob()],
-          stats: { total: 1, completed: 1 },
+          stats: {
+            total: 2,
+            completed: 1,
+            successful: 1,
+            failed: 1,
+            successRate: 50,
+            lastValidationAt: "2026-12-02T10:00:00.000Z",
+          },
         });
       }
       return {};
@@ -216,16 +231,25 @@ describe("Task B bulk services", () => {
       expect(
         await screen.findByRole("heading", { name: "NIN Validation" }),
       ).toBeTruthy();
-      expect(screen.getByText("Unique NINs")).toBeTruthy();
-      expect(screen.getByText("Price per NIN")).toBeTruthy();
+
+      const cards = screen.getByRole("region", {
+        name: "Bulk job summary",
+      });
+      expect(within(cards).getByText("Total")).toBeTruthy();
+      expect(within(cards).getByText("Successful")).toBeTruthy();
+      expect(within(cards).getByText("Failed")).toBeTruthy();
+      expect(within(cards).getByText("Success rate")).toBeTruthy();
+      expect(within(cards).getByText("Last validation")).toBeTruthy();
+      expect(within(cards).getByText("50%")).toBeTruthy();
 
       // Table columns follow the Task B contract and show masked values only.
       for (const heading of [
+        "S/N",
         "NIN masked",
         "Status",
         "DOB",
         "Message",
-        "Date",
+        "Date / time",
         "Actions",
       ]) {
         expect(screen.getByRole("columnheader", { name: heading })).toBeTruthy();
@@ -234,12 +258,39 @@ describe("Task B bulk services", () => {
       expect(screen.getByText("19******14")).toBeTruthy();
       expect(screen.queryByRole("button", { name: "Copy successful" })).toBeNull();
 
+      const pageSize = screen.getByLabelText("Page size");
+      expect(pageSize.value).toBe("10");
+      fireEvent.change(pageSize, { target: { value: "25" } });
+      await waitFor(() => {
+        expect(
+          get.mock.calls.some(
+            ([url]) =>
+              url.startsWith("/bulk-jobs?") &&
+              url.includes(`serviceId=${VALIDATION.id}`) &&
+              url.includes("limit=25"),
+          ),
+        ).toBe(true);
+      });
+
+      const summary = screen.getByLabelText("Submission summary");
+      expect(within(summary).getByText("Total")).toBeTruthy();
+      expect(within(summary).getByText("Valid")).toBeTruthy();
+      expect(within(summary).getByText("Invalid")).toBeTruthy();
+      expect(within(summary).getByText("Price per NIN")).toBeTruthy();
+      expect(within(summary).getByText("Total price")).toBeTruthy();
+
       const textarea = screen.getByLabelText("NINs");
-      fireEvent.change(textarea, { target: { value: "12345, abcdefghijk" } });
+      fireEvent.change(textarea, {
+        target: { value: "12345678901, 12345, abcdefghijk" },
+      });
+      expect(within(summary).getByText("3")).toBeTruthy();
+      expect(within(summary).getByText("1")).toBeTruthy();
+      expect(within(summary).getByText("2")).toBeTruthy();
       fireEvent.click(screen.getByRole("button", { name: "Continue to confirm" }));
       expect((await screen.findByRole("alert")).textContent).toContain(
         "Invalid NIN format",
       );
+      expect(screen.queryByRole("dialog")).toBeNull();
 
       fireEvent.change(textarea, {
         target: { value: "12345678901, 12345678901\n10987654321" },
@@ -247,9 +298,11 @@ describe("Task B bulk services", () => {
       fireEvent.click(screen.getByRole("button", { name: "Continue to confirm" }));
       const dialog = await screen.findByRole("dialog");
       expect(within(dialog).getByText("Submit 2 NINs?")).toBeTruthy();
-      expect(within(dialog).getByText("Unique NINs")).toBeTruthy();
-      expect(within(dialog).getByText("Price per NIN")).toBeTruthy();
-      expect(within(dialog).getByText("2")).toBeTruthy();
+      expect(within(dialog).getByText("Total")).toBeTruthy();
+      expect(within(dialog).getByText("Valid")).toBeTruthy();
+      expect(within(dialog).getByText("Invalid")).toBeTruthy();
+      expect(within(dialog).getByText("Total price")).toBeTruthy();
+      expect(within(dialog).getByText(formatNaira(2000))).toBeTruthy();
       fireEvent.click(within(dialog).getByRole("button", { name: "Pay & submit" }));
 
       await waitFor(() => {
@@ -273,6 +326,22 @@ describe("Task B bulk services", () => {
         ),
       ).toEqual(["all", "success", "failed"]);
 
+      fireEvent.change(exportMode, { target: { value: "all" } });
+      fireEvent.click(screen.getByRole("button", { name: "Export CSV" }));
+      await waitFor(() => {
+        expect(
+          get.mock.calls.some(
+            ([url]) =>
+              url.startsWith("/bulk-jobs?") &&
+              url.includes(`serviceId=${VALIDATION.id}`) &&
+              url.includes("limit=100") &&
+              !url.includes("status="),
+          ),
+        ).toBe(true);
+      });
+      expect(await screen.findByText(/Exported 1 masked job/)).toBeTruthy();
+
+      createObjectURL.mockClear();
       fireEvent.change(exportMode, { target: { value: "success" } });
       fireEvent.click(screen.getByRole("button", { name: "Export CSV" }));
       await waitFor(() => {
@@ -308,6 +377,96 @@ describe("Task B bulk services", () => {
       URL.createObjectURL = originalCreateObjectURL;
       URL.revokeObjectURL = originalRevokeObjectURL;
     }
+  });
+
+  it("Mod Validation: submits 11-digit NINs at its own price, renders S/N and DOB columns, and exports masked CSV", async () => {
+    enableService(MOD);
+    const get = vi.fn(async (endpoint) => {
+      if (endpoint === "/wallet") return { balance: 5000 };
+      if (endpoint.startsWith("/bulk-jobs?")) {
+        return listResponse({
+          jobs: [
+            validationJob({
+              id: "mod-job-1",
+              serviceId: MOD.id,
+              serviceName: MOD.name,
+              reference: "SRV-MOD-1",
+              amount: 1500,
+              inputMasked: "45*******34",
+              maskedInput: "45*******34",
+              ninMasked: "45*******34",
+              maskedInputs: { nin: "45*******34" },
+              result: {
+                dateOfBirth: "19******02",
+                message: "Modification record validated.",
+              },
+            }),
+          ],
+          stats: {
+            total: 1,
+            completed: 1,
+            successful: 1,
+            failed: 0,
+            successRate: 100,
+            lastValidationAt: "2026-12-02T10:00:00.000Z",
+          },
+        });
+      }
+      return {};
+    });
+    const post = vi.fn(async (endpoint) => {
+      if (endpoint === "/bulk-jobs") {
+        return {
+          success: true,
+          count: 2,
+          total: 3000,
+          balance: 2000,
+          jobs: [],
+        };
+      }
+      return {};
+    });
+
+    renderPage({ service: MOD, get, post });
+    expect(
+      await screen.findByRole("heading", { name: "Mod Validation" }),
+    ).toBeTruthy();
+    expect(await screen.findByText("45*******34")).toBeTruthy();
+    expect(screen.getByText("19******02")).toBeTruthy();
+    expect(screen.getByText("Modification record validated.")).toBeTruthy();
+    for (const heading of [
+      "S/N",
+      "NIN masked",
+      "Status",
+      "DOB",
+      "Message",
+      "Date / time",
+      "Actions",
+    ]) {
+      expect(screen.getByRole("columnheader", { name: heading })).toBeTruthy();
+    }
+
+    const textarea = screen.getByLabelText("NINs");
+    fireEvent.change(textarea, {
+      target: { value: "45678901234, 56789012345, 45678901234" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Continue to confirm" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Submit 2 NINs?")).toBeTruthy();
+    expect(within(dialog).getByText(formatNaira(3000))).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Pay & submit" }));
+
+    await waitFor(() => {
+      expect(post).toHaveBeenCalledTimes(1);
+    });
+    const [endpoint, body, options] = post.mock.calls[0];
+    expect(endpoint).toBe("/bulk-jobs");
+    expect(body).toEqual({
+      serviceId: MOD.id,
+      trackingIds: ["45678901234", "56789012345"],
+    });
+    expect(options.idempotencyKey).toBeTruthy();
+    expect(await screen.findByText(/Submitted 2 NINs/)).toBeTruthy();
   });
 
   it("IPE Clearance: validates 15-character inputs, renders its columns, and copies successful results through the audited endpoint", async () => {
@@ -407,7 +566,7 @@ describe("Task B bulk services", () => {
 });
 
 describe("Task B bulk helpers", () => {
-  it("parses NIN Validation and IPE Clearance formats with their single configured pattern", () => {
+  it("parses NIN Validation, Mod Validation, and IPE Clearance formats with their single configured pattern", () => {
     const nins = parseTrackingIds(
       "12345678901, 12345678901\n1234567890\t1234567890A",
       VALIDATION.bulk.trackingIdPattern,
@@ -417,8 +576,19 @@ describe("Task B bulk helpers", () => {
       "1234567890",
       "1234567890A",
     ]);
+    expect(nins.validIds).toEqual(["12345678901"]);
+    expect(nins.validCount).toBe(1);
+    expect(nins.invalidCount).toBe(2);
     expect(nins.duplicatesRemoved).toBe(1);
     expect(nins.invalidIds).toEqual(["1234567890", "1234567890A"]);
+
+    const modNins = parseTrackingIds(
+      "45678901234, 4567890123, 45678901234",
+      MOD.bulk.trackingIdPattern,
+    );
+    expect(modNins.uniqueIds).toEqual(["45678901234", "4567890123"]);
+    expect(modNins.validIds).toEqual(["45678901234"]);
+    expect(modNins.invalidIds).toEqual(["4567890123"]);
 
     const inputs = parseTrackingIds(
       "IPE1234567890AB IPE1234567890AB\nIPE1234567890AB1 ipe1234567890ab",
@@ -432,34 +602,45 @@ describe("Task B bulk helpers", () => {
     expect(inputs.invalidIds).toEqual(["IPE1234567890AB1"]);
   });
 
-  it("builds NIN Validation CSV rows with NIN masked, status, DOB, message and date only", () => {
-    const csv = buildBulkJobsCsv(
-      [
-        validationJob({
-          status: "completed",
-          result: { dateOfBirth: "19******14", message: "Record validated." },
-        }),
-        validationJob({
-          id: "val-job-2",
-          status: "rejected",
-          inputMasked: "98*******09",
-          maskedInputs: { nin: "98*******09" },
-          result: null,
-          rejectionReason: "NIN record not found at NIMC.",
-        }),
-      ],
-      "NIN Validation",
-      { serviceId: VALIDATION.id, mode: "all" },
-    );
-    expect(csv).toContain("NIN masked");
-    expect(csv).toContain("DOB");
-    expect(csv).toContain("12*******01");
-    expect(csv).toContain("19******14");
-    expect(csv).toContain("Record validated.");
-    expect(csv).toContain("Rejected");
-    expect(csv).toContain("NIN record not found at NIMC.");
-    expect(csv).not.toContain("12345678901");
-    expect(csv).not.toContain("1990-05-14");
+  it("builds NIN Validation and Mod Validation CSV rows with S/N, NIN masked, status, DOB, message and date/time only", () => {
+    for (const [service, serviceName] of [
+      [VALIDATION, "NIN Validation"],
+      [MOD, "Mod Validation"],
+    ]) {
+      const csv = buildBulkJobsCsv(
+        [
+          validationJob({
+            serviceId: service.id,
+            serviceName,
+            status: "completed",
+            result: { dateOfBirth: "19******14", message: "Record validated." },
+          }),
+          validationJob({
+            id: "val-job-2",
+            serviceId: service.id,
+            serviceName,
+            status: "rejected",
+            inputMasked: "98*******09",
+            maskedInputs: { nin: "98*******09" },
+            result: null,
+            rejectionReason: "NIN record not found at NIMC.",
+          }),
+        ],
+        serviceName,
+        { serviceId: service.id, mode: "all" },
+      );
+      expect(csv).toContain("S/N");
+      expect(csv).toContain("NIN masked");
+      expect(csv).toContain("DOB");
+      expect(csv).toContain("Date / time");
+      expect(csv).toContain("12*******01");
+      expect(csv).toContain("19******14");
+      expect(csv).toContain("Record validated.");
+      expect(csv).toContain("Rejected");
+      expect(csv).toContain("NIN record not found at NIMC.");
+      expect(csv).not.toContain("12345678901");
+      expect(csv).not.toContain("1990-05-14");
+    }
   });
 
   it("builds IPE Clearance CSV rows with input masked, old tracking ID, NIN masked, message and date only", () => {

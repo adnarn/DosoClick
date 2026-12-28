@@ -391,7 +391,7 @@ describe("BulkJobPage", () => {
       });
 
       fireEvent.click(screen.getByRole("button", { name: "Export CSV" }));
-      expect(screen.getByText(/Exported 1 masked job/)).toBeTruthy();
+      expect(await screen.findByText(/Exported 1 masked job/)).toBeTruthy();
       expect(createObjectURL).toHaveBeenCalledTimes(1);
       expect(clickSpy).toHaveBeenCalledTimes(1);
       await waitFor(() => {

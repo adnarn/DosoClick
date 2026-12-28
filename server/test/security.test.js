@@ -209,7 +209,9 @@ describe("catalogue and environment", () => {
     const ninPhone = getServiceById("nimc-nin-phone-verification");
     expect(ninPhone).toMatchObject({
       name: "Verify NIN with Phone Number",
-      category: "nimc",
+      category: "identity",
+      subgroup: "NIN Verification",
+      nimc: true,
       costPrice: 500,
       price: 500,
       providerKey: "nimc.ninPhoneVerification",

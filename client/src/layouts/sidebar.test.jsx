@@ -101,6 +101,10 @@ describe("Sidebar", () => {
     expect(
       screen.getByRole("button", { name: /NIN Verification V3/ }).disabled,
     ).toBe(true);
+    expect(
+      screen.getByRole("button", { name: /Verify NIN with Phone Number/ })
+        .disabled,
+    ).toBe(true);
 
     fireEvent.click(bvnGroup);
     expect(
@@ -204,22 +208,18 @@ describe("Sidebar", () => {
       screen.getByRole("button", { name: "NIMC Services" }),
     );
 
-    expect(screen.getAllByText("Requires NIMC licence")).toHaveLength(5);
+    expect(screen.getAllByText("Requires NIMC licence")).toHaveLength(4);
     expect(
       screen.queryByRole("link", { name: "NIN Validation" }),
     ).toBeNull();
     expect(
-      screen.queryByRole("link", { name: "Verify NIN with Phone Number" }),
+      screen.queryByRole("button", { name: /Verify NIN with Phone Number/ }),
     ).toBeNull();
 
     const disabledItem = screen.getByRole("button", {
       name: /NIN Validation/,
     });
     expect(disabledItem.disabled).toBe(true);
-    expect(
-      screen.getByRole("button", { name: /Verify NIN with Phone Number/ })
-        .disabled,
-    ).toBe(true);
   });
 
   it("enables only the NIMC service listed by server availability", () => {
@@ -239,14 +239,28 @@ describe("Sidebar", () => {
     expect(
       screen.getByRole("link", { name: "NIN Personalization" }),
     ).toBeTruthy();
-    expect(screen.getAllByText("Requires NIMC licence")).toHaveLength(4);
+    expect(screen.getAllByText("Requires NIMC licence")).toHaveLength(3);
     expect(
       screen.getByRole("button", { name: /NIN Validation/ }).disabled,
     ).toBe(true);
+  });
+
+  it("places Verify NIN with Phone Number under Verification and enables it only when listed", () => {
+    setServiceAvailability([
+      {
+        id: "nimc-nin-phone-verification",
+        enabled: true,
+        disabledReason: null,
+      },
+    ]);
+    renderSidebar({ role: "user" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Verification" }));
+    fireEvent.click(screen.getByRole("button", { name: "NIN Verification" }));
+
     expect(
-      screen.getByRole("button", { name: /Verify NIN with Phone Number/ })
-        .disabled,
-    ).toBe(true);
+      screen.getByRole("link", { name: "Verify NIN with Phone Number" }),
+    ).toBeTruthy();
   });
 
   it("hides Team Management from roles that cannot manage a team", () => {

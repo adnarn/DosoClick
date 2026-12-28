@@ -489,6 +489,26 @@ const serviceDefinitions = [
     badge: "Coming soon",
   },
   {
+    id: "nimc-nin-phone-verification",
+    category: "identity",
+    subgroup: "NIN Verification",
+    name: "Verify NIN with Phone Number",
+    description:
+      "Verify a National Identity Number (NIN) using a linked phone number.",
+    route: "/verification/nin-phone-verification",
+    icon: Phone,
+    costPrice: 500,
+    turnaroundText: "Within 24 hours",
+    sidebarGroup: "We do it",
+    inputs: [NIN_FIELD, PHONE_FIELD],
+    adminChecklist: RESULT_CHECK_CHECKLIST,
+    failureReasons: RESULT_CHECK_FAILURE_REASONS,
+    requiredRole: "all",
+    providerKey: "nimc.ninPhoneVerification",
+    nimc: true,
+    enabled: true,
+  },
+  {
     id: "bvn-verification",
     category: "identity",
     subgroup: "BVN Verification",
@@ -882,24 +902,6 @@ const serviceDefinitions = [
     enabled: true,
   },
   {
-    id: "nimc-nin-phone-verification",
-    category: NIMC_CATEGORY_ID,
-    name: "Verify NIN with Phone Number",
-    description:
-      "Verify a National Identity Number (NIN) using a linked phone number.",
-    route: "/nimc/nin-phone-verification",
-    icon: Phone,
-    costPrice: 500,
-    turnaroundText: "Within 24 hours",
-    sidebarGroup: "We do it",
-    inputs: [NIN_FIELD, PHONE_FIELD],
-    adminChecklist: RESULT_CHECK_CHECKLIST,
-    failureReasons: RESULT_CHECK_FAILURE_REASONS,
-    requiredRole: "all",
-    providerKey: "nimc.ninPhoneVerification",
-    enabled: true,
-  },
-  {
     id: "nimc-ipe-clearance",
     category: NIMC_CATEGORY_ID,
     name: "IPE Clearance",
@@ -1009,7 +1011,7 @@ const CATEGORY_BY_ID = new Map(
 );
 
 export const isNimcService = (service) =>
-  service?.category === NIMC_CATEGORY_ID;
+  service?.category === NIMC_CATEGORY_ID || Boolean(service?.nimc);
 
 const resolveAvailabilityMap = (availability) => {
   if (!availability) return null;

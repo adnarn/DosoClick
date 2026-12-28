@@ -911,7 +911,9 @@ describe("services endpoint", () => {
     );
     expect(service).toMatchObject({
       name: "Verify NIN with Phone Number",
-      category: "nimc",
+      category: "identity",
+      subgroup: "NIN Verification",
+      nimc: true,
       costPrice: 500,
       providerKey: "nimc.ninPhoneVerification",
       fulfilment: "manual",

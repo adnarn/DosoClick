@@ -226,6 +226,120 @@ describe("staff queue bulk job handling", () => {
     expect(promptSpy.mock.calls[0][0]).toMatch(/refunded once/i);
   });
 
+  it("completes a NIN Validation bulk job with only the date-of-birth result field", async () => {
+    const { post } = setupApi({
+      requests: [
+        bulkRequest({
+          id: "bulk-val-1",
+          serviceId: "nimc-nin-validation",
+          serviceName: "NIN Validation",
+          inputKey: "nin",
+          inputMasked: "12*******01",
+          maskedInput: "12*******01",
+          ninMasked: "12*******01",
+          maskedInputs: { nin: "12*******01" },
+          trackingIdMasked: undefined,
+        }),
+      ],
+    });
+    renderQueue();
+
+    expect(await screen.findByText("NIN Validation")).toBeTruthy();
+    expect(screen.getByText("NIN:")).toBeTruthy();
+    expect(screen.getByText("12*******01")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Complete" }));
+    await screen.findByRole("dialog");
+    expect(screen.getByLabelText("Date of birth")).toBeTruthy();
+    expect(screen.queryByLabelText("Recipient name")).toBeNull();
+    expect(screen.queryByLabelText("Recipient NIN")).toBeNull();
+    expect(screen.queryByLabelText("Old tracking ID")).toBeNull();
+
+    chooseFile(
+      screen.getByLabelText("Official slip PDF"),
+      new File(["%PDF-1.4\n%test slip"], "validation-slip.pdf", {
+        type: "application/pdf",
+      }),
+    );
+    fireEvent.change(screen.getByLabelText("Date of birth"), {
+      target: { value: "1990-05-14" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Complete with official slip" }),
+    );
+
+    await waitFor(() => {
+      expect(post).toHaveBeenCalledTimes(1);
+    });
+    const [endpoint, body] = post.mock.calls[0];
+    expect(endpoint).toBe("/staff/queue/bulk-val-1/complete");
+    expect(body.get("dateOfBirth")).toBe("1990-05-14");
+    expect(body.get("name")).toBeNull();
+    expect(body.get("nin")).toBeNull();
+    expect(body.get("oldTrackingId")).toBeNull();
+    expect(JSON.parse(body.get("result")).title).toBe(
+      "NIN Validation completed",
+    );
+  });
+
+  it("completes an IPE Clearance bulk job with old tracking ID and NIN result fields", async () => {
+    const { post } = setupApi({
+      requests: [
+        bulkRequest({
+          id: "bulk-ipe-1",
+          serviceId: "nimc-ipe-clearance",
+          serviceName: "IPE Clearance",
+          amount: 3000,
+          inputKey: "input",
+          inputMasked: "IP************AB",
+          maskedInput: "IP************AB",
+          maskedInputs: { input: "IP************AB" },
+          trackingIdMasked: undefined,
+        }),
+      ],
+    });
+    renderQueue();
+
+    expect(await screen.findByText("IPE Clearance")).toBeTruthy();
+    expect(screen.getByText("Input:")).toBeTruthy();
+    expect(screen.getByText("IP************AB")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Complete" }));
+    await screen.findByRole("dialog");
+    expect(screen.getByLabelText("Old tracking ID")).toBeTruthy();
+    expect(screen.getByLabelText("Recipient NIN")).toBeTruthy();
+    expect(screen.queryByLabelText("Recipient name")).toBeNull();
+    expect(screen.queryByLabelText("Date of birth")).toBeNull();
+
+    chooseFile(
+      screen.getByLabelText("Official slip PDF"),
+      new File(["%PDF-1.4\n%test slip"], "ipe-slip.pdf", {
+        type: "application/pdf",
+      }),
+    );
+    fireEvent.change(screen.getByLabelText("Old tracking ID"), {
+      target: { value: "OLD-TRK-123456" },
+    });
+    fireEvent.change(screen.getByLabelText("Recipient NIN"), {
+      target: { value: "34567890123" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Complete with official slip" }),
+    );
+
+    await waitFor(() => {
+      expect(post).toHaveBeenCalledTimes(1);
+    });
+    const [endpoint, body] = post.mock.calls[0];
+    expect(endpoint).toBe("/staff/queue/bulk-ipe-1/complete");
+    expect(body.get("oldTrackingId")).toBe("OLD-TRK-123456");
+    expect(body.get("nin")).toBe("34567890123");
+    expect(body.get("name")).toBeNull();
+    expect(JSON.parse(body.get("result")).title).toBe(
+      "IPE Clearance completed",
+    );
+  });
+
   it("keeps the non-bulk completion flow as a single manual result call", async () => {
     const { post } = setupApi({
       requests: [

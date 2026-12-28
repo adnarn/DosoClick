@@ -52,7 +52,10 @@ The sidebar, dashboard quick actions, route table, and service search are genera
 
 - Per-service availability comes from the backend (`GET /api/services`, controlled by `ENABLED_NIMC_SERVICES` on the server).
 - NIMC services that the server does not list stay locked with a "Requires NIMC licence" badge; routes redirect to a notice page and no API requests are sent for them.
-- The NIN Personalization service opens the reusable bulk tracking-ID page for manual submissions.
+- NIN Personalization, NIN Validation, and IPE Clearance all open the reusable bulk-job page with service-specific inputs, result columns, and masked CSV export. Each stays locked with "Requires NIMC licence" unless its exact service id is in the server's `ENABLED_NIMC_SERVICES` list.
+  - NIN Personalization accepts 6–30 character tracking IDs.
+  - NIN Validation accepts 11-digit NINs and exports success, failed, or all jobs.
+  - IPE Clearance accepts 15-character letters/numbers and provides an audited "Copy successful" action for the owner's completed rows.
 - Server roles are `user`, `staff`, and `admin`.
 
 ## Scripts

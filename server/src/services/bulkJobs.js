@@ -2,6 +2,7 @@ import { ObjectId } from "mongodb";
 import fs from "node:fs";
 import path from "node:path";
 
+import { getBulkServiceDefinition } from "../../../shared/bulkServices.mjs";
 import { runInTransaction } from "../db/mongo.js";
 import { UPLOAD_ROOT } from "./formUploads.js";
 import { logAudit } from "./audit.js";
@@ -44,20 +45,99 @@ const TRACKING_ID_FIELD = Object.freeze({
   validation: "trackingId",
 });
 
+const DEFAULT_RESULT_FIELDS = Object.freeze([
+  Object.freeze({
+    key: "name",
+    label: "Name",
+    optional: true,
+    sensitive: true,
+    kind: "name",
+  }),
+  Object.freeze({
+    key: "nin",
+    label: "NIN",
+    optional: true,
+    sensitive: true,
+    kind: "nin",
+  }),
+]);
+
+const normalizeResultFields = (fields) =>
+  (Array.isArray(fields) && fields.length > 0 ? fields : DEFAULT_RESULT_FIELDS).map(
+    (field) => ({
+      key: String(field.key),
+      label: String(field.label || field.key),
+      optional: field.optional !== false,
+      sensitive: field.sensitive !== false,
+      kind: String(field.kind || "text"),
+    }),
+  );
+
 export const getBulkServiceConfig = (service) => {
   const bulk = service?.bulk;
   if (!bulk || bulk.enabled === false) return null;
-  const pattern = bulk.trackingIdPattern;
+  const pattern = bulk.trackingIdPattern || bulk.inputPattern;
   if (typeof pattern !== "string" || !pattern) return null;
+  const definition = getBulkServiceDefinition(service?.id);
+  const inputKey = String(
+    bulk.inputKey || definition?.inputKey || "trackingId",
+  );
+  const inputLabel = String(
+    bulk.inputLabel || definition?.inputLabel || "Tracking ID",
+  );
+  const ui = definition?.ui || {};
   return {
     maxIdsPerSubmission: Math.min(
       Math.max(Number(bulk.maxIdsPerSubmission) || 100, 1),
       500,
     ),
     trackingIdPattern: pattern,
+    inputPattern: pattern,
     slipFee: Math.max(0, Math.floor(Number(bulk.slipFee) || 0)),
+    inputKey,
+    inputLabel,
+    inputColumnLabel: String(
+      bulk.inputColumnLabel || definition?.inputColumnLabel || inputLabel,
+    ),
+    inputNoun: String(bulk.inputNoun || ui.singular || inputLabel.toLowerCase()),
+    inputPlural: String(
+      bulk.inputPlural || ui.plural || `${inputLabel.toLowerCase()}s`,
+    ),
+    columns: Array.isArray(bulk.columns)
+      ? [...bulk.columns]
+      : [...(definition?.columns || [])],
+    columnLabels: {
+      ...(definition?.columnLabels || {}),
+      ...(bulk.columnLabels || {}),
+    },
+    csvModes: Array.isArray(bulk.csvModes)
+      ? [...bulk.csvModes]
+      : [...(definition?.csvModes || ["all"])],
+    copySuccessful: Boolean(bulk.copySuccessful ?? definition?.copySuccessful),
+    requiresSlip: bulk.requiresSlip !== false,
+    completionTitle: String(
+      bulk.completionTitle || definition?.completionTitle || `${service.name} completed`,
+    ),
+    resultFields: normalizeResultFields(
+      bulk.resultFields || definition?.resultFields,
+    ),
   };
 };
+
+export const serializeBulkServiceConfig = (bulkConfig) => ({
+  enabled: true,
+  maxIdsPerSubmission: bulkConfig.maxIdsPerSubmission,
+  trackingIdPattern: bulkConfig.trackingIdPattern,
+  slipFee: bulkConfig.slipFee,
+  inputKey: bulkConfig.inputKey,
+  inputLabel: bulkConfig.inputLabel,
+  inputColumnLabel: bulkConfig.inputColumnLabel,
+  columns: bulkConfig.columns,
+  columnLabels: bulkConfig.columnLabels,
+  csvModes: bulkConfig.csvModes,
+  copySuccessful: bulkConfig.copySuccessful,
+  resultFields: bulkConfig.resultFields,
+});
 
 export const getBulkService = (catalogue, serviceId) => {
   const service =
@@ -142,17 +222,24 @@ export const parseAndValidateTrackingIds = (input, bulkConfig) => {
     }
   }
 
+  const inputNoun = bulkConfig.inputNoun || "tracking ID";
+  const inputPlural = bulkConfig.inputPlural || "tracking IDs";
+  const uniqueUnit =
+    (bulkConfig.inputKey || "trackingId") === "trackingId"
+      ? "IDs"
+      : inputPlural;
+
   if (unique.length === 0) {
     return {
       values: [],
-      errors: { trackingIds: "Paste at least one tracking ID." },
+      errors: { trackingIds: `Paste at least one ${inputNoun}.` },
     };
   }
   if (unique.length > bulkConfig.maxIdsPerSubmission) {
     return {
       values: unique,
       errors: {
-        trackingIds: `You can submit at most ${bulkConfig.maxIdsPerSubmission} tracking IDs per request. You pasted ${unique.length} unique IDs.`,
+        trackingIds: `You can submit at most ${bulkConfig.maxIdsPerSubmission} ${inputPlural} per request. You pasted ${unique.length} unique ${uniqueUnit}.`,
       },
       tooMany: true,
     };
@@ -164,7 +251,7 @@ export const parseAndValidateTrackingIds = (input, bulkConfig) => {
     return {
       values: unique,
       errors: {
-        trackingIds: `${invalid.length} tracking ID${
+        trackingIds: `${invalid.length} ${inputNoun}${
           invalid.length === 1 ? " is" : "s are"
         } invalid. Use the format ${bulkConfig.trackingIdPattern}.`,
       },
@@ -228,34 +315,58 @@ export const resolveSlipFilePath = (fileReference) => {
   return resolved;
 };
 
+export const BULK_SENSITIVE_RESULT_KEYS = Object.freeze([
+  "name",
+  "nin",
+  "firstName",
+  "lastName",
+  "dateOfBirth",
+  "oldTrackingId",
+]);
+
 const serializeBulkResult = (result) => {
   if (!result || typeof result !== "object") return null;
   const output = {};
   if (result.title) output.title = String(result.title);
   if (result.message) output.message = String(result.message);
   if (Array.isArray(result.details)) output.details = result.details;
-  for (const key of ["name", "nin", "firstName", "lastName"]) {
+  for (const key of BULK_SENSITIVE_RESULT_KEYS) {
     const value = result[key];
     if (value === undefined || value === null || value === "") continue;
     if (typeof value === "object") {
       output[key] = value.masked || "[REDACTED]";
     } else {
-      output[key] =
-        key === "name" || key === "firstName" || key === "lastName"
-          ? maskIdentifier(String(value))
-          : maskIdentifier(String(value));
+      output[key] = maskIdentifier(String(value));
     }
   }
   return output;
 };
 
+const resolveStoredInputKey = (doc) => {
+  if (doc?.bulk?.inputKey) return doc.bulk.inputKey;
+  const maskedInputs = doc?.maskedInputs || {};
+  const keys = Object.keys(maskedInputs);
+  if (keys.includes("trackingId")) return "trackingId";
+  return keys[0] || "trackingId";
+};
+
+export const resolveBulkJobInputKey = resolveStoredInputKey;
+
+const storedInputMasked = (doc, inputKey) => {
+  const stored = doc?.maskedInputs?.[inputKey];
+  if (typeof stored === "string") return stored;
+  if (stored?.masked) return stored.masked;
+  if (doc?.bulk?.inputMasked) return doc.bulk.inputMasked;
+  if (doc?.bulk?.trackingIdMasked) return doc.bulk.trackingIdMasked;
+  return "[REDACTED]";
+};
+
 export const serializeBulkJob = (doc, { slipFee } = {}) => {
   const jobId = toObjectIdString(doc._id);
   const status = doc.status;
-  const trackingIdMasked =
-    doc.bulk?.trackingIdMasked ||
-    doc.maskedInputs?.trackingId?.masked ||
-    "[REDACTED]";
+  const inputKey = resolveStoredInputKey(doc);
+  const inputMasked = storedInputMasked(doc, inputKey);
+  const trackingIdMasked = inputMasked;
   const storedSlipFee = Number(doc.slipFee);
   const hasStoredFee = Number.isFinite(storedSlipFee);
   const hasCurrentFee =
@@ -285,9 +396,17 @@ export const serializeBulkJob = (doc, { slipFee } = {}) => {
     isBulkJob: true,
     requestType: "bulk_job",
     status,
-    trackingIdMasked,
-    maskedTrackingId: trackingIdMasked,
-    maskedInputs: { trackingId: trackingIdMasked },
+    inputKey,
+    inputMasked,
+    maskedInput: inputMasked,
+    ...(inputKey === "trackingId"
+      ? {
+          trackingIdMasked,
+          maskedTrackingId: trackingIdMasked,
+        }
+      : {}),
+    ...(inputKey === "nin" ? { ninMasked: inputMasked } : {}),
+    maskedInputs: { [inputKey]: inputMasked },
     amount: doc.amount,
     currency: doc.currency || "NGN",
     message:
@@ -403,11 +522,15 @@ export const submitBulkJobs = async ({
     bulkConfig,
   );
   if (Object.keys(errors).length > 0) {
-    throw unprocessable("VALIDATION_ERROR", "Please check the tracking IDs.", {
-      fields: errors,
-      ...(invalidCount !== undefined ? { invalidCount } : {}),
-      maxIdsPerSubmission: bulkConfig.maxIdsPerSubmission,
-    });
+    throw unprocessable(
+      "VALIDATION_ERROR",
+      `Please check the ${bulkConfig.inputPlural || "tracking IDs"}.`,
+      {
+        fields: errors,
+        ...(invalidCount !== undefined ? { invalidCount } : {}),
+        maxIdsPerSubmission: bulkConfig.maxIdsPerSubmission,
+      },
+    );
   }
 
   const unitPrice = Number(service.price);
@@ -420,6 +543,7 @@ export const submitBulkJobs = async ({
   const submissionId = new ObjectId();
   const submissionReference = `BULK-${submissionId.toHexString().toUpperCase()}`;
 
+  const inputKey = bulkConfig.inputKey || "trackingId";
   const preparedJobs = values.map((trackingId, index) => {
     const jobId = new ObjectId();
     const trackingIdHash = hashTrackingId(trackingId, config);
@@ -448,8 +572,10 @@ export const submitBulkJobs = async ({
         unitPrice,
         total,
         currency,
+        inputKey,
         jobIds: preparedJobs.map((job) => job._id),
         trackingIdHashes: preparedJobs.map((job) => job.trackingIdHash),
+        inputHashes: preparedJobs.map((job) => job.trackingIdHash),
         createdAt: now,
         updatedAt: now,
       };
@@ -477,19 +603,24 @@ export const submitBulkJobs = async ({
           bulk: {
             submissionId,
             submissionReference,
-            trackingIdMasked: masked,
-            trackingIdHash,
+            inputKey,
+            inputMasked: masked,
+            inputHash: trackingIdHash,
+            ...(inputKey === "trackingId"
+              ? { trackingIdMasked: masked, trackingIdHash }
+              : {}),
             position: index,
           },
+          inputHash: trackingIdHash,
           trackingIdHash,
           maskedInputs: {
-            trackingId: {
+            [inputKey]: {
               encrypted: true,
               masked,
               ...encrypted,
             },
           },
-          sensitiveHashes: { trackingId: trackingIdHash },
+          sensitiveHashes: { [inputKey]: trackingIdHash },
           providerKey: service.providerKey,
           fulfilment: "manual",
           slipFee: bulkConfig.slipFee,
@@ -660,6 +791,7 @@ export const buildBulkListFilter = ({
     const escaped = trimmed.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     clauses.push({
       $or: [
+        { inputHash: hash },
         { trackingIdHash: hash },
         { reference: new RegExp(escaped, "i") },
         { providerReference: new RegExp(escaped, "i") },
@@ -769,32 +901,39 @@ export const checkBulkJobStatus = async ({
   userId,
   serviceId,
   trackingId,
+  bulkConfig,
   slipFee = 0,
 }) => {
   const trimmed = String(trackingId ?? "").trim();
+  const inputNoun = bulkConfig?.inputNoun || "tracking ID";
+  const inputLabel = bulkConfig?.inputLabel || "Tracking ID";
+  const article = inputNoun === "input" ? "an" : "a";
   if (!trimmed) {
-    throw unprocessable("VALIDATION_ERROR", "Enter a tracking ID.", {
-      fields: { trackingId: "Tracking ID is required." },
-    });
+    throw unprocessable(
+      "VALIDATION_ERROR",
+      `Enter ${article} ${inputNoun}.`,
+      {
+        fields: { trackingId: `${inputLabel} is required.` },
+      },
+    );
   }
   const filter = {
     userId,
     requestType: "bulk_job",
-    ...trackingIdFilter(trimmed, config),
+    $or: [{ inputHash: hashTrackingId(trimmed, config) }, trackingIdFilter(trimmed, config)],
   };
   if (serviceId) filter.serviceId = serviceId;
   const job = await db.collection("service_requests").findOne(filter);
   if (!job) {
     throw notFound(
       "JOB_NOT_FOUND",
-      "No job was found for that tracking ID.",
+      `No job was found for that ${inputNoun}.`,
     );
   }
   return serializeBulkJob(job, { slipFee });
 };
 
-export const decryptBulkJobTrackingId = (job, config) => {
-  const stored = job?.maskedInputs?.trackingId;
+const decryptStoredBulkValue = (stored, config, label = "input") => {
   if (
     !stored?.encrypted ||
     stored.redacted ||
@@ -804,10 +943,34 @@ export const decryptBulkJobTrackingId = (job, config) => {
   ) {
     throw conflict(
       "TRACKING_ID_UNAVAILABLE",
-      "The tracking ID is no longer available.",
+      `The ${label} is no longer available.`,
     );
   }
   return decryptValue(stored, config.fieldEncryptionKey);
+};
+
+export const decryptBulkJobTrackingId = (job, config) => {
+  const inputKey = resolveStoredInputKey(job);
+  const stored = job?.maskedInputs?.[inputKey];
+  const label = inputKey === "trackingId" ? "tracking ID" : inputKey;
+  return decryptStoredBulkValue(stored, config, label);
+};
+
+export const decryptBulkJobInput = (job, config) => {
+  const inputKey = resolveStoredInputKey(job);
+  const stored = job?.maskedInputs?.[inputKey];
+  return decryptStoredBulkValue(stored, config, "input");
+};
+
+export const decryptBulkJobResultField = (job, key, config) => {
+  const stored = job?.result?.[key];
+  if (stored === undefined || stored === null || stored === "") return "";
+  if (typeof stored === "string") return stored;
+  if (stored?.encrypted) {
+    return decryptStoredBulkValue(stored, config, "result");
+  }
+  if (stored?.masked) return stored.masked;
+  return "";
 };
 
 const resolveServiceForJob = (catalogue, job) =>
@@ -983,7 +1146,114 @@ export const logAdminTrackingIdCopied = async ({ db, actor, job }) => {
     metadata: {
       serviceId: job.serviceId,
       reference: job.reference || null,
+      inputKey: resolveStoredInputKey(job),
     },
+  });
+};
+
+export const buildBulkCopySuccessfulText = ({ jobs, config }) => {
+  const lines = [];
+  for (const job of jobs) {
+    const input = decryptBulkJobInput(job, config);
+    const oldTrackingId = decryptBulkJobResultField(
+      job,
+      "oldTrackingId",
+      config,
+    );
+    const nin = decryptBulkJobResultField(job, "nin", config);
+    lines.push(
+      [input, oldTrackingId, nin].map((value) => String(value ?? "")).join("\t"),
+    );
+  }
+  return lines.join("\n");
+};
+
+export const copySuccessfulBulkJobs = async ({
+  db,
+  config,
+  userId,
+  serviceId,
+  bulkConfig,
+}) => {
+  if (!bulkConfig.copySuccessful) {
+    throw badRequest(
+      "COPY_SUCCESSFUL_NOT_SUPPORTED",
+      "Copy successful is not available for this service.",
+    );
+  }
+  const jobs = await db
+    .collection("service_requests")
+    .find({
+      userId,
+      serviceId,
+      requestType: "bulk_job",
+      status: "completed",
+    })
+    .sort({ createdAt: 1, _id: 1 })
+    .limit(500)
+    .toArray();
+  const text = buildBulkCopySuccessfulText({ jobs, config });
+  await logAudit(db, {
+    actorId: userId,
+    actorRole: "user",
+    action: "bulk_job.copy_successful",
+    resourceType: "bulk_job",
+    serviceId,
+    metadata: { serviceId, count: jobs.length },
+  });
+  return { count: jobs.length, text };
+};
+
+export const getBulkJobResultCopy = async ({
+  db,
+  config,
+  actor,
+  job,
+  bulkConfig,
+}) => {
+  if (!bulkConfig.copySuccessful) {
+    throw badRequest(
+      "COPY_SUCCESSFUL_NOT_SUPPORTED",
+      "Copy successful is not available for this service.",
+    );
+  }
+  if (job.status !== "completed") {
+    throw conflict(
+      "RESULT_NOT_AVAILABLE",
+      "Only completed jobs have successful results to copy.",
+    );
+  }
+  const input = decryptBulkJobInput(job, config);
+  const oldTrackingId = decryptBulkJobResultField(
+    job,
+    "oldTrackingId",
+    config,
+  );
+  const nin = decryptBulkJobResultField(job, "nin", config);
+  await logAudit(db, {
+    actorId: actor.id,
+    actorRole: actor.role,
+    action: "admin.bulk_job.result_copied",
+    resourceType: "bulk_job",
+    resourceId: job._id,
+    serviceId: job.serviceId,
+    metadata: {
+      serviceId: job.serviceId,
+      reference: job.reference || null,
+    },
+  });
+  return { input, oldTrackingId, nin };
+};
+
+export const getBulkJobInputField = (bulkConfig) => {
+  if (!bulkConfig || (bulkConfig.inputKey || "trackingId") === "trackingId") {
+    return TRACKING_ID_FIELD;
+  }
+  return Object.freeze({
+    name: bulkConfig.inputKey,
+    label: bulkConfig.inputLabel,
+    sensitive: true,
+    validation: "trackingId",
   });
 };
 

@@ -30,8 +30,14 @@ import {
   getServiceFulfilment,
   isAutoService,
 } from "../../../shared/serviceFulfilment.mjs";
+import { getBulkServiceDefinition } from "../../../shared/bulkServices.mjs";
 
-export { AUTO_SERVICE_IDS, getServiceFulfilment, isAutoService };
+export {
+  AUTO_SERVICE_IDS,
+  getBulkServiceDefinition,
+  getServiceFulfilment,
+  isAutoService,
+};
 
 /**
  * Single source of truth for the DosaClick service catalogue.
@@ -898,12 +904,7 @@ const serviceDefinitions = [
     enabled: true,
     page: "bulk-jobs",
     // Defaults only; the server's /services response is authoritative.
-    bulk: {
-      enabled: true,
-      maxIdsPerSubmission: 100,
-      trackingIdPattern: "^[A-Za-z0-9]{6,30}$",
-      slipFee: 0,
-    },
+    bulk: getBulkServiceDefinition("nimc-nin-personalization"),
   },
   {
     id: "nimc-nin-validation",
@@ -921,6 +922,8 @@ const serviceDefinitions = [
     requiredRole: "all",
     providerKey: "nimc.ninValidation",
     enabled: true,
+    page: "bulk-jobs",
+    bulk: getBulkServiceDefinition("nimc-nin-validation"),
   },
   {
     id: "nimc-mod-validation",
@@ -955,6 +958,8 @@ const serviceDefinitions = [
     requiredRole: "all",
     providerKey: "nimc.ipeClearance",
     enabled: true,
+    page: "bulk-jobs",
+    bulk: getBulkServiceDefinition("nimc-ipe-clearance"),
   },
 
   // Account

@@ -3,6 +3,7 @@ import {
   mockRequest,
   DEMO_WALLET,
   resetMockState,
+  setMockEnabledNimcServices,
 } from "@/utils/mockApi";
 
 describe("mock dashboard data", () => {
@@ -69,6 +70,120 @@ describe("mock dashboard data", () => {
         submissionCount: 0,
       },
     );
+  });
+
+  it("keeps NIN Validation and IPE Clearance locked per service until enabled in mock mode", async () => {
+    resetMockState();
+    for (const serviceId of ["nimc-nin-validation", "nimc-ipe-clearance"]) {
+      const locked = await mockRequest("/bulk-jobs", {
+        method: "POST",
+        idempotencyKey: `locked-${serviceId}`,
+        body: {
+          serviceId,
+          nins: serviceId === "nimc-nin-validation" ? "12345678901" : undefined,
+          inputs:
+            serviceId === "nimc-ipe-clearance"
+              ? "IPE1234567890AB"
+              : undefined,
+        },
+      }).catch((error) => error);
+      expect(locked.status).toBe(403);
+      expect(locked.code).toBe("NIMC_LICENCE_REQUIRED");
+    }
+
+    setMockEnabledNimcServices(["nimc-nin-validation"]);
+    const ipeStillLocked = await mockRequest("/bulk-jobs", {
+      method: "POST",
+      idempotencyKey: "still-locked-ipe",
+      body: { serviceId: "nimc-ipe-clearance", inputs: "IPE1234567890AB" },
+    }).catch((error) => error);
+    expect(ipeStillLocked.code).toBe("NIMC_LICENCE_REQUIRED");
+
+    const services = await mockRequest("/services");
+    const byId = Object.fromEntries(
+      services.services.map((entry) => [entry.id, entry]),
+    );
+    expect(byId["nimc-nin-validation"].enabled).toBe(true);
+    expect(byId["nimc-ipe-clearance"].enabled).toBe(false);
+  });
+
+  it("mirrors Task B mock bulk flows for NIN Validation and IPE Clearance", async () => {
+    resetMockState();
+    setMockEnabledNimcServices(["nimc-nin-validation", "nimc-ipe-clearance"]);
+
+    const invalidIpe = await mockRequest("/bulk-jobs", {
+      method: "POST",
+      idempotencyKey: "ipe-invalid",
+      body: { serviceId: "nimc-ipe-clearance", inputs: "IPE1234567890A" },
+    }).catch((error) => error);
+    expect(invalidIpe.status).toBe(422);
+    expect(invalidIpe.code).toBe("VALIDATION_ERROR");
+
+    const before = await mockRequest("/wallet");
+    const submitted = await mockRequest("/bulk-jobs", {
+      method: "POST",
+      idempotencyKey: "val-submit-1",
+      body: {
+        serviceId: "nimc-nin-validation",
+        trackingIds: "12345678901, 12345678901\n10987654321",
+      },
+    });
+    expect(submitted.count).toBe(2);
+    expect(submitted.total).toBe(2000);
+    expect(submitted.jobs.every((job) => job.inputKey === "nin")).toBe(true);
+    const submittedText = JSON.stringify(submitted);
+    expect(submittedText).not.toContain("10987654321");
+    expect(submittedText).not.toContain("12345678901");
+
+    const replay = await mockRequest("/bulk-jobs", {
+      method: "POST",
+      idempotencyKey: "val-submit-1",
+      body: {
+        serviceId: "nimc-nin-validation",
+        trackingIds: "55555555555",
+      },
+    });
+    expect(replay.idempotentReplay).toBe(true);
+    expect(replay.count).toBe(2);
+    const after = await mockRequest("/wallet");
+    expect(after.balance).toBe(before.balance - 2000);
+
+    const list = await mockRequest(
+      "/bulk-jobs?serviceId=nimc-nin-validation&search=10987654321",
+    );
+    expect(list.jobs).toHaveLength(1);
+    expect(list.jobs[0].inputMasked).toContain("*");
+    expect(JSON.stringify(list)).not.toContain("10987654321");
+
+    const checked = await mockRequest("/bulk-jobs/check-status", {
+      method: "POST",
+      body: { serviceId: "nimc-nin-validation", input: "10987654321" },
+    });
+    expect(checked.job.id).toBe(submitted.jobs[1].id);
+
+    const notSupported = await mockRequest("/bulk-jobs/copy-successful", {
+      method: "POST",
+      body: { serviceId: "nimc-nin-validation" },
+    }).catch((error) => error);
+    expect(notSupported.code).toBe("COPY_SUCCESSFUL_NOT_SUPPORTED");
+
+    const copied = await mockRequest("/bulk-jobs/copy-successful", {
+      method: "POST",
+      body: { serviceId: "nimc-ipe-clearance" },
+    });
+    expect(copied.count).toBe(1);
+    expect(copied.text).toBe(
+      ["IPE1234567890AB", "TRK123456789", "12345678901"].join("\t"),
+    );
+
+    const adminIpe = await mockRequest(
+      "/admin/bulk-jobs?service=nimc-ipe-clearance",
+    );
+    expect(adminIpe.jobs.length).toBeGreaterThan(0);
+    expect(
+      adminIpe.jobs.every((job) => job.serviceId === "nimc-ipe-clearance"),
+    ).toBe(true);
+    expect(JSON.stringify(adminIpe)).not.toContain("TRK123456789");
   });
 
   it("uses only obviously fake reserved-account data in mock mode", async () => {

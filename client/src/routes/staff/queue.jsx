@@ -4,7 +4,10 @@ import { useAuth } from "@/contexts/AuthContext";
 import { useApi } from "@/contexts/ApiContext";
 import { toast } from "react-toastify";
 import { cn } from "@/utils/cn";
-import { getServiceById } from "@/config/services";
+import {
+  getBulkServiceDefinition,
+  getServiceById,
+} from "@/config/services";
 
 const STATUS_LABELS = {
   pending: "Pending",
@@ -27,6 +30,22 @@ const isBulkRequest = (request) =>
 const isPinRequest = (request) =>
   request?.resultType === "pin" ||
   getServiceById(request?.serviceId)?.resultType === "pin";
+const getBulkDefinitionForRequest = (request) =>
+  getBulkServiceDefinition(request?.serviceId) ||
+  getBulkServiceDefinition("nimc-nin-personalization");
+const getBulkMaskedInput = (request) => {
+  if (!request) return "[REDACTED]";
+  const key = request.inputKey || getBulkDefinitionForRequest(request)?.inputKey;
+  return (
+    request.inputMasked ||
+    request.maskedInput ||
+    request.trackingIdMasked ||
+    request.maskedTrackingId ||
+    request.maskedInputs?.[key || "trackingId"] ||
+    request.maskedInputs?.trackingId ||
+    "[REDACTED]"
+  );
+};
 const EMPTY_STATS = {
   pending: 0,
   processing: 0,
@@ -64,6 +83,8 @@ export default function StaffQueuePage() {
   const [bulkSlipFile, setBulkSlipFile] = useState(null);
   const [bulkResultName, setBulkResultName] = useState("");
   const [bulkNin, setBulkNin] = useState("");
+  const [bulkDateOfBirth, setBulkDateOfBirth] = useState("");
+  const [bulkOldTrackingId, setBulkOldTrackingId] = useState("");
   const [bulkNote, setBulkNote] = useState("");
   const [bulkError, setBulkError] = useState("");
   const [bulkSubmitting, setBulkSubmitting] = useState(false);
@@ -137,6 +158,8 @@ export default function StaffQueuePage() {
     setBulkSlipFile(null);
     setBulkResultName("");
     setBulkNin("");
+    setBulkDateOfBirth("");
+    setBulkOldTrackingId("");
     setBulkNote("");
     setBulkError("");
   };
@@ -145,6 +168,8 @@ export default function StaffQueuePage() {
     if (bulkSubmitting) return;
     setBulkCompletionRequest(null);
     setBulkSlipFile(null);
+    setBulkDateOfBirth("");
+    setBulkOldTrackingId("");
     setBulkError("");
   };
 
@@ -217,8 +242,11 @@ export default function StaffQueuePage() {
       setBulkError("The official slip PDF must be 10 MB or smaller.");
       return;
     }
+    const definition = getBulkDefinitionForRequest(bulkCompletionRequest);
     const name = bulkResultName.trim();
     const nin = bulkNin.trim();
+    const dateOfBirth = bulkDateOfBirth.trim();
+    const oldTrackingId = bulkOldTrackingId.trim();
     if (name && !/^[A-Za-z][A-Za-z\s'-]{1,79}$/.test(name)) {
       setBulkError("Enter a valid name (2-80 letters).");
       return;
@@ -227,18 +255,28 @@ export default function StaffQueuePage() {
       setBulkError("Enter a valid 11-digit NIN.");
       return;
     }
+    if (dateOfBirth && !/^\d{4}-\d{2}-\d{2}$/.test(dateOfBirth)) {
+      setBulkError("Enter a valid date of birth (YYYY-MM-DD).");
+      return;
+    }
+    if (oldTrackingId && !/^[A-Za-z0-9-]{4,60}$/.test(oldTrackingId)) {
+      setBulkError("Enter a valid old tracking ID.");
+      return;
+    }
 
     const formData = new FormData();
     formData.append("file", file);
     formData.append(
       "result",
       JSON.stringify({
-        title: "NIN Personalization completed",
+        title: definition?.completionTitle || "NIN Personalization completed",
         message: bulkNote.trim() || "Official slip uploaded.",
       }),
     );
     if (name) formData.append("name", name);
     if (nin) formData.append("nin", nin);
+    if (dateOfBirth) formData.append("dateOfBirth", dateOfBirth);
+    if (oldTrackingId) formData.append("oldTrackingId", oldTrackingId);
 
     setBulkSubmitting(true);
     setBulkError("");
@@ -253,6 +291,8 @@ export default function StaffQueuePage() {
       setBulkSlipFile(null);
       setBulkResultName("");
       setBulkNin("");
+      setBulkDateOfBirth("");
+      setBulkOldTrackingId("");
       setBulkNote("");
       loadQueue();
     } catch (err) {
@@ -288,6 +328,13 @@ export default function StaffQueuePage() {
     setter(event.target.value);
     setPage(1);
   };
+
+  const bulkModalDefinition = bulkCompletionRequest
+    ? getBulkDefinitionForRequest(bulkCompletionRequest)
+    : null;
+  const bulkResultKeys = new Set(
+    (bulkModalDefinition?.resultFields || []).map((field) => field.key),
+  );
 
   return (
     <div className="flex flex-col gap-5">
@@ -464,11 +511,13 @@ export default function StaffQueuePage() {
                   <td className="px-4 py-3">
                     {isBulkRequest(req) ? (
                       <div className="text-xs">
-                        <span className="text-muted">Tracking ID: </span>
+                        <span className="text-muted">
+                          {getBulkDefinitionForRequest(req)?.inputLabel ||
+                            "Tracking ID"}
+                          :{" "}
+                        </span>
                         <span className="font-mono text-ink">
-                          {req.trackingIdMasked ||
-                            req.maskedInputs?.trackingId ||
-                            "[REDACTED]"}
+                          {getBulkMaskedInput(req)}
                         </span>
                       </div>
                     ) : (
@@ -673,11 +722,13 @@ export default function StaffQueuePage() {
                 completion.
               </p>
               <div className="mt-2 rounded-lg border border-line bg-app px-3 py-2 text-xs">
-                <span className="text-muted">Tracking ID: </span>
+                <span className="text-muted">
+                  {getBulkDefinitionForRequest(bulkCompletionRequest)?.inputLabel ||
+                    "Tracking ID"}
+                  :{" "}
+                </span>
                 <span className="font-mono text-ink">
-                  {bulkCompletionRequest.trackingIdMasked ||
-                    bulkCompletionRequest.maskedInputs?.trackingId ||
-                    "[REDACTED]"}
+                  {getBulkMaskedInput(bulkCompletionRequest)}
                 </span>
               </div>
             </div>
@@ -712,33 +763,65 @@ export default function StaffQueuePage() {
             </label>
 
             <div className="grid gap-3 sm:grid-cols-2">
-              <label className="flex flex-col gap-1 text-sm font-medium text-muted">
-                Name (optional)
-                <input
-                  aria-label="Recipient name"
-                  type="text"
-                  autoComplete="off"
-                  maxLength={80}
-                  value={bulkResultName}
-                  onChange={(event) => setBulkResultName(event.target.value)}
-                  placeholder="As shown on the slip"
-                  className="h-10 rounded-lg border border-line bg-app px-3 text-sm text-ink"
-                />
-              </label>
-              <label className="flex flex-col gap-1 text-sm font-medium text-muted">
-                NIN (optional)
-                <input
-                  aria-label="Recipient NIN"
-                  type="text"
-                  inputMode="numeric"
-                  autoComplete="off"
-                  maxLength={11}
-                  value={bulkNin}
-                  onChange={(event) => setBulkNin(event.target.value)}
-                  placeholder="11-digit NIN"
-                  className="h-10 rounded-lg border border-line bg-app px-3 text-sm text-ink"
-                />
-              </label>
+              {bulkResultKeys.has("name") && (
+                <label className="flex flex-col gap-1 text-sm font-medium text-muted">
+                  Name (optional)
+                  <input
+                    aria-label="Recipient name"
+                    type="text"
+                    autoComplete="off"
+                    maxLength={80}
+                    value={bulkResultName}
+                    onChange={(event) => setBulkResultName(event.target.value)}
+                    placeholder="As shown on the slip"
+                    className="h-10 rounded-lg border border-line bg-app px-3 text-sm text-ink"
+                  />
+                </label>
+              )}
+              {bulkResultKeys.has("nin") && (
+                <label className="flex flex-col gap-1 text-sm font-medium text-muted">
+                  NIN (optional)
+                  <input
+                    aria-label="Recipient NIN"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="off"
+                    maxLength={11}
+                    value={bulkNin}
+                    onChange={(event) => setBulkNin(event.target.value)}
+                    placeholder="11-digit NIN"
+                    className="h-10 rounded-lg border border-line bg-app px-3 text-sm text-ink"
+                  />
+                </label>
+              )}
+              {bulkResultKeys.has("dateOfBirth") && (
+                <label className="flex flex-col gap-1 text-sm font-medium text-muted">
+                  Date of birth (optional)
+                  <input
+                    aria-label="Date of birth"
+                    type="date"
+                    autoComplete="off"
+                    value={bulkDateOfBirth}
+                    onChange={(event) => setBulkDateOfBirth(event.target.value)}
+                    className="h-10 rounded-lg border border-line bg-app px-3 text-sm text-ink"
+                  />
+                </label>
+              )}
+              {bulkResultKeys.has("oldTrackingId") && (
+                <label className="flex flex-col gap-1 text-sm font-medium text-muted">
+                  Old tracking ID (optional)
+                  <input
+                    aria-label="Old tracking ID"
+                    type="text"
+                    autoComplete="off"
+                    maxLength={60}
+                    value={bulkOldTrackingId}
+                    onChange={(event) => setBulkOldTrackingId(event.target.value)}
+                    placeholder="Previous tracking ID"
+                    className="h-10 rounded-lg border border-line bg-app px-3 text-sm text-ink"
+                  />
+                </label>
+              )}
             </div>
 
             <label className="flex flex-col gap-1 text-sm font-medium text-muted">
@@ -756,8 +839,8 @@ export default function StaffQueuePage() {
             </label>
 
             <p className="text-xs text-muted">
-              Name and NIN are encrypted and masked in lists. Staff can never see
-              or download the customer&apos;s copy of the slip.
+              Result details are encrypted and masked in lists. Staff can never
+              see or download the customer&apos;s copy of the slip.
             </p>
 
             <div className="flex justify-end gap-2">

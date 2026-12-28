@@ -17,6 +17,7 @@ import {
 import { toObjectId, toObjectIdString } from "../utils/ids.js";
 import {
   checkBulkJobStatus,
+  copySuccessfulBulkJobs,
   ensureSlipAccess,
   findOwnedBulkJob,
   getBulkJobStats,
@@ -37,20 +38,38 @@ const submitSchema = z
     serviceId: z.string().trim().min(1).max(100),
     trackingIds: z.union([z.string(), z.array(z.string())]).optional(),
     trackingIdsText: z.string().optional(),
+    inputs: z.union([z.string(), z.array(z.string())]).optional(),
+    inputsText: z.string().optional(),
+    ids: z.union([z.string(), z.array(z.string())]).optional(),
+    nins: z.union([z.string(), z.array(z.string())]).optional(),
   })
   .strict();
 
 const checkStatusSchema = z
   .object({
     serviceId: z.string().trim().min(1).max(100).optional(),
-    trackingId: z.string().trim().min(1).max(200),
+    trackingId: z.string().trim().min(1).max(200).optional(),
+    input: z.string().trim().min(1).max(200).optional(),
   })
-  .strict();
+  .strict()
+  .refine((value) => Boolean(value.trackingId || value.input), {
+    message: "Enter a tracking ID.",
+  });
 
 const checkQuerySchema = z
   .object({
     serviceId: z.string().trim().min(1).max(100).optional(),
-    trackingId: z.string().trim().min(1).max(200),
+    trackingId: z.string().trim().min(1).max(200).optional(),
+    input: z.string().trim().min(1).max(200).optional(),
+  })
+  .strict()
+  .refine((value) => Boolean(value.trackingId || value.input), {
+    message: "Enter a tracking ID.",
+  });
+
+const copySuccessfulSchema = z
+  .object({
+    serviceId: z.string().trim().min(1).max(100),
   })
   .strict();
 
@@ -174,12 +193,15 @@ export const createBulkJobsRouter = (deps) => {
       if (!userId) {
         throw badRequest("INVALID_USER", "Invalid authenticated user.");
       }
-      const { serviceId, trackingId } = parsed.data;
+      const { serviceId } = parsed.data;
+      const trackingId = parsed.data.trackingId || parsed.data.input;
       let slipFee = 0;
+      let bulkConfig = null;
       if (serviceId) {
         const entry = getBulkService(catalogue, serviceId);
         if (entry) {
           slipFee = await getSlipFeeForService(db, entry.service);
+          bulkConfig = entry.config;
         }
       }
       const job = await checkBulkJobStatus({
@@ -188,6 +210,7 @@ export const createBulkJobsRouter = (deps) => {
         userId,
         serviceId,
         trackingId,
+        bulkConfig,
         slipFee,
       });
       res.status(200).json({ success: true, job });
@@ -201,6 +224,7 @@ export const createBulkJobsRouter = (deps) => {
       const parsed = checkQuerySchema.safeParse({
         serviceId: req.query.serviceId,
         trackingId: req.query.trackingId,
+        input: req.query.input,
       });
       if (!parsed.success) {
         throw badRequest("VALIDATION_ERROR", "Enter a tracking ID.");
@@ -209,11 +233,16 @@ export const createBulkJobsRouter = (deps) => {
       if (!userId) {
         throw badRequest("INVALID_USER", "Invalid authenticated user.");
       }
-      const { serviceId, trackingId } = parsed.data;
+      const { serviceId } = parsed.data;
+      const trackingId = parsed.data.trackingId || parsed.data.input;
       let slipFee = 0;
+      let bulkConfig = null;
       if (serviceId) {
         const entry = getBulkService(catalogue, serviceId);
-        if (entry) slipFee = await getSlipFeeForService(db, entry.service);
+        if (entry) {
+          slipFee = await getSlipFeeForService(db, entry.service);
+          bulkConfig = entry.config;
+        }
       }
       const job = await checkBulkJobStatus({
         db,
@@ -221,9 +250,46 @@ export const createBulkJobsRouter = (deps) => {
         userId,
         serviceId,
         trackingId,
+        bulkConfig,
         slipFee,
       });
       res.status(200).json({ success: true, job });
+    }),
+  );
+
+  router.post(
+    "/copy-successful",
+    asyncHandler(async (req, res) => {
+      const parsed = copySuccessfulSchema.safeParse(req.body || {});
+      if (!parsed.success) {
+        throw badRequest("VALIDATION_ERROR", "Invalid copy request payload.");
+      }
+      const userId = toObjectId(req.user.id);
+      if (!userId) {
+        throw badRequest("INVALID_USER", "Invalid authenticated user.");
+      }
+      const { serviceId } = parsed.data;
+      const { service, config: bulkConfig } = findServiceForRequest(
+        catalogue,
+        serviceId,
+      );
+      if (
+        isNimcService(service) &&
+        !isServiceEnabled(service, config.enabledNimcServices)
+      ) {
+        throw forbidden(
+          "NIMC_LICENCE_REQUIRED",
+          "Requires NIMC licence. This NIMC service is not enabled on this server.",
+        );
+      }
+      const result = await copySuccessfulBulkJobs({
+        db,
+        config,
+        userId,
+        serviceId,
+        bulkConfig,
+      });
+      res.status(200).json({ success: true, ...result });
     }),
   );
 
@@ -248,7 +314,27 @@ export const createBulkJobsRouter = (deps) => {
       if (!parsed.success) {
         throw badRequest("VALIDATION_ERROR", "Invalid bulk request payload.");
       }
-      const { serviceId, trackingIds, trackingIdsText } = parsed.data;
+      const {
+        serviceId,
+        trackingIds,
+        trackingIdsText,
+        inputs,
+        inputsText,
+        ids,
+        nins,
+      } = parsed.data;
+      const trackingIdsInput =
+        trackingIds !== undefined
+          ? trackingIds
+          : trackingIdsText !== undefined
+            ? trackingIdsText
+            : inputs !== undefined
+              ? inputs
+              : inputsText !== undefined
+                ? inputsText
+                : ids !== undefined
+                  ? ids
+                  : nins ?? "";
       const { service } = findServiceForRequest(catalogue, serviceId);
 
       const nimc = isNimcService(service);
@@ -290,8 +376,7 @@ export const createBulkJobsRouter = (deps) => {
         user: req.user,
         service,
         bulkConfig,
-        trackingIdsInput:
-          trackingIds !== undefined ? trackingIds : trackingIdsText ?? "",
+        trackingIdsInput,
         idempotencyKey,
       });
 

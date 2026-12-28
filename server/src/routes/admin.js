@@ -38,10 +38,13 @@ import { syncReservedAccountTransactions } from "../services/monnifyPayments.js"
 import {
   BULK_FAILED_STATUSES,
   BULK_PROCESSING_STATUSES,
+  decryptBulkJobInput,
+  decryptBulkJobResultField,
   decryptBulkJobTrackingId,
   getBulkService,
   getSlipFeeForService,
   logAdminTrackingIdCopied,
+  resolveBulkJobInputKey,
   serializeBulkJob,
   setSlipFeeForService,
 } from "../services/bulkJobs.js";
@@ -1290,6 +1293,7 @@ export const createAdminRouter = (deps) => {
         const regex = new RegExp(escapeRegex(trimmed), "i");
         clauses.push({
           $or: [
+            { inputHash: hashSensitiveValue(trimmed, config.identifierHashSecret) },
             { trackingIdHash: hashSensitiveValue(trimmed, config.identifierHashSecret) },
             { reference: regex },
             { providerReference: regex },
@@ -1403,12 +1407,79 @@ export const createAdminRouter = (deps) => {
       if (!job) {
         throw notFound("JOB_NOT_FOUND", "Bulk job not found.");
       }
-      const trackingId = decryptBulkJobTrackingId(job, config);
+      const entry = getBulkService(defaultCatalogue, job.serviceId);
+      const inputKey = resolveBulkJobInputKey(job);
+      const input =
+        inputKey === "trackingId"
+          ? decryptBulkJobTrackingId(job, config)
+          : decryptBulkJobInput(job, config);
       await logAdminTrackingIdCopied({ db, actor: req.user, job });
       res.status(200).json({
         success: true,
-        trackingId,
-        job: serializeBulkJob(job),
+        inputKey,
+        input,
+        ...(inputKey === "trackingId" ? { trackingId: input } : {}),
+        job: serializeBulkJob(job, {
+          slipFee: entry
+            ? await getSlipFeeForService(db, entry.service)
+            : undefined,
+        }),
+      });
+    }),
+  );
+
+  router.post(
+    "/bulk-jobs/:id/copy-result",
+    asyncHandler(async (req, res) => {
+      const jobId = toObjectId(req.params.id);
+      if (!jobId) {
+        throw badRequest("INVALID_JOB_ID", "Invalid job ID.");
+      }
+      const job = await db.collection("service_requests").findOne({
+        _id: jobId,
+        requestType: "bulk_job",
+      });
+      if (!job) {
+        throw notFound("JOB_NOT_FOUND", "Bulk job not found.");
+      }
+      const entry = getBulkService(defaultCatalogue, job.serviceId);
+      if (!entry?.config.copySuccessful) {
+        throw badRequest(
+          "COPY_SUCCESSFUL_NOT_SUPPORTED",
+          "Copy successful is not available for this service.",
+        );
+      }
+      if (job.status !== "completed") {
+        throw conflict(
+          "RESULT_NOT_AVAILABLE",
+          "Only completed jobs have successful results to copy.",
+        );
+      }
+      const input = decryptBulkJobInput(job, config);
+      const oldTrackingId = decryptBulkJobResultField(
+        job,
+        "oldTrackingId",
+        config,
+      );
+      const nin = decryptBulkJobResultField(job, "nin", config);
+      await logAudit(db, {
+        actorId: req.user.id,
+        actorRole: req.user.role,
+        action: "admin.bulk_job.result_copied",
+        resourceType: "bulk_job",
+        resourceId: job._id,
+        serviceId: job.serviceId,
+        metadata: {
+          serviceId: job.serviceId,
+          reference: job.reference || null,
+        },
+      });
+      res.status(200).json({
+        success: true,
+        input,
+        oldTrackingId,
+        nin,
+        text: [input, oldTrackingId, nin].map((value) => String(value ?? "")).join("\t"),
       });
     }),
   );

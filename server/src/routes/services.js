@@ -15,7 +15,10 @@ import { displayServiceInputs } from "../utils/encryption.js";
 import { badRequest, forbidden, notFound, unprocessable } from "../utils/errors.js";
 import { toObjectId, toObjectIdString } from "../utils/ids.js";
 import { isServiceEnabled } from "../config/catalogue.js";
-import { getBulkServiceConfig } from "../services/bulkJobs.js";
+import {
+  getBulkServiceConfig,
+  serializeBulkServiceConfig,
+} from "../services/bulkJobs.js";
 
 const IDEMPOTENCY_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
 const serviceRequestsQuerySchema = z
@@ -114,9 +117,7 @@ export const createServicesRouter = (deps) => {
           const stored = settingsByService.get(entry.id);
           const storedFee = Number(stored?.slipFee);
           bulk = {
-            enabled: true,
-            maxIdsPerSubmission: bulkConfig.maxIdsPerSubmission,
-            trackingIdPattern: bulkConfig.trackingIdPattern,
+            ...serializeBulkServiceConfig(bulkConfig),
             slipFee:
               stored && Number.isFinite(storedFee) && storedFee >= 0
                 ? Math.floor(storedFee)

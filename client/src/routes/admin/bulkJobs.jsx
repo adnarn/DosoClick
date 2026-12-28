@@ -12,7 +12,7 @@ import {
 import { toast } from "react-toastify";
 
 import { useApi } from "@/contexts/ApiContext";
-import { services } from "@/config/services";
+import { getBulkServiceDefinition, services } from "@/config/services";
 import { formatNaira } from "@/utils/formatNaira";
 
 const PAGE_SIZE = 10;
@@ -203,11 +203,22 @@ export default function AdminBulkJobsPage() {
         {},
         { auth: true },
       );
-      const trackingId = response?.trackingId;
-      if (!trackingId) {
-        throw new Error("The tracking ID could not be retrieved.");
+      const inputKey = response?.inputKey || job.inputKey || "trackingId";
+      const input =
+        response?.trackingId ||
+        response?.input ||
+        response?.nin ||
+        "";
+      const noun =
+        inputKey === "trackingId"
+          ? "tracking ID"
+          : inputKey === "nin"
+            ? "NIN"
+            : "input";
+      if (!input) {
+        throw new Error(`The ${noun} could not be retrieved.`);
       }
-      const copied = await copyWithFallback(trackingId);
+      const copied = await copyWithFallback(input);
       if (!copied) {
         toast.error(
           "Copy action was audited, but the clipboard is unavailable in this browser.",
@@ -215,13 +226,25 @@ export default function AdminBulkJobsPage() {
         return;
       }
       setCopiedId(job.id);
-      toast.success("Tracking ID copied. Copy action was audited.");
+      toast.success(
+        `${noun === "tracking ID" ? "Tracking ID" : noun === "NIN" ? "NIN" : "Input"} copied. Copy action was audited.`,
+      );
     } catch (copyError) {
       toast.error(copyError?.message || "Failed to copy tracking ID.");
     } finally {
       setCopyingId("");
     }
   };
+
+  const selectedDefinition = getBulkServiceDefinition(service);
+  const inputNoun = selectedDefinition?.ui?.singular || "tracking ID";
+  const maskedInputLabel =
+    selectedDefinition?.inputColumnLabel ||
+    (inputNoun === "tracking ID" ? "Tracking ID" : inputNoun);
+  const copyButtonLabel =
+    inputNoun === "tracking ID"
+      ? "Copy tracking ID"
+      : `Copy ${inputNoun}`;
 
   const handleSaveSlipFee = async (event) => {
     event.preventDefault();
@@ -261,8 +284,9 @@ export default function AdminBulkJobsPage() {
           </span>
           <h1 className="title">Bulk tracking-ID jobs</h1>
           <p className="text-sm text-muted">
-            Review NIN Personalization jobs, copy encrypted tracking IDs with an
-            audit record, and set the one-time slip download fee.
+            Review bulk jobs across NIN Personalization, NIN Validation, and IPE
+            Clearance, copy encrypted inputs with an audit record, and set the
+            one-time slip download fee.
           </p>
         </div>
         <button
@@ -403,14 +427,16 @@ export default function AdminBulkJobsPage() {
           onSubmit={handleSearch}
           className="flex flex-col gap-1 text-xs font-medium text-muted sm:col-span-2"
         >
-          <label htmlFor="admin-bulk-search">Search tracking ID or reference</label>
+          <label htmlFor="admin-bulk-search">
+            Search {inputNoun} or reference
+          </label>
           <div className="flex gap-2">
             <input
               id="admin-bulk-search"
               type="search"
               value={searchText}
               onChange={(event) => setSearchText(event.target.value)}
-              placeholder="Exact tracking ID or reference"
+              placeholder={`Exact ${inputNoun} or reference`}
               className="h-10 min-w-0 flex-1 rounded-lg border border-line bg-app px-3 text-sm text-ink"
             />
             <button
@@ -446,7 +472,7 @@ export default function AdminBulkJobsPage() {
           <thead className="bg-surface-2">
             <tr>
               {[
-                "Tracking ID",
+                maskedInputLabel,
                 "Service",
                 "Customer",
                 "Status",
@@ -488,8 +514,11 @@ export default function AdminBulkJobsPage() {
                   <td className="px-4 py-3">
                     <div className="flex items-center gap-1.5 font-mono text-xs text-ink">
                       <FileText className="size-3.5 flex-shrink-0 text-muted" />
-                      {job.trackingIdMasked ||
+                      {job.inputMasked ||
+                        job.maskedInput ||
+                        job.trackingIdMasked ||
                         job.maskedTrackingId ||
+                        job.maskedInputs?.[job.inputKey || "trackingId"] ||
                         job.maskedInputs?.trackingId ||
                         "[REDACTED]"}
                     </div>
@@ -552,7 +581,7 @@ export default function AdminBulkJobsPage() {
                       type="button"
                       onClick={() => handleCopyTrackingId(job)}
                       disabled={copyingId === job.id}
-                      aria-label={`Copy tracking ID for ${job.reference || job.id}`}
+                      aria-label={`${copyButtonLabel} for ${job.reference || job.id}`}
                       className="inline-flex min-h-8 items-center justify-center gap-1.5 rounded-lg border border-line bg-app px-2.5 text-xs font-medium text-ink transition-colors hover:bg-surface-2 disabled:opacity-60"
                     >
                       {copiedId === job.id ? (
@@ -564,7 +593,7 @@ export default function AdminBulkJobsPage() {
                         ? "Copying..."
                         : copiedId === job.id
                           ? "Copied"
-                          : "Copy tracking ID"}
+                          : copyButtonLabel}
                     </button>
                   </td>
                 </tr>

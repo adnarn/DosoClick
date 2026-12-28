@@ -6,6 +6,7 @@
 
 import {
   NIMC_DISABLED_REASON,
+  getBulkServiceDefinition,
   getServiceById,
   isNimcService,
   isServiceAvailable,
@@ -104,8 +105,9 @@ let mockBulkSlipFee = 0;
 let mockBulkSequence = 0;
 
 const BULK_DEMO_SERVICE_ID = "nimc-nin-personalization";
-const BULK_DEFAULT_PATTERN = /^[A-Za-z0-9]{6,30}$/;
 const BULK_MAX_IDS = 100;
+const getMockBulkDefinition = (serviceId) =>
+  getBulkServiceDefinition(serviceId) || getServiceById(serviceId)?.bulk || null;
 
 export const setMockEnabledNimcServices = (ids = []) => {
   mockEnabledNimcServices = Array.isArray(ids) ? [...ids] : [];
@@ -129,10 +131,25 @@ const buildMockServiceAvailability = () => {
   return map;
 };
 
-const maskDemoTrackingId = (value) => {
+const maskDemoIdentifier = (value) => {
   const text = String(value || "");
   if (text.length <= 4) return "*".repeat(text.length);
-  return `${text.slice(0, 2)}${"*".repeat(Math.max(3, text.length - 4))}${text.slice(-2)}`;
+  const visibleStart = text.length >= 8 ? 2 : 1;
+  return `${text.slice(0, visibleStart)}${"*".repeat(
+    Math.max(1, text.length - visibleStart - 2),
+  )}${text.slice(-2)}`;
+};
+
+const maskDemoResult = (serviceId, rawResult) => {
+  if (!rawResult) return null;
+  const definition = getMockBulkDefinition(serviceId);
+  const output = { ...rawResult };
+  for (const field of definition?.resultFields || []) {
+    if (rawResult[field.key]) {
+      output[field.key] = maskDemoIdentifier(rawResult[field.key]);
+    }
+  }
+  return output;
 };
 
 const makeBulkJobId = () => {
@@ -148,114 +165,204 @@ const makeBulkSubmissionId = () => {
 const seedMockBulkJobs = () => {
   const now = Date.now();
   const iso = (offsetMs) => new Date(now - offsetMs).toISOString();
-  mockBulkJobs = [
-    {
-      id: "mock-bulk-job-1",
-      trackingId: "DEMO123456",
-      requestId: "mock-bulk-job-1",
-      reference: "NIMC-BULK-DEMO0001",
-      serviceId: BULK_DEMO_SERVICE_ID,
-      serviceName: "NIN Personalization",
-      status: "completed",
-      amount: 5000,
+  const makeSeedJob = ({
+    id,
+    reference,
+    serviceId,
+    input,
+    status,
+    amount,
+    message = null,
+    rejectionReason = null,
+    refundReference = null,
+    rawResult = null,
+    hasSlip = false,
+    slipAvailable = false,
+    createdAt,
+    updatedAt,
+    claimedAt = null,
+    completedAt = null,
+    rejectedAt = null,
+  }) => {
+    const definition = getMockBulkDefinition(serviceId);
+    return {
+      id,
+      inputKey: definition?.inputKey || "trackingId",
+      input,
+      requestId: id,
+      reference,
+      serviceId,
+      serviceName: getServiceById(serviceId)?.name || serviceId,
+      status,
+      amount,
       currency: "NGN",
-      message: "Completed",
-      rejectionReason: null,
-      refundReference: null,
-      result: { name: "Ad***e", nin: "12*******01", message: "Official slip ready." },
-      hasSlip: true,
-      slipAvailable: true,
+      message,
+      rejectionReason,
+      refundReference,
+      result: maskDemoResult(serviceId, rawResult),
+      rawResult,
+      hasSlip,
+      slipAvailable,
       slipFee: 0,
       slipFeeChargedAt: null,
+      createdAt,
+      updatedAt,
+      claimedAt,
+      completedAt,
+      rejectedAt,
+    };
+  };
+  mockBulkJobs = [
+    makeSeedJob({
+      id: "mock-bulk-job-1",
+      reference: "NIMC-BULK-DEMO0001",
+      serviceId: "nimc-nin-personalization",
+      input: "DEMO123456",
+      status: "completed",
+      amount: 5000,
+      message: "Completed",
+      rawResult: {
+        name: "Adaeze Okafor",
+        nin: "12345678901",
+        message: "Official slip ready.",
+      },
+      hasSlip: true,
+      slipAvailable: true,
       createdAt: iso(1000 * 60 * 60 * 30),
       updatedAt: iso(1000 * 60 * 60 * 5),
       claimedAt: iso(1000 * 60 * 60 * 6),
       completedAt: iso(1000 * 60 * 60 * 5),
-      rejectedAt: null,
-    },
-    {
+    }),
+    makeSeedJob({
       id: "mock-bulk-job-2",
-      trackingId: "DEMO789012",
-      requestId: "mock-bulk-job-2",
       reference: "NIMC-BULK-DEMO0002",
-      serviceId: BULK_DEMO_SERVICE_ID,
-      serviceName: "NIN Personalization",
+      serviceId: "nimc-nin-personalization",
+      input: "DEMO789012",
       status: "processing",
       amount: 5000,
-      currency: "NGN",
       message: "Being processed by staff.",
-      rejectionReason: null,
-      refundReference: null,
-      result: null,
-      hasSlip: false,
-      slipAvailable: false,
-      slipFee: 0,
-      slipFeeChargedAt: null,
       createdAt: iso(1000 * 60 * 60 * 3),
       updatedAt: iso(1000 * 60 * 60 * 2),
       claimedAt: iso(1000 * 60 * 60 * 2),
-      completedAt: null,
-      rejectedAt: null,
-    },
-    {
+    }),
+    makeSeedJob({
       id: "mock-bulk-job-3",
-      trackingId: "DEMO345678",
-      requestId: "mock-bulk-job-3",
       reference: "NIMC-BULK-DEMO0003",
-      serviceId: BULK_DEMO_SERVICE_ID,
-      serviceName: "NIN Personalization",
+      serviceId: "nimc-nin-personalization",
+      input: "DEMO345678",
       status: "rejected",
       amount: 5000,
-      currency: "NGN",
-      message: null,
       rejectionReason: "NIN record not found at NIMC.",
       refundReference: "REFUND-MOCK-0003",
-      result: null,
-      hasSlip: false,
-      slipAvailable: false,
-      slipFee: 0,
-      slipFeeChargedAt: null,
       createdAt: iso(1000 * 60 * 60 * 8),
       updatedAt: iso(1000 * 60 * 60 * 7),
       claimedAt: iso(1000 * 60 * 60 * 8),
-      completedAt: null,
       rejectedAt: iso(1000 * 60 * 60 * 7),
-    },
+    }),
+    makeSeedJob({
+      id: "mock-bulk-job-4",
+      reference: "NIMC-VAL-DEMO0001",
+      serviceId: "nimc-nin-validation",
+      input: "12345678901",
+      status: "completed",
+      amount: 1000,
+      rawResult: { dateOfBirth: "1990-05-14", message: "Record validated." },
+      hasSlip: true,
+      slipAvailable: true,
+      createdAt: iso(1000 * 60 * 60 * 20),
+      updatedAt: iso(1000 * 60 * 60 * 4),
+      claimedAt: iso(1000 * 60 * 60 * 5),
+      completedAt: iso(1000 * 60 * 60 * 4),
+    }),
+    makeSeedJob({
+      id: "mock-bulk-job-5",
+      reference: "NIMC-VAL-DEMO0002",
+      serviceId: "nimc-nin-validation",
+      input: "98765432109",
+      status: "rejected",
+      amount: 1000,
+      rejectionReason: "NIN record not found at NIMC.",
+      refundReference: "REFUND-MOCK-0005",
+      createdAt: iso(1000 * 60 * 60 * 9),
+      updatedAt: iso(1000 * 60 * 60 * 8),
+      claimedAt: iso(1000 * 60 * 60 * 9),
+      rejectedAt: iso(1000 * 60 * 60 * 8),
+    }),
+    makeSeedJob({
+      id: "mock-bulk-job-6",
+      reference: "NIMC-IPE-DEMO0001",
+      serviceId: "nimc-ipe-clearance",
+      input: "IPE1234567890AB",
+      status: "completed",
+      amount: 3000,
+      rawResult: {
+        oldTrackingId: "TRK123456789",
+        nin: "12345678901",
+        message: "Clearance issued.",
+      },
+      hasSlip: true,
+      slipAvailable: true,
+      createdAt: iso(1000 * 60 * 60 * 18),
+      updatedAt: iso(1000 * 60 * 60 * 3),
+      claimedAt: iso(1000 * 60 * 60 * 4),
+      completedAt: iso(1000 * 60 * 60 * 3),
+    }),
+    makeSeedJob({
+      id: "mock-bulk-job-7",
+      reference: "NIMC-IPE-DEMO0002",
+      serviceId: "nimc-ipe-clearance",
+      input: "IPE0987654321XY",
+      status: "processing",
+      amount: 3000,
+      message: "Being processed by staff.",
+      createdAt: iso(1000 * 60 * 60 * 2),
+      updatedAt: iso(1000 * 60 * 60 * 1),
+      claimedAt: iso(1000 * 60 * 60 * 1),
+    }),
   ];
-  mockBulkSequence = 3;
+  mockBulkSequence = 7;
 };
 
-const serializeMockBulkJob = (job) => ({
-  id: job.id,
-  requestId: job.requestId,
-  reference: job.reference,
-  serviceId: job.serviceId,
-  serviceName: job.serviceName,
-  isBulkJob: true,
-  requestType: "bulk_job",
-  status: job.status,
-  trackingIdMasked: maskDemoTrackingId(job.trackingId),
-  maskedTrackingId: maskDemoTrackingId(job.trackingId),
-  maskedInputs: { trackingId: maskDemoTrackingId(job.trackingId) },
-  amount: job.amount,
-  currency: job.currency,
-  message: job.message,
-  rejectionReason: job.rejectionReason,
-  refundReference: job.refundReference,
-  result: job.result,
-  hasSlip: job.hasSlip,
-  slipAvailable: job.slipAvailable,
-  slipFee: job.slipFeeChargedAt
-    ? Number(job.slipFee) || 0
-    : mockBulkSlipFee,
-  slipFeeCharged: Boolean(job.slipFeeChargedAt),
-  slipFeeChargedAt: job.slipFeeChargedAt,
-  createdAt: job.createdAt,
-  updatedAt: job.updatedAt,
-  claimedAt: job.claimedAt,
-  completedAt: job.completedAt,
-  rejectedAt: job.rejectedAt,
-});
+const serializeMockBulkJob = (job) => {
+  const definition = getMockBulkDefinition(job.serviceId);
+  const inputKey = job.inputKey || definition?.inputKey || "trackingId";
+  const masked = maskDemoIdentifier(job.input);
+  return {
+    id: job.id,
+    requestId: job.requestId,
+    reference: job.reference,
+    serviceId: job.serviceId,
+    serviceName: job.serviceName,
+    isBulkJob: true,
+    requestType: "bulk_job",
+    status: job.status,
+    inputKey,
+    inputMasked: masked,
+    maskedInput: masked,
+    trackingIdMasked: masked,
+    maskedTrackingId: masked,
+    maskedInputs: { [inputKey]: masked },
+    ...(inputKey === "nin" ? { ninMasked: masked } : {}),
+    amount: job.amount,
+    currency: job.currency,
+    message: job.message,
+    rejectionReason: job.rejectionReason,
+    refundReference: job.refundReference,
+    result: job.result,
+    hasSlip: job.hasSlip,
+    slipAvailable: job.slipAvailable,
+    slipFee: job.slipFeeChargedAt
+      ? Number(job.slipFee) || 0
+      : mockBulkSlipFee,
+    slipFeeCharged: Boolean(job.slipFeeChargedAt),
+    slipFeeChargedAt: job.slipFeeChargedAt,
+    createdAt: job.createdAt,
+    updatedAt: job.updatedAt,
+    claimedAt: job.claimedAt,
+    completedAt: job.completedAt,
+    rejectedAt: job.rejectedAt,
+  };
+};
 
 const MOCK_NYSC_FORM = {
   id: "mock-form-nysc",
@@ -1500,7 +1607,7 @@ export async function mockRequest(endpoint, options = {}) {
       if (!bulkStatusMatches(job, status)) return false;
       if (!search) return true;
       return (
-        job.trackingId === search ||
+        job.input === search ||
         String(job.reference || "").toLowerCase().includes(search.toLowerCase())
       );
     });
@@ -1541,18 +1648,21 @@ export async function mockRequest(endpoint, options = {}) {
     };
   };
 
-  // NIN Personalization bulk tracking-ID jobs (demo/mock mode).
+  // Bulk jobs for NIN Personalization, NIN Validation, and IPE Clearance
+  // (demo/mock mode).
   if (path === "/bulk-jobs" && method === "GET") {
     return listMockBulkJobs(endpoint);
   }
 
   if (path === "/bulk-jobs" && method === "POST") {
     const payload = parseRequestBody(options.body);
-    const service = getServiceById(payload.serviceId || BULK_DEMO_SERVICE_ID);
+    const serviceId = payload.serviceId || BULK_DEMO_SERVICE_ID;
+    const service = getServiceById(serviceId);
+    const definition = getMockBulkDefinition(serviceId);
     if (
       !service ||
-      !isServiceAvailable(service, buildMockServiceAvailability()) ||
-      !service.bulk
+      !definition ||
+      !isServiceAvailable(service, buildMockServiceAvailability())
     ) {
       throw new ApiError({
         status: 403,
@@ -1574,27 +1684,35 @@ export async function mockRequest(endpoint, options = {}) {
     if (mockBulkSubmissions.has(idempotencyKey)) {
       return { ...mockBulkSubmissions.get(idempotencyKey), idempotentReplay: true };
     }
-    const rawIds = Array.isArray(payload.trackingIds)
-      ? payload.trackingIds
-      : String(payload.trackingIds ?? payload.trackingIdsText ?? "").split(/[\s,]+/);
+    const rawInputs =
+      payload.trackingIds ??
+      payload.trackingIdsText ??
+      payload.inputs ??
+      payload.inputsText ??
+      payload.ids ??
+      payload.nins ??
+      "";
+    const rawIds = Array.isArray(rawInputs)
+      ? rawInputs
+      : String(rawInputs).split(/[\s,;]+/);
     const tokens = rawIds.map((value) => String(value ?? "").trim()).filter(Boolean);
     const uniqueIds = Array.from(new Set(tokens));
-    const invalidIds = uniqueIds.filter(
-      (id) => !BULK_DEFAULT_PATTERN.test(id),
-    );
-    if (
-      uniqueIds.length === 0 ||
-      invalidIds.length > 0 ||
-      uniqueIds.length > BULK_MAX_IDS
-    ) {
+    const maxIds = Math.max(1, Number(definition.maxIdsPerSubmission) || BULK_MAX_IDS);
+    const pattern = new RegExp(definition.trackingIdPattern);
+    const invalidIds = uniqueIds.filter((id) => !pattern.test(id));
+    const ui = definition.ui || {};
+    if (uniqueIds.length === 0 || invalidIds.length > 0 || uniqueIds.length > maxIds) {
       throw new ApiError({
         status: 422,
         code: "VALIDATION_ERROR",
         message:
-          uniqueIds.length > BULK_MAX_IDS
-            ? `Submit at most ${BULK_MAX_IDS} tracking IDs at once.`
-            : "Enter valid tracking IDs (letters and numbers only).",
-        details: { fields: { trackingIds: "Invalid tracking IDs." }, invalidCount: invalidIds.length },
+          uniqueIds.length > maxIds
+            ? `Submit at most ${maxIds} ${ui.plural || "inputs"} at once.`
+            : `Enter valid ${ui.plural || "inputs"} (${ui.formatRule || "valid format"}).`,
+        details: {
+          fields: { trackingIds: `Invalid ${ui.plural || "inputs"}.` },
+          invalidCount: invalidIds.length,
+        },
       });
     }
     const unitPrice = Number(service.priceMock) || 0;
@@ -1610,10 +1728,12 @@ export async function mockRequest(endpoint, options = {}) {
     const now = new Date().toISOString();
     const balanceBefore = mockWalletBalance;
     mockWalletBalance -= total;
-    const created = uniqueIds.map((trackingId, index) => {
+    const inputKey = definition.inputKey || "trackingId";
+    const created = uniqueIds.map((input, index) => {
       const job = {
         id: makeBulkJobId(),
-        trackingId,
+        inputKey,
+        input,
         requestId: makeBulkJobId(),
         reference: `NIMC-BULK-${submissionId.replace(/\D/g, "").slice(-4)}${index + 1}`,
         serviceId: service.id,
@@ -1625,6 +1745,7 @@ export async function mockRequest(endpoint, options = {}) {
         rejectionReason: null,
         refundReference: null,
         result: null,
+        rawResult: null,
         hasSlip: false,
         slipAvailable: false,
         slipFee: mockBulkSlipFee,
@@ -1643,7 +1764,7 @@ export async function mockRequest(endpoint, options = {}) {
         id: `mock-tx-${Date.now()}-bulk`,
         type: "debit",
         reason: "service_purchase",
-        title: `${service.name} (${uniqueIds.length} tracking IDs)`,
+        title: `${service.name} (${uniqueIds.length} ${ui.shortUnits || "IDs"})`,
         amount: total,
         currency: "NGN",
         balanceBefore,
@@ -1671,12 +1792,70 @@ export async function mockRequest(endpoint, options = {}) {
     return response;
   }
 
+  if (path === "/bulk-jobs/copy-successful" && method === "POST") {
+    const payload = parseRequestBody(options.body);
+    const serviceId = payload.serviceId || BULK_DEMO_SERVICE_ID;
+    const service = getServiceById(serviceId);
+    const definition = getMockBulkDefinition(serviceId);
+    if (
+      !service ||
+      !definition ||
+      !isServiceAvailable(service, buildMockServiceAvailability())
+    ) {
+      throw new ApiError({
+        status: 403,
+        code: "NIMC_LICENCE_REQUIRED",
+        message: "Requires NIMC licence. This service is locked on the server.",
+      });
+    }
+    if (!definition.copySuccessful) {
+      throw new ApiError({
+        status: 400,
+        code: "COPY_SUCCESSFUL_NOT_SUPPORTED",
+        message: "Copy successful is not available for this service.",
+      });
+    }
+    const completed = mockBulkJobs
+      .filter((job) => job.serviceId === serviceId && job.status === "completed")
+      .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+    const text = completed
+      .map((job) =>
+        [
+          job.input,
+          job.rawResult?.oldTrackingId || "",
+          job.rawResult?.nin || "",
+        ].join("\t"),
+      )
+      .join("\n");
+    return { success: true, count: completed.length, text };
+  }
+
   if (path === "/bulk-jobs/check-status" && method === "POST") {
     const payload = parseRequestBody(options.body);
-    const trackingId = String(payload.trackingId || "").trim();
+    const trackingId = String(payload.trackingId || payload.input || "").trim();
     const serviceId = payload.serviceId || BULK_DEMO_SERVICE_ID;
     const job = mockBulkJobs.find(
-      (entry) => entry.serviceId === serviceId && entry.trackingId === trackingId,
+      (entry) => entry.serviceId === serviceId && entry.input === trackingId,
+    );
+    if (!trackingId || !job) {
+      const definition = getMockBulkDefinition(serviceId);
+      throw new ApiError({
+        status: 404,
+        code: "JOB_NOT_FOUND",
+        message: `No job was found for that ${definition?.ui?.singular || "tracking ID"}.`,
+      });
+    }
+    return { success: true, job: serializeMockBulkJob(job) };
+  }
+
+  if (path === "/bulk-jobs/check-status" && method === "GET") {
+    const query = new URLSearchParams(String(endpoint).split("?")[1] || "");
+    const trackingId = String(
+      query.get("trackingId") || query.get("input") || "",
+    ).trim();
+    const serviceId = query.get("serviceId") || BULK_DEMO_SERVICE_ID;
+    const job = mockBulkJobs.find(
+      (entry) => entry.serviceId === serviceId && entry.input === trackingId,
     );
     if (!trackingId || !job) {
       throw new ApiError({
@@ -1766,10 +1945,39 @@ export async function mockRequest(endpoint, options = {}) {
         message: "Bulk job not found.",
       });
     }
+    const definition = getMockBulkDefinition(job.serviceId);
+    const inputKey = job.inputKey || definition?.inputKey || "trackingId";
     return {
       success: true,
-      trackingId: job.trackingId,
+      inputKey,
+      input: job.input,
+      ...(inputKey === "trackingId" ? { trackingId: job.input } : {}),
       job: serializeMockBulkJob(job),
+    };
+  }
+
+  const bulkCopyResultMatch = path.match(
+    /^\/admin\/bulk-jobs\/([^/]+)\/copy-result$/,
+  );
+  if (bulkCopyResultMatch && method === "POST") {
+    const job = mockBulkJobs.find((entry) => entry.id === bulkCopyResultMatch[1]);
+    if (!job) {
+      throw new ApiError({
+        status: 404,
+        code: "JOB_NOT_FOUND",
+        message: "Bulk job not found.",
+      });
+    }
+    return {
+      success: true,
+      input: job.input,
+      oldTrackingId: job.rawResult?.oldTrackingId || "",
+      nin: job.rawResult?.nin || "",
+      text: [
+        job.input,
+        job.rawResult?.oldTrackingId || "",
+        job.rawResult?.nin || "",
+      ].join("\t"),
     };
   }
 

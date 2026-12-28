@@ -32,7 +32,10 @@ import {
 } from "../utils/encryption.js";
 import { hashSensitiveValue } from "../utils/hash.js";
 import {
+  BULK_SENSITIVE_RESULT_KEYS,
   bulkJobTrackingIdField,
+  getBulkJobInputField,
+  getBulkServiceConfig,
   serializeBulkJob,
 } from "../services/bulkJobs.js";
 import {
@@ -214,6 +217,8 @@ const completeSchema = z
       .optional(),
     name: z.string().trim().max(120).optional(),
     nin: z.string().trim().max(20).optional(),
+    dateOfBirth: z.string().trim().max(20).optional(),
+    oldTrackingId: z.string().trim().max(80).optional(),
     fileReference: z
       .string()
       .regex(
@@ -265,7 +270,7 @@ const maskedBulkResult = (result) => {
   if (result.title) out.title = result.title;
   if (result.message) out.message = result.message;
   if (Array.isArray(result.details)) out.details = result.details;
-  for (const key of ["name", "nin", "firstName", "lastName"]) {
+  for (const key of BULK_SENSITIVE_RESULT_KEYS) {
     const value = result[key];
     if (value === undefined || value === null || value === "") continue;
     out[key] = value?.masked || maskIdentifier(String(value));
@@ -309,7 +314,9 @@ const buildQueueFilter = ({
         { reference: referencePattern },
         { providerReference: referencePattern },
         { refundReference: referencePattern },
-        ...(searchHash ? [{ trackingIdHash: searchHash }] : []),
+        ...(searchHash
+          ? [{ inputHash: searchHash }, { trackingIdHash: searchHash }]
+          : []),
       ],
     });
   }
@@ -350,7 +357,18 @@ const serializeServiceRequest = (doc) => {
     requestType: doc.requestType || "service",
     ...(bulkSummary
       ? {
-          trackingIdMasked: bulkSummary.trackingIdMasked,
+          inputKey: bulkSummary.inputKey,
+          inputMasked: bulkSummary.inputMasked,
+          maskedInput: bulkSummary.maskedInput,
+          ...(bulkSummary.trackingIdMasked !== undefined
+            ? {
+                trackingIdMasked: bulkSummary.trackingIdMasked,
+                maskedTrackingId: bulkSummary.trackingIdMasked,
+              }
+            : {}),
+          ...(bulkSummary.ninMasked !== undefined
+            ? { ninMasked: bulkSummary.ninMasked }
+            : {}),
           slipFee: bulkSummary.slipFee,
           slipFeeCharged: bulkSummary.slipFeeCharged,
           slipAvailable: bulkSummary.slipAvailable,
@@ -485,6 +503,7 @@ export const createStaffRouter = (deps) => {
             formUploads: 1,
             requestType: 1,
             bulk: 1,
+            inputHash: 1,
             trackingIdHash: 1,
             slipFee: 1,
             slipFeeChargedAt: 1,
@@ -541,7 +560,19 @@ export const createStaffRouter = (deps) => {
       let inputsSchema;
       let formPayload = null;
       if (request.requestType === "bulk_job") {
-        inputsSchema = [bulkJobTrackingIdField];
+        const bulkConfig = getBulkServiceConfig(service);
+        inputsSchema = [getBulkJobInputField(bulkConfig)];
+        if (
+          request.bulk?.inputKey &&
+          inputsSchema[0]?.name !== request.bulk.inputKey
+        ) {
+          inputsSchema = [
+            {
+              ...inputsSchema[0],
+              name: request.bulk.inputKey,
+            },
+          ];
+        }
       } else if (service) {
         inputsSchema = service.inputs;
       } else if (request.formSlug) {
@@ -764,17 +795,33 @@ export const createStaffRouter = (deps) => {
           );
         }
 
+        const bulkConfig = getBulkServiceConfig(service);
         const rawResult =
           result && typeof result === "object" && !Array.isArray(result)
             ? { ...result }
             : {};
         const name = String(req.body.name ?? rawResult.name ?? "").trim();
         const nin = String(req.body.nin ?? rawResult.nin ?? "").trim();
+        const dateOfBirth = String(
+          req.body.dateOfBirth ?? rawResult.dateOfBirth ?? "",
+        ).trim();
+        const oldTrackingId = String(
+          req.body.oldTrackingId ?? rawResult.oldTrackingId ?? "",
+        ).trim();
         delete rawResult.name;
         delete rawResult.nin;
+        delete rawResult.dateOfBirth;
+        delete rawResult.oldTrackingId;
         const parsedStandardResult =
           result === undefined || Object.keys(rawResult).length === 0
-            ? { success: true, data: { title: "NIN Personalization completed" } }
+            ? {
+                success: true,
+                data: {
+                  title:
+                    bulkConfig?.completionTitle ||
+                    "NIN Personalization completed",
+                },
+              }
             : standardCompletionResultSchema.safeParse(rawResult);
         if (!parsedStandardResult.success) {
           throw badRequest(
@@ -789,6 +836,16 @@ export const createStaffRouter = (deps) => {
         if (nin && !/^\d{11}$/.test(nin)) {
           fieldErrors.nin = "Enter a valid 11-digit NIN.";
         }
+        if (dateOfBirth && !/^\d{4}-\d{2}-\d{2}$/.test(dateOfBirth)) {
+          fieldErrors.dateOfBirth =
+            "Enter a valid date of birth (YYYY-MM-DD).";
+        }
+        if (
+          oldTrackingId &&
+          !/^[A-Za-z0-9-]{4,60}$/.test(oldTrackingId)
+        ) {
+          fieldErrors.oldTrackingId = "Enter a valid old tracking ID.";
+        }
         if (Object.keys(fieldErrors).length > 0) {
           throw unprocessable(
             "VALIDATION_ERROR",
@@ -802,6 +859,18 @@ export const createStaffRouter = (deps) => {
         }
         if (nin) {
           safeResult.nin = encryptedResultField(nin, maskIdentifier(nin));
+        }
+        if (dateOfBirth) {
+          safeResult.dateOfBirth = encryptedResultField(
+            dateOfBirth,
+            maskIdentifier(dateOfBirth),
+          );
+        }
+        if (oldTrackingId) {
+          safeResult.oldTrackingId = encryptedResultField(
+            oldTrackingId,
+            maskIdentifier(oldTrackingId),
+          );
         }
       } else if (resultType === "pin") {
         const parsedPinResult = pinCompletionResultSchema.safeParse(result);

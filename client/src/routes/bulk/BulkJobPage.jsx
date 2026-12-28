@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Link } from "react-router-dom";
 import {
   AlertTriangle,
@@ -7,6 +14,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Copy,
   Download,
   FileText,
   Loader2,
@@ -19,6 +27,7 @@ import PropTypes from "prop-types";
 
 import { useApi } from "@/contexts/ApiContext";
 import {
+  getBulkServiceDefinition,
   getCategoryById,
   getServiceAvailabilityEntry,
 } from "@/config/services";
@@ -33,6 +42,30 @@ import { formatNaira } from "@/utils/formatNaira";
 
 const DEFAULT_PATTERN = "^[A-Za-z0-9]{6,30}$";
 const PAGE_SIZE = 10;
+const DEFAULT_BULK_DEFINITION = getBulkServiceDefinition(
+  "nimc-nin-personalization",
+);
+const DEFAULT_UI = DEFAULT_BULK_DEFINITION?.ui || {};
+const DEFAULT_COLUMNS = DEFAULT_BULK_DEFINITION?.columns || [
+  "input",
+  "reference",
+  "status",
+  "amount",
+  "submitted",
+  "details",
+];
+const DEFAULT_COLUMN_LABELS = DEFAULT_BULK_DEFINITION?.columnLabels || {};
+const CSV_MODE_OPTIONS = [
+  { value: "all", label: "All jobs" },
+  { value: "success", label: "Successful only" },
+  { value: "failed", label: "Failed only" },
+];
+const FAILED_STATUSES = new Set([
+  "rejected",
+  "refunded",
+  "failed",
+  "cancelled",
+]);
 
 const FILTER_STATUS_OPTIONS = [
   { value: "", label: "All statuses" },
@@ -122,12 +155,67 @@ export const maskTrackingIdPreview = (value) => {
   return `${text.slice(0, 2)}${"*".repeat(Math.max(3, text.length - 4))}${text.slice(-2)}`;
 };
 
+export const maskJobInput = (job, inputKey = "trackingId") => {
+  const key = job?.inputKey || inputKey || "trackingId";
+  if (key === "trackingId") {
+    return (
+      job?.trackingIdMasked ||
+      job?.maskedTrackingId ||
+      job?.inputMasked ||
+      job?.maskedInput ||
+      job?.maskedInputs?.trackingId ||
+      "[REDACTED]"
+    );
+  }
+  return (
+    job?.inputMasked ||
+    job?.maskedInput ||
+    job?.maskedInputs?.[key] ||
+    job?.maskedInputs?.nin ||
+    job?.maskedInputs?.input ||
+    job?.maskedInputs?.trackingId ||
+    job?.trackingIdMasked ||
+    job?.maskedTrackingId ||
+    job?.ninMasked ||
+    "[REDACTED]"
+  );
+};
+
+const jobMessage = (job) =>
+  job?.rejectionReason || job?.result?.message || job?.message || "";
+
 /**
  * Build CSV rows using only masked identifiers and masked result fields.
  * Raw tracking IDs, NINs and names never reach this function.
  */
-export const buildBulkJobCsvRows = (jobs = []) =>
-  (jobs || []).map((job) => {
+export const buildBulkJobCsvRows = (jobs = [], options = {}) => {
+  const serviceId = options?.serviceId;
+  if (serviceId === "nimc-nin-validation") {
+    return (jobs || []).map((job) => {
+      const status = String(job.status || "");
+      return {
+        "NIN masked": maskJobInput(job, "nin"),
+        Status: STATUS_LABEL[status] || status,
+        DOB: job.result?.dateOfBirth || "",
+        Message: jobMessage(job),
+        Date: job.completedAt || job.createdAt || "",
+      };
+    });
+  }
+  if (serviceId === "nimc-ipe-clearance") {
+    return (jobs || []).map((job) => {
+      const status = String(job.status || "");
+      return {
+        "Input masked": maskJobInput(job, "input"),
+        Status: STATUS_LABEL[status] || status,
+        "Old tracking ID": job.result?.oldTrackingId || "",
+        "NIN masked": job.result?.nin || "",
+        Message: jobMessage(job),
+        Date: job.completedAt || job.createdAt || "",
+      };
+    });
+  }
+  return (jobs || []).map((job) => {
     const status = String(job.status || "");
     return {
       reference: job.reference || "",
@@ -138,17 +226,17 @@ export const buildBulkJobCsvRows = (jobs = []) =>
       currency: job.currency || "NGN",
       name: job.result?.name || "",
       nin: job.result?.nin || "",
-      message:
-        job.rejectionReason || job.result?.message || job.message || "",
+      message: jobMessage(job),
       slipAvailable: job.slipAvailable ? "Yes" : "No",
       createdAt: job.createdAt || "",
       updatedAt: job.updatedAt || "",
     };
   });
+};
 
-export const buildBulkJobsCsv = (jobs, serviceName) =>
+export const buildBulkJobsCsv = (jobs, serviceName, options = {}) =>
   buildCsv(
-    buildBulkJobCsvRows(jobs).map((row) => ({
+    buildBulkJobCsvRows(jobs, options).map((row) => ({
       ...row,
       ...(serviceName ? { service: serviceName } : {}),
     })),
@@ -195,21 +283,57 @@ const BulkJobPage = ({ service }) => {
   const availability = useServiceAvailability();
 
   const entry = getServiceAvailabilityEntry(service, availability);
+  const definition = useMemo(
+    () => getBulkServiceDefinition(service?.id),
+    [service?.id],
+  );
+  const baseDefinition = definition || DEFAULT_BULK_DEFINITION;
+  const ui = useMemo(
+    () => ({ ...DEFAULT_UI, ...(baseDefinition?.ui || {}) }),
+    [baseDefinition],
+  );
   const bulkConfig = useMemo(
     () => ({
+      ...(baseDefinition || {}),
       maxIdsPerSubmission: 100,
       trackingIdPattern: DEFAULT_PATTERN,
       slipFee: 0,
       ...(service?.bulk || {}),
       ...(entry?.bulk || {}),
     }),
-    [entry, service],
+    [baseDefinition, entry, service],
   );
   const unitPrice = Number(
     entry?.price ?? service?.costPrice ?? service?.priceMock ?? 0,
   );
   const maxIds = Math.max(1, Number(bulkConfig.maxIdsPerSubmission) || 100);
   const pattern = bulkConfig.trackingIdPattern || DEFAULT_PATTERN;
+  const columns =
+    Array.isArray(bulkConfig.columns) && bulkConfig.columns.length > 0
+      ? bulkConfig.columns
+      : baseDefinition?.columns?.length
+        ? baseDefinition.columns
+        : DEFAULT_COLUMNS;
+  const columnLabels = {
+    ...DEFAULT_COLUMN_LABELS,
+    ...(baseDefinition?.columnLabels || {}),
+    ...(bulkConfig.columnLabels || {}),
+  };
+  const resultFields =
+    Array.isArray(bulkConfig.resultFields) && bulkConfig.resultFields.length > 0
+      ? bulkConfig.resultFields
+      : baseDefinition?.resultFields || [];
+  const csvModes =
+    Array.isArray(bulkConfig.csvModes) && bulkConfig.csvModes.length > 0
+      ? bulkConfig.csvModes
+      : ["all"];
+  const copySuccessful = Boolean(bulkConfig.copySuccessful);
+  const helperText = String(ui.helperText || "").replace(
+    "{maxIds}",
+    String(maxIds),
+  );
+  const inputKey = bulkConfig.inputKey || "trackingId";
+  const isPersonalizationLayout = columns.includes("reference");
 
   const availabilityPending = !availability.loaded;
   const locked = availability.loaded && (!entry || !entry.enabled);
@@ -251,6 +375,9 @@ const BulkJobPage = ({ service }) => {
   const [slipLoadingId, setSlipLoadingId] = useState(null);
   const [slipError, setSlipError] = useState("");
   const [exportNotice, setExportNotice] = useState("");
+  const [exportMode, setExportMode] = useState("all");
+  const [copyNotice, setCopyNotice] = useState("");
+  const [copyingSuccessful, setCopyingSuccessful] = useState(false);
 
   const inFlightRef = useRef(false);
   const idempotencyKeyRef = useRef(null);
@@ -370,17 +497,21 @@ const BulkJobPage = ({ service }) => {
     if (submitting || inFlightRef.current) return;
     if (parsed.uniqueIds.length === 0) {
       setSubmitError({
-        title: "No tracking IDs yet",
-        message: "Paste at least one tracking ID to continue.",
+        title: ui.emptyErrorTitle,
+        message: `Paste at least one ${ui.singular} to continue.`,
       });
       return;
     }
     if (parsed.invalidIds.length > 0) {
       setSubmitError({
-        title: "Invalid tracking ID format",
-        message: `${parsed.invalidIds.length} tracking ID${
-          parsed.invalidIds.length === 1 ? " is" : "s are"
-        } not valid. Use letters and numbers only (${maxIds} IDs max per submission). Example: ${parsed.invalidIds
+        title: ui.invalidErrorTitle,
+        message: `${parsed.invalidIds.length} ${
+          parsed.invalidIds.length === 1 ? ui.singular : ui.plural
+        } ${
+          parsed.invalidIds.length === 1 ? "is" : "are"
+        } not valid. Use ${ui.formatRule} (${maxIds} ${
+          ui.shortUnits
+        } max per submission). Example: ${parsed.invalidIds
           .slice(0, 3)
           .join(", ")}.`,
       });
@@ -388,8 +519,8 @@ const BulkJobPage = ({ service }) => {
     }
     if (parsed.uniqueIds.length > maxIds) {
       setSubmitError({
-        title: "Too many tracking IDs",
-        message: `You can submit up to ${maxIds} unique tracking IDs at a time. Remove ${
+        title: ui.tooManyErrorTitle,
+        message: `You can submit up to ${maxIds} unique ${ui.plural} at a time. Remove ${
           parsed.uniqueIds.length - maxIds
         } to continue.`,
       });
@@ -402,7 +533,9 @@ const BulkJobPage = ({ service }) => {
           total,
         )} but your wallet has ${formatNaira(
           walletBalance,
-        )}. No request is sent and nothing is deducted until your balance covers every ID.`,
+        )}. No request is sent and nothing is deducted until your balance covers every ${
+          ui.shortUnit
+        }.`,
         kind: "insufficient_balance",
       });
       return;
@@ -481,7 +614,7 @@ const BulkJobPage = ({ service }) => {
     setCheckResult(null);
     setCheckError("");
     if (!trackingId) {
-      setCheckError("Enter a tracking ID.");
+      setCheckError(`Enter ${ui.article}.`);
       return;
     }
     setCheckLoading(true);
@@ -494,13 +627,13 @@ const BulkJobPage = ({ service }) => {
       if (response?.job) {
         setCheckResult(response.job);
       } else {
-        setCheckError("No job was found for that tracking ID.");
+        setCheckError(`No job was found for that ${ui.singular}.`);
       }
     } catch (error) {
       setCheckError(
         error?.status === 404
-          ? "No job was found for that tracking ID."
-          : error?.message || "Unable to check tracking ID.",
+          ? `No job was found for that ${ui.singular}.`
+          : error?.message || `Unable to check ${ui.singular}.`,
       );
     } finally {
       setCheckLoading(false);
@@ -565,21 +698,87 @@ const BulkJobPage = ({ service }) => {
     setSearch(searchText.trim());
   };
 
-  const handleExportCsv = () => {
-    if (jobs.length === 0) {
+  const handleExportCsv = async () => {
+    let exportJobs = jobs;
+    if (exportMode !== "all") {
+      const params = new URLSearchParams({
+        serviceId: service.id,
+        page: "1",
+        limit: "100",
+        sort: sortField || "createdAt",
+        order: sortOrder || "desc",
+        status: exportMode === "success" ? "completed" : "failed",
+      });
+      if (search.trim()) params.set("search", search.trim());
+      try {
+        const data = await get(`/bulk-jobs?${params.toString()}`);
+        exportJobs = (Array.isArray(data?.jobs) ? data.jobs : []).filter(
+          (job) =>
+            exportMode === "success"
+              ? job.status === "completed"
+              : FAILED_STATUSES.has(String(job.status || "")),
+        );
+      } catch (error) {
+        setExportNotice(error?.message || "CSV export failed.");
+        return;
+      }
+    }
+    if (exportJobs.length === 0) {
       setExportNotice("No jobs to export.");
       return;
     }
-    const csv = buildBulkJobsCsv(jobs, service.name);
-    const filename = `${service.id || "bulk-jobs"}-${new Date()
+    const csv = buildBulkJobsCsv(exportJobs, service.name, {
+      serviceId: service.id,
+      mode: exportMode,
+    });
+    const filename = `${service.id || "bulk-jobs"}-${exportMode}-${new Date()
       .toISOString()
       .slice(0, 10)}.csv`;
     const started = downloadCsvFile(csv, filename);
     setExportNotice(
       started
-        ? `Exported ${jobs.length} masked job${jobs.length === 1 ? "" : "s"} to CSV.`
+        ? `Exported ${exportJobs.length} masked job${
+            exportJobs.length === 1 ? "" : "s"
+          } to CSV.`
         : "CSV export is not available in this browser.",
     );
+  };
+
+  const handleCopySuccessful = async () => {
+    if (copyingSuccessful) return;
+    setCopyingSuccessful(true);
+    setCopyNotice("");
+    try {
+      const response = await post(
+        "/bulk-jobs/copy-successful",
+        { serviceId: service.id },
+        { auth: true },
+      );
+      const count = Number(response?.count ?? 0);
+      const text = String(response?.text ?? "");
+      if (count === 0 || !text) {
+        setCopyNotice("No successful jobs to copy yet.");
+        return;
+      }
+      if (
+        typeof navigator !== "undefined" &&
+        navigator.clipboard &&
+        typeof navigator.clipboard.writeText === "function"
+      ) {
+        await navigator.clipboard.writeText(text);
+        setCopyNotice(
+          `Copied ${count} successful result${count === 1 ? "" : "s"}.`,
+        );
+      } else {
+        setCopyNotice(
+          `Prepared ${count} successful result${count === 1 ? "" : "s"} to copy.`,
+        );
+      }
+    } catch (error) {
+      setCopyNotice(error?.message || "Unable to copy successful results.");
+    } finally {
+      setCopyingSuccessful(false);
+    }
   };
 
   const renderSlipButton = (job, { compact = false } = {}) => {
@@ -622,6 +821,129 @@ const BulkJobPage = ({ service }) => {
         )}
       </div>
     );
+  };
+
+  const renderJobCell = (job, columnKey) => {
+    switch (columnKey) {
+      case "input":
+        return (
+          <td className="px-4 py-3">
+            <div className="flex items-center gap-1.5 font-mono text-xs font-medium text-ink">
+              <FileText className="size-3.5 flex-shrink-0 text-muted" />
+              {maskJobInput(job, job.inputKey || inputKey)}
+            </div>
+            {isPersonalizationLayout && job.result?.name && (
+              <div className="mt-1 text-xs text-muted">
+                Name: {job.result.name}
+              </div>
+            )}
+            {isPersonalizationLayout && job.result?.nin && (
+              <div className="mt-0.5 text-xs text-muted">
+                NIN: {job.result.nin}
+              </div>
+            )}
+          </td>
+        );
+      case "reference":
+        return (
+          <td className="px-4 py-3 font-mono text-[11px] text-muted">
+            {job.reference || "—"}
+          </td>
+        );
+      case "status":
+        return (
+          <td className="px-4 py-3">
+            <span
+              className={[
+                "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold",
+                STATUS_BADGE[job.status] || "bg-surface-2 text-muted",
+              ].join(" ")}
+            >
+              {job.status === "pending" && <Clock className="size-3" />}
+              {STATUS_LABEL[job.status] || job.status}
+            </span>
+          </td>
+        );
+      case "amount":
+        return <td className="px-4 py-3 text-ink">{formatNaira(job.amount)}</td>;
+      case "submitted":
+        return (
+          <td className="px-4 py-3 text-xs text-muted">
+            {formatDate(job.createdAt)}
+          </td>
+        );
+      case "details":
+        return (
+          <td className="px-4 py-3">
+            <div className="flex flex-col gap-2">
+              {jobMessage(job) && (
+                <p className="max-w-xs text-xs text-muted">{jobMessage(job)}</p>
+              )}
+              {renderSlipButton(job)}
+              {job.status === "completed" &&
+                (job.slipAvailable === false || job.hasSlip === false) && (
+                  <span className="text-xs text-muted">Slip unavailable</span>
+                )}
+              {job.status !== "completed" && (
+                <span className="text-xs text-muted">—</span>
+              )}
+            </div>
+          </td>
+        );
+      case "dob":
+        return (
+          <td className="px-4 py-3 text-xs text-ink">
+            {job.result?.dateOfBirth || "—"}
+          </td>
+        );
+      case "message":
+        return (
+          <td className="px-4 py-3">
+            <p className="max-w-xs text-xs text-muted">
+              {jobMessage(job) || "—"}
+            </p>
+          </td>
+        );
+      case "date":
+        return (
+          <td className="px-4 py-3 text-xs text-muted">
+            {formatDate(job.completedAt || job.createdAt)}
+          </td>
+        );
+      case "actions":
+        return (
+          <td className="px-4 py-3">
+            <div className="flex flex-col gap-1">
+              {renderSlipButton(job, { compact: true })}
+              {job.status === "completed" &&
+                (job.slipAvailable === false || job.hasSlip === false) && (
+                  <span className="text-xs text-muted">Slip unavailable</span>
+                )}
+              {job.status !== "completed" && (
+                <span className="text-xs text-muted">—</span>
+              )}
+            </div>
+          </td>
+        );
+      case "oldTrackingId":
+        return (
+          <td className="px-4 py-3 font-mono text-xs text-ink">
+            {job.result?.oldTrackingId || "—"}
+          </td>
+        );
+      case "nin":
+        return (
+          <td className="px-4 py-3 font-mono text-xs text-ink">
+            {job.result?.nin || "—"}
+          </td>
+        );
+      default:
+        return (
+          <td className="px-4 py-3 text-xs text-muted">
+            {job[columnKey] ?? "—"}
+          </td>
+        );
+    }
   };
 
   const header = (
@@ -731,23 +1053,22 @@ const BulkJobPage = ({ service }) => {
         <div className="flex items-center gap-2">
           <Search className="size-4 text-accent" />
           <h2 id="bulk-check-heading" className="font-semibold text-ink">
-            Check a tracking ID
+            {ui.checkTitle}
           </h2>
         </div>
         <p className="mt-1 text-sm text-muted">
-          Check the status of one of your tracking IDs. Only your own jobs can be
-          found.
+          {ui.checkDescription}
         </p>
         <form onSubmit={handleCheckStatus} className="mt-3 flex flex-col gap-2 sm:flex-row">
           <label htmlFor="bulk-check-input" className="sr-only">
-            Check tracking ID
+            {ui.checkInputLabel}
           </label>
           <input
             id="bulk-check-input"
             type="text"
             value={checkInput}
             onChange={(event) => setCheckInput(event.target.value)}
-            placeholder="Enter one tracking ID"
+            placeholder={ui.checkPlaceholder}
             autoComplete="off"
             maxLength={200}
             className="h-11 min-w-0 flex-1 rounded-xl border border-line bg-app px-3 text-sm text-ink placeholder:text-muted/70 focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/40"
@@ -768,14 +1089,12 @@ const BulkJobPage = ({ service }) => {
         )}
         {checkResult && (
           <div
-            aria-label="Tracking ID status result"
+            aria-label={ui.statusResultLabel}
             className="mt-4 rounded-xl border border-line bg-app p-4 text-sm"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-mono text-xs text-ink">
-                {checkResult.trackingIdMasked ||
-                  checkResult.maskedTrackingId ||
-                  "[REDACTED]"}
+                {maskJobInput(checkResult, checkResult.inputKey || inputKey)}
               </span>
               <span
                 className={[
@@ -799,24 +1118,32 @@ const BulkJobPage = ({ service }) => {
                   {formatNaira(checkResult.amount)}
                 </dd>
               </div>
-              {(checkResult.rejectionReason || checkResult.message) && (
+              {(checkResult.rejectionReason ||
+                checkResult.result?.message ||
+                checkResult.message) && (
                 <div className="sm:col-span-2">
                   <dt className="text-muted">Message</dt>
                   <dd className="text-ink">
-                    {checkResult.rejectionReason || checkResult.message}
+                    {checkResult.rejectionReason ||
+                      checkResult.result?.message ||
+                      checkResult.message}
                   </dd>
                 </div>
               )}
-              {checkResult.result?.name && (
+              {resultFields.map((field) => {
+                const value = checkResult.result?.[field.key];
+                if (!value) return null;
+                return (
+                  <div key={field.key}>
+                    <dt className="text-muted">{field.label}</dt>
+                    <dd className="text-ink">{value}</dd>
+                  </div>
+                );
+              })}
+              {!isPersonalizationLayout && checkResult.result?.name && (
                 <div>
                   <dt className="text-muted">Name</dt>
                   <dd className="text-ink">{checkResult.result.name}</dd>
-                </div>
-              )}
-              {checkResult.result?.nin && (
-                <div>
-                  <dt className="text-muted">NIN</dt>
-                  <dd className="text-ink">{checkResult.result.nin}</dd>
                 </div>
               )}
             </dl>
@@ -834,11 +1161,10 @@ const BulkJobPage = ({ service }) => {
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 id="bulk-paste-heading" className="font-semibold text-ink">
-              Submit tracking IDs
+              {ui.submitHeading}
             </h2>
             <p className="mt-1 text-sm text-muted">
-              Paste many tracking IDs at once. We create one request and charge
-              one fee per unique ID.
+              {ui.submitDescription}
             </p>
           </div>
           <div className="rounded-xl border border-line bg-app px-3 py-2 text-right">
@@ -862,13 +1188,13 @@ const BulkJobPage = ({ service }) => {
 
         <form onSubmit={handleOpenConfirm} className="mt-4 flex flex-col gap-3" noValidate>
           <label htmlFor="bulk-tracking-ids" className="text-sm font-medium text-ink">
-            Tracking IDs
+            {ui.pluralLabel}
           </label>
           <textarea
             id="bulk-tracking-ids"
             value={trackingText}
             onChange={handleTrackingChange}
-            placeholder="Paste tracking IDs separated by commas, spaces, tabs, or new lines"
+            placeholder={ui.placeholder}
             rows={5}
             autoComplete="off"
             spellCheck={false}
@@ -876,9 +1202,7 @@ const BulkJobPage = ({ service }) => {
             className="min-h-28 w-full rounded-xl border border-line bg-app p-3 font-mono text-sm text-ink placeholder:font-sans placeholder:text-muted/70 focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/40 disabled:opacity-60"
           />
           <p className="text-xs text-muted">
-            Separated by commas, spaces, tabs, or new lines. Duplicates are
-            removed automatically. Letters and numbers only; up to {maxIds} IDs
-            per submission.
+            {helperText}
           </p>
 
           <div
@@ -886,11 +1210,11 @@ const BulkJobPage = ({ service }) => {
             className="grid gap-2 rounded-xl border border-line bg-app p-3 text-sm sm:grid-cols-3"
           >
             <div>
-              <div className="text-xs text-muted">Unique IDs</div>
+              <div className="text-xs text-muted">{ui.uniqueLabel}</div>
               <div className="font-semibold text-ink">{parsed.uniqueIds.length}</div>
             </div>
             <div>
-              <div className="text-xs text-muted">Price per ID</div>
+              <div className="text-xs text-muted">{ui.perIdLabel}</div>
               <div className="font-semibold text-ink">{formatNaira(unitPrice)}</div>
             </div>
             <div>
@@ -919,7 +1243,7 @@ const BulkJobPage = ({ service }) => {
               <span>
                 Your wallet balance ({formatNaira(walletBalance)}) is lower than
                 this batch total ({formatNaira(total)}). Nothing is deducted if
-                the balance cannot cover every ID.
+                the balance cannot cover every {ui.shortUnit}.
               </span>
             </div>
           )}
@@ -952,10 +1276,10 @@ const BulkJobPage = ({ service }) => {
             >
               <CheckCircle2 className="mt-0.5 size-4 flex-shrink-0" />
               <span>
-                Submitted {submitSuccess.count} tracking ID
+                Submitted {submitSuccess.count} {ui.singular}
                 {submitSuccess.count === 1 ? "" : "s"} for{" "}
-                {formatNaira(submitSuccess.total)}. Each unique ID is now a
-                separate job below.
+                {formatNaira(submitSuccess.total)}. Each unique {ui.eachUnit} is
+                now a separate job below.
               </span>
             </div>
           )}
@@ -994,11 +1318,10 @@ const BulkJobPage = ({ service }) => {
               Your jobs
             </h2>
             <p className="text-sm text-muted">
-              Only jobs submitted from your account are shown. Tracking IDs are
-              always masked.
+              {ui.jobsSubtitle}
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => loadJobs({ silent: true })}
@@ -1008,15 +1331,46 @@ const BulkJobPage = ({ service }) => {
               <RefreshCw className={`size-4 ${listRefreshing ? "animate-spin" : ""}`} />
               Refresh
             </button>
+            {csvModes.length > 1 && (
+              <select
+                aria-label="CSV export filter"
+                value={exportMode}
+                onChange={(event) => setExportMode(event.target.value)}
+                className="min-h-10 rounded-xl border border-line bg-surface px-3 text-sm text-ink"
+              >
+                {CSV_MODE_OPTIONS.filter((option) =>
+                  csvModes.includes(option.value),
+                ).map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            )}
             <button
               type="button"
               onClick={handleExportCsv}
-              disabled={jobs.length === 0}
+              disabled={jobs.length === 0 && exportMode === "all"}
               className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl border border-line bg-surface px-3 text-sm font-medium text-ink transition-colors hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-60"
             >
               <Download className="size-4" />
               Export CSV
             </button>
+            {copySuccessful && (
+              <button
+                type="button"
+                onClick={handleCopySuccessful}
+                disabled={copyingSuccessful}
+                className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl border border-accent/40 bg-accent/10 px-3 text-sm font-semibold text-accent transition-colors hover:bg-accent/20 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {copyingSuccessful ? (
+                  <Loader2 className="size-4 animate-spin" />
+                ) : (
+                  <Copy className="size-4" />
+                )}
+                Copy successful
+              </button>
+            )}
           </div>
         </div>
 
@@ -1029,7 +1383,7 @@ const BulkJobPage = ({ service }) => {
               htmlFor="bulk-job-search"
               className="text-xs font-medium text-muted"
             >
-              Search tracking ID or reference
+              {ui.searchLabel}
             </label>
             <div className="flex gap-2">
               <input
@@ -1037,7 +1391,7 @@ const BulkJobPage = ({ service }) => {
                 type="search"
                 value={searchText}
                 onChange={(event) => setSearchText(event.target.value)}
-                placeholder="Exact tracking ID or reference"
+                placeholder={ui.searchPlaceholder}
                 className="h-10 min-w-0 flex-1 rounded-lg border border-line bg-app px-3 text-sm text-ink"
               />
               <button
@@ -1127,23 +1481,22 @@ const BulkJobPage = ({ service }) => {
           </p>
         )}
 
+        {copyNotice && (
+          <p role="status" className="text-xs text-muted">
+            {copyNotice}
+          </p>
+        )}
+
         <div className="overflow-x-auto rounded-2xl border border-line bg-surface">
           <table className="w-full min-w-[820px] text-sm">
             <thead className="bg-surface-2">
               <tr>
-                {[
-                  "Tracking ID",
-                  "Reference",
-                  "Status",
-                  "Amount",
-                  "Submitted",
-                  "Details / slip",
-                ].map((heading) => (
+                {columns.map((columnKey) => (
                   <th
-                    key={heading}
+                    key={columnKey}
                     className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-muted"
                   >
-                    {heading}
+                    {columnLabels[columnKey] || columnKey}
                   </th>
                 ))}
               </tr>
@@ -1151,7 +1504,10 @@ const BulkJobPage = ({ service }) => {
             <tbody className="divide-y divide-line">
               {listLoading ? (
                 <tr>
-                  <td colSpan={6} className="px-4 py-10 text-center text-muted">
+                  <td
+                    colSpan={columns.length}
+                    className="px-4 py-10 text-center text-muted"
+                  >
                     <span role="status" className="inline-flex items-center gap-2">
                       <Loader2 className="size-4 animate-spin" />
                       Loading jobs...
@@ -1160,75 +1516,23 @@ const BulkJobPage = ({ service }) => {
                 </tr>
               ) : jobs.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-4 py-10 text-center text-muted">
+                  <td
+                    colSpan={columns.length}
+                    className="px-4 py-10 text-center text-muted"
+                  >
                     {search || statusFilter
                       ? "No jobs match your filters."
-                      : "No bulk jobs yet. Paste tracking IDs above to submit your first batch."}
+                      : ui.noJobsEmpty}
                   </td>
                 </tr>
               ) : (
                 jobs.map((job) => (
                   <tr key={job.id} className="align-top transition-colors hover:bg-surface-2/60">
-                    <td className="px-4 py-3">
-                      <div className="flex items-center gap-1.5 font-mono text-xs font-medium text-ink">
-                        <FileText className="size-3.5 flex-shrink-0 text-muted" />
-                        {job.trackingIdMasked ||
-                          job.maskedTrackingId ||
-                          job.maskedInputs?.trackingId ||
-                          "[REDACTED]"}
-                      </div>
-                      {job.result?.name && (
-                        <div className="mt-1 text-xs text-muted">
-                          Name: {job.result.name}
-                        </div>
-                      )}
-                      {job.result?.nin && (
-                        <div className="mt-0.5 text-xs text-muted">
-                          NIN: {job.result.nin}
-                        </div>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 font-mono text-[11px] text-muted">
-                      {job.reference || "—"}
-                    </td>
-                    <td className="px-4 py-3">
-                      <span
-                        className={[
-                          "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold",
-                          STATUS_BADGE[job.status] || "bg-surface-2 text-muted",
-                        ].join(" ")}
-                      >
-                        {job.status === "pending" && <Clock className="size-3" />}
-                        {STATUS_LABEL[job.status] || job.status}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 text-ink">{formatNaira(job.amount)}</td>
-                    <td className="px-4 py-3 text-xs text-muted">
-                      {formatDate(job.createdAt)}
-                    </td>
-                    <td className="px-4 py-3">
-                      <div className="flex flex-col gap-2">
-                        {(job.rejectionReason ||
-                          job.result?.message ||
-                          job.message) && (
-                          <p className="max-w-xs text-xs text-muted">
-                            {job.rejectionReason ||
-                              job.result?.message ||
-                              job.message}
-                          </p>
-                        )}
-                        {renderSlipButton(job)}
-                        {job.status === "completed" &&
-                          (job.slipAvailable === false || job.hasSlip === false) && (
-                            <span className="text-xs text-muted">
-                              Slip unavailable
-                            </span>
-                          )}
-                        {job.status !== "completed" && (
-                          <span className="text-xs text-muted">—</span>
-                        )}
-                      </div>
-                    </td>
+                    {columns.map((columnKey) => (
+                      <Fragment key={`${job.id}-${columnKey}`}>
+                        {renderJobCell(job, columnKey)}
+                      </Fragment>
+                    ))}
                   </tr>
                 ))
               )}
@@ -1273,7 +1577,7 @@ const BulkJobPage = ({ service }) => {
 
       <ConfirmModal
         open={confirmOpen}
-        title={`Submit ${parsed.uniqueIds.length} tracking ID${
+        title={`Submit ${parsed.uniqueIds.length} ${ui.singular}${
           parsed.uniqueIds.length === 1 ? "" : "s"
         }?`}
         tone="primary"
@@ -1287,9 +1591,9 @@ const BulkJobPage = ({ service }) => {
         message={
           <div className="space-y-3">
             <p>
-              One request and one wallet debit will be created for each unique
-              tracking ID. If your balance cannot cover the whole batch, nothing
-              is submitted and nothing is charged.
+              One request and one wallet debit will be created for each unique{" "}
+              {ui.singular}. If your balance cannot cover the whole batch,
+              nothing is submitted and nothing is charged.
             </p>
             <div className="space-y-1 rounded-xl border border-line bg-surface-2 p-3 text-sm">
               <div className="flex justify-between gap-4">
@@ -1299,13 +1603,13 @@ const BulkJobPage = ({ service }) => {
                 </span>
               </div>
               <div className="flex justify-between gap-4">
-                <span>Unique tracking IDs</span>
+                <span>{ui.uniquePluralLabel}</span>
                 <span className="font-medium text-ink">
                   {parsed.uniqueIds.length}
                 </span>
               </div>
               <div className="flex justify-between gap-4">
-                <span>Price per ID</span>
+                <span>{ui.perIdLabel}</span>
                 <span className="text-ink">{formatNaira(unitPrice)}</span>
               </div>
               <div className="flex justify-between gap-4 border-t border-line pt-1">
@@ -1329,10 +1633,7 @@ const BulkJobPage = ({ service }) => {
                 <div className="pt-1">+{parsed.uniqueIds.length - 8} more</div>
               )}
             </div>
-            <p className="text-xs text-muted">
-              Tracking IDs are stored encrypted. They stay masked in lists,
-              status checks, and CSV exports.
-            </p>
+            <p className="text-xs text-muted">{ui.confirmEncryptedNote}</p>
           </div>
         }
       />
@@ -1360,11 +1661,10 @@ const BulkJobPage = ({ service }) => {
             </p>
             <div className="space-y-1 rounded-xl border border-line bg-surface-2 p-3 text-sm">
               <div className="flex justify-between gap-3">
-                <span>Tracking ID</span>
+                <span>{ui.inputLabel}</span>
                 <span className="font-mono text-xs text-ink">
-                  {slipJob?.trackingIdMasked ||
-                    slipJob?.maskedTrackingId ||
-                    "[REDACTED]"}
+                  {slipJob &&
+                    maskJobInput(slipJob, slipJob.inputKey || inputKey)}
                 </span>
               </div>
               <div className="flex justify-between gap-3">

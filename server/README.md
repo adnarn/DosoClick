@@ -56,7 +56,7 @@ All configuration comes from environment variables. `.env` is gitignored; only p
 | `RESEND_API_KEY` | required for Resend | Resend API key (never print or commit real keys) |
 | `EMAIL_FROM` | required for Resend | Verified sender, e.g. `DosaClick <no-reply@example.com>` |
 | `APP_URL` | required for Resend | Public client URL used to build verification and reset links |
-| `ENABLED_NIMC_SERVICES` | empty | Comma-separated NIMC service ids enabled on this server (empty = all NIMC services locked; unlisted NIMC services return 403 with no debit) |
+| `ENABLED_NIMC_SERVICES` | empty | Comma-separated NIMC service ids enabled on this server (empty = all NIMC services locked; unlisted NIMC services return 403 with no debit). Bulk-capable ids: `nimc-nin-personalization`, `nimc-nin-validation`, `nimc-ipe-clearance` |
 | `PROVIDER_MODE` | `mock` | `mock` adapter or `unconfigured` adapter (fails clearly) |
 | `BCRYPT_ROUNDS` | `12` | Password hashing cost |
 | `RATE_LIMIT_WINDOW_MS`, `RATE_LIMIT_MAX`, `AUTH_RATE_LIMIT_MAX` | `900000`, `300`, `20` | Rate limits |
@@ -240,6 +240,34 @@ Replaying the same `Idempotency-Key` returns the stored result with `idempotentR
 
 Every new service request receives a unique `SRV-<requestId>` reference at creation, including manual services that remain `pending`. Provider-backed services keep their provider's identifier in `providerReference`. Existing requests without a stored reference are backfilled on server startup (and serializers derive `SRV-<requestId>` as a fallback).
 
+### Bulk jobs
+
+Bulk-capable services (`nimc-nin-personalization`, `nimc-nin-validation`, `nimc-ipe-clearance`) use per-item jobs instead of `POST /api/services/:serviceId`. Each service keeps its own input format from `../shared/bulkServices.mjs`:
+
+- NIN Personalization: tracking IDs matching `^[A-Za-z0-9]{6,30}$`
+- NIN Validation: 11-digit NINs matching `^\d{11}$`
+- IPE Clearance: 15 letters/numbers matching `^[A-Za-z0-9]{15}$`
+
+Each submission accepts up to 100 IDs pasted as text or an array (commas, spaces, tabs, or newlines; duplicates are removed). Every item gets its own job and debit; the wallet is checked and debited atomically for the full total (all-or-nothing) and a replayed `Idempotency-Key` never charges again. Inputs and sensitive results are AES-256-GCM encrypted; lists, status checks, and CSV exports only expose masked values. List search matches the stored salted hash (exact input only), never plaintext.
+
+| Method | Path | Auth | Description |
+| --- | --- | --- | --- |
+| `POST` | `/api/bulk-jobs` | Bearer | Submit `{ serviceId, trackingIds \| inputs \| ids \| nins }` with `Idempotency-Key`; returns created jobs/balance |
+| `GET` | `/api/bulk-jobs` | Bearer | List the caller's own jobs (`?serviceId=&status=&search=&page=&limit=&sort=&order=`) with masked inputs |
+| `GET` | `/api/bulk-jobs/stats` | Bearer | Summary counts for the caller's jobs |
+| `GET` | `/api/bulk-jobs/:id` | Bearer (owner) | One masked job |
+| `POST` | `/api/bulk-jobs/check-status` | Bearer | Check one ID (`{ serviceId, trackingId \| input }`); returns the caller's own masked job |
+| `GET` | `/api/bulk-jobs/check-status` | Bearer | GET variant with `?serviceId=&trackingId=` or `&input=` |
+| `POST` | `/api/bulk-jobs/copy-successful` | Bearer | IPE Clearance only: return `{ count, text }` with tab-separated raw input/old tracking ID/NIN for the caller's completed jobs (audited, never persisted plaintext in logs) |
+| `POST` | `/api/bulk-jobs/:id/slip-access` | Bearer (owner) | Charge the configured slip fee once (if any) and return a short-lived signed `downloadUrl` for the official slip |
+| `POST` | `/api/bulk-jobs/:id/download-slip` | Bearer (owner) | Alias for `slip-access` |
+| `GET` | `/api/bulk-jobs/:id/slip` | Bearer (owner) | Download the owner's completed-job official slip (charges the fee once) |
+| `GET` | `/api/bulk-jobs/:id/slip-file?exp=&sig=` | signed URL | Download the uploaded staff slip using the short-lived signed URL (valid for 15 minutes) |
+
+Staff complete a bulk job with an official PDF upload (optional `name`/`nin` for NIN Personalization, `dateOfBirth` for NIN Validation, `oldTrackingId`/`nin` for IPE Clearance) or reject it with a reason (refunded once). The app never generates or edits a slip; PDF signatures are validated on upload. Admin job listing, slip-fee configuration, audited input copy, and IPE result copy are available under `/api/admin/bulk-jobs` (`GET /api/admin/bulk-jobs?service=&status=&search=`, `POST /api/admin/bulk-jobs/slip-fee`, `POST /api/admin/bulk-jobs/:id/copy-tracking-id`, `POST /api/admin/bulk-jobs/:id/copy-result`).
+
+All bulk routes enforce the same per-service NIMC gate: each of these services returns `403 NIMC_LICENCE_REQUIRED` (with no job created and no debit) unless its exact id is listed in `ENABLED_NIMC_SERVICES`. Enabling one service does not unlock another.
+
 #### Ledger, transactions and refunds
 
 - `wallets` holds the atomically updated balance; `transactions` is append-only with `type: "credit" | "debit"`, `reason`, `balanceBefore`, `balanceAfter`, and a unique `{ userId, idempotencyKey }` index.
@@ -301,5 +329,6 @@ Tests spin up an in-memory MongoDB replica set (`mongodb-memory-server`) so Mong
 - `test/auth-extended.test.js` — role/status/balance ignore on register, weak password rejection, lockout after 5 failures, user enumeration prevention, suspended login block, refresh token in Set-Cookie, email verify/forgot/reset flow, change-password, last-admin protection, admin CRUD, wallet adjustments, audit logs, ownership checks
 - `test/staff.test.js` — atomic claim, double-claim prevention, complete/reject with auto-refund, admin reassign, staff-only access
 - `test/services.test.js` — server-side pricing, masking/hashes/raw-data absence, audit logs, validation, insufficient balance, sequential and concurrent double-debit prevention, automatic refunds and replay safety, per-service NIMC availability gating, catalogue role guards, bulk tracking-ID jobs
+- `test/bulkJobs.test.js` / `test/bulkTaskB.test.js` — bulk submission limits, dedupe, all-or-nothing debits, idempotency, owner isolation, encryption/masking/hash search, official slip upload and one-time fee, staff completion/rejection, admin audited copy, NIN Validation DOB results, IPE old tracking ID/NIN results and copy-successful
 - `test/webhooks.test.js` — signature verification, idempotent crediting/replay, invalid payload/user handling
 - `test/security.test.js` — masking, salted hashes, log redaction, adapter interface, env validation, `.env.example` placeholder safety

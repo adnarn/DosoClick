@@ -94,8 +94,10 @@ describe("server-driven NIMC service availability", () => {
   });
 
   it("allows exactly the NIMC service the server enables and loads its wallet", async () => {
+    // NIN Validation is now a bulk page; Mod Validation stays a regular
+    // service page and exercises the same per-service server gate.
     setServiceAvailability([
-      { id: "nimc-nin-validation", enabled: true, disabledReason: null },
+      { id: "nimc-mod-validation", enabled: true, disabledReason: null },
       {
         id: "nimc-nin-personalization",
         enabled: false,
@@ -103,7 +105,7 @@ describe("server-driven NIMC service availability", () => {
       },
     ]);
     const api = makeApi();
-    const service = getServiceById("nimc-nin-validation");
+    const service = getServiceById("nimc-mod-validation");
 
     renderWithContexts(api, <ServicePage service={service} />);
 

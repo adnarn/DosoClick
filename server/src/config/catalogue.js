@@ -3,12 +3,9 @@ import {
   getServiceFulfilment,
   isAutoService,
 } from "../../../shared/serviceFulfilment.mjs";
+import { getBulkServiceDefinition } from "../../../shared/bulkServices.mjs";
 
-export {
-  AUTO_SERVICE_IDS,
-  getServiceFulfilment,
-  isAutoService,
-};
+export { AUTO_SERVICE_IDS, getServiceFulfilment, isAutoService };
 
 export const ROLES = ["user", "staff", "admin"];
 export const ALL_ROLES = ROLES;
@@ -748,15 +745,9 @@ export const services = [
       LAST_NAME_FIELD,
       DATE_OF_BIRTH_FIELD,
     ],
-    // Bulk tracking-ID personalization settings. The single trackingIdPattern
-    // value controls both the allowed characters (letters and numbers) and the
-    // length limits for every pasted tracking ID.
-    bulk: {
-      enabled: true,
-      maxIdsPerSubmission: 100,
-      trackingIdPattern: "^[A-Za-z0-9]{6,30}$",
-      slipFee: 0,
-    },
+    // Bulk submission settings. The single trackingIdPattern value controls
+    // both the allowed characters and the length limit for every pasted input.
+    bulk: getBulkServiceDefinition("nimc-nin-personalization"),
     adminChecklist: RESULT_CHECK_CHECKLIST,
     failureReasons: RESULT_CHECK_FAILURE_REASONS,
   }),
@@ -771,6 +762,7 @@ export const services = [
     providerKey: "nimc.ninValidation",
     nimc: true,
     inputs: [NIN_FIELD],
+    bulk: getBulkServiceDefinition("nimc-nin-validation"),
     adminChecklist: RESULT_CHECK_CHECKLIST,
     failureReasons: RESULT_CHECK_FAILURE_REASONS,
   }),
@@ -799,6 +791,7 @@ export const services = [
     providerKey: "nimc.ipeClearance",
     nimc: true,
     inputs: [NIN_FIELD],
+    bulk: getBulkServiceDefinition("nimc-ipe-clearance"),
     adminChecklist: RESULT_CHECK_CHECKLIST,
     failureReasons: RESULT_CHECK_FAILURE_REASONS,
   }),

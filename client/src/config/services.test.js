@@ -129,9 +129,6 @@ describe("service catalogue config", () => {
       "NIN Verification V1",
       "NIN Verification V2",
       "NIN Verification V3",
-      "Phone Number Verification V1",
-      "Phone Number Verification V2",
-      "Phone Number Verification V3",
       "BVN Verification V1",
       "BVN Retrieval by Phone Number",
     ]);
@@ -161,6 +158,7 @@ describe("service catalogue config", () => {
       "NIN Personalization",
       "NIN Validation",
       "Mod Validation",
+      "Verify NIN with Phone Number",
       "IPE Clearance",
     ]);
     expect(namesFor("account")).toEqual([
@@ -265,6 +263,13 @@ describe("service catalogue config", () => {
     );
     const personalization = getServiceById("nimc-nin-personalization");
     const validation = getServiceById("nimc-nin-validation");
+    const ninPhone = getServiceById("nimc-nin-phone-verification");
+
+    expect(ninPhone.category).toBe("nimc");
+    expect(ninPhone.name).toBe("Verify NIN with Phone Number");
+    expect(ninPhone.costPrice).toBe(500);
+    expect(ninPhone.inputs.map((field) => field.name)).toEqual(["nin", "phone"]);
+    expect(ninPhone.fulfilment).toBe("manual");
 
     expect(isNimcEnabled(personalization)).toBe(false);
     nimcServices.forEach((service) => {
@@ -291,6 +296,20 @@ describe("service catalogue config", () => {
     expect(isServiceAvailable(personalization, partialAvailability)).toBe(true);
     expect(isNimcEnabled(validation, partialAvailability)).toBe(false);
     expect(isServiceAvailable(validation, partialAvailability)).toBe(false);
+    // Enabling other NIMC services must not unlock the NIN + phone service.
+    expect(isServiceAvailable(ninPhone, partialAvailability)).toBe(false);
+    expect(
+      isServiceAvailable(ninPhone, {
+        services: {
+          ...partialAvailability.services,
+          "nimc-nin-phone-verification": {
+            id: "nimc-nin-phone-verification",
+            enabled: true,
+            disabledReason: null,
+          },
+        },
+      }),
+    ).toBe(true);
 
     const allEnabled = Object.fromEntries(
       nimcServices.map((service) => [
@@ -320,13 +339,22 @@ describe("service catalogue config", () => {
       validateServiceInputs(bvnService.inputs, { bvn: "1234567890" }).bvn,
     ).toMatch(/11-digit BVN/);
 
-    const phoneService = getServiceById("phone-verification");
+    const ninPhoneService = getServiceById("nimc-nin-phone-verification");
     expect(
-      validateServiceInputs(phoneService.inputs, { phone: "08012345678" }),
+      validateServiceInputs(ninPhoneService.inputs, {
+        nin: "12345678901",
+        phone: "08012345678",
+      }),
     ).toEqual({});
-    expect(
-      validateServiceInputs(phoneService.inputs, { phone: "12345" }).phone,
-    ).toMatch(/phone number/i);
+    const invalidNinPhone = validateServiceInputs(ninPhoneService.inputs, {
+      nin: "12345",
+      phone: "12345",
+    });
+    expect(invalidNinPhone.nin).toMatch(/11-digit/);
+    expect(invalidNinPhone.phone).toMatch(/phone number/i);
+    expect(getServiceById("phone-verification")).toBeNull();
+    expect(getServiceById("phone-verification-v2")).toBeNull();
+    expect(getServiceById("phone-verification-v3")).toBeNull();
 
     const waecService = getServiceById("waec-result-check");
     expect(
@@ -354,22 +382,18 @@ describe("service catalogue config", () => {
     expect(canAccessService(teamService, { role: "user" })).toBe(false);
   });
 
-  it("organises Verification into three subgroups with distinct providerKeys, fulfilment and disabled badges", () => {
+  it("organises Verification into two subgroups with distinct providerKeys, fulfilment and disabled badges", () => {
     const verification = services.filter((service) => service.category === "identity");
-    expect(verification).toHaveLength(8);
-    expect(new Set(verification.map((s) => s.providerKey)).size).toBe(8);
+    expect(verification).toHaveLength(5);
+    expect(new Set(verification.map((s) => s.providerKey)).size).toBe(5);
     expect(getServiceById("nin-verification").costPrice).toBe(1000);
     expect(getServiceById("bvn-verification").costPrice).toBe(1500);
-    expect(getServiceById("phone-verification").costPrice).toBe(500);
+    expect(getServiceById("phone-verification")).toBeNull();
 
     const bySubgroup = (label) =>
       verification.filter((service) => service.subgroup === label);
 
-    for (const label of [
-      "NIN Verification",
-      "Phone Number Verification",
-      "BVN Verification",
-    ]) {
+    for (const label of ["NIN Verification", "BVN Verification"]) {
       const group = bySubgroup(label);
       expect(new Set(group.map((s) => s.costPrice)).size, label).toBe(
         group.length,
@@ -381,15 +405,11 @@ describe("service catalogue config", () => {
       "nin-verification-v2",
       "nin-verification-v3",
     ]);
-    expect(bySubgroup("Phone Number Verification").map((s) => s.id)).toEqual([
-      "phone-verification",
-      "phone-verification-v2",
-      "phone-verification-v3",
-    ]);
     expect(bySubgroup("BVN Verification").map((s) => s.id)).toEqual([
       "bvn-verification",
       "bvn-retrieval-by-phone",
     ]);
+    expect(bySubgroup("Phone Number Verification")).toEqual([]);
 
     for (const id of [
       "nin-verification",
@@ -399,20 +419,11 @@ describe("service catalogue config", () => {
     ]) {
       expect(getServiceById(id).fulfilment, id).toBe("auto");
     }
-    for (const id of [
-      "phone-verification",
-      "phone-verification-v2",
-      "phone-verification-v3",
-      "bvn-retrieval-by-phone",
-    ]) {
-      expect(getServiceById(id).fulfilment, id).toBe("manual");
-    }
+    expect(getServiceById("bvn-retrieval-by-phone").fulfilment).toBe("manual");
 
     for (const id of [
       "nin-verification-v2",
       "nin-verification-v3",
-      "phone-verification-v2",
-      "phone-verification-v3",
       "bvn-retrieval-by-phone",
     ]) {
       const entry = getServiceById(id);
@@ -441,6 +452,18 @@ describe("provider layer", () => {
     expect(result.reference).toMatch(/^MOCK-/);
     expect(JSON.stringify(result)).not.toContain("12345678901");
     expect(JSON.stringify(result)).toContain("12*******01");
+
+    const ninPhoneResult = await executeProviderOperation(
+      "nimc.ninPhoneVerification",
+      { nin: "12345678901", phone: "08012345678" },
+      { mockMode: true },
+    );
+    expect(ninPhoneResult.mock).toBe(true);
+    expect(ninPhoneResult.reference).toMatch(/^MOCK-NIMC-NIN-PHONE-/);
+    expect(JSON.stringify(ninPhoneResult)).not.toContain("12345678901");
+    expect(JSON.stringify(ninPhoneResult)).not.toContain("08012345678");
+    expect(JSON.stringify(ninPhoneResult)).toContain("12*******01");
+    expect(JSON.stringify(ninPhoneResult)).toContain("08*******78");
   });
 
   it("rejects instead of faking results when mock mode is off", async () => {

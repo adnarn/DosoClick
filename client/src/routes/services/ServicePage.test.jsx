@@ -13,22 +13,29 @@ import ApiContext, { ApiProvider } from "@/contexts/ApiContext";
 import { AuthContext } from "@/contexts/AuthContext";
 import { ApiError } from "@/api/errors";
 import { getServiceById } from "@/config/services";
+import {
+  resetServiceAvailability,
+  setServiceAvailability,
+} from "@/config/serviceAvailability";
 import ServicePage from "@/routes/services/ServicePage";
 import {
   DEMO_WALLET,
   mockRequest,
   resetMockState,
+  setMockEnabledNimcServices,
 } from "@/utils/mockApi";
 import { formatNaira } from "@/utils/formatNaira";
 
 beforeEach(() => {
   vi.stubEnv("VITE_USE_MOCK", "true");
   resetMockState();
+  resetServiceAvailability();
 });
 
 afterEach(() => {
   cleanup();
   localStorage.clear();
+  resetServiceAvailability();
   resetMockState();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
@@ -160,16 +167,27 @@ describe("Generic ServicePage form", () => {
   });
 
   it("refreshes service history to show a successful manual request as pending", async () => {
-    renderService("phone-verification");
+    setMockEnabledNimcServices(["nimc-nin-phone-verification"]);
+    setServiceAvailability([
+      {
+        id: "nimc-nin-phone-verification",
+        enabled: true,
+        disabledReason: null,
+      },
+    ]);
+    renderService("nimc-nin-phone-verification");
     await screen.findByText("No service requests yet.");
 
     expect(
-      screen.getByText("You're charged only if the verification succeeds."),
-    ).toBeTruthy();
+      screen.getAllByText("Masked in confirmations, results and history."),
+    ).toHaveLength(2);
     expect(
-      screen.queryByText("Masked in confirmations, results and history."),
+      screen.queryByText("You're charged only if the verification succeeds."),
     ).toBeNull();
 
+    fireEvent.change(screen.getByLabelText("NIN"), {
+      target: { value: "12345678901" },
+    });
     fireEvent.change(screen.getByLabelText("Phone number"), {
       target: { value: "08012345678" },
     });
@@ -177,6 +195,11 @@ describe("Generic ServicePage form", () => {
       screen.getByRole("button", { name: "Continue to payment" }),
     );
     const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain("Confirm Verify NIN with Phone Number");
+    expect(dialog.textContent).toContain("12*******01");
+    expect(dialog.textContent).toContain("08*******78");
+    expect(dialog.textContent).not.toContain("12345678901");
+    expect(dialog.textContent).not.toContain("08012345678");
     fireEvent.click(
       within(dialog).getByRole("button", { name: "Pay & continue" }),
     );
@@ -199,15 +222,21 @@ describe("Generic ServicePage form", () => {
     const table = await screen.findByRole("table");
     const requestRow = within(table)
       .getAllByRole("row")
-      .find((row) => row.textContent.includes("Phone Number Verification V1"));
+      .find((row) => row.textContent.includes("Verify NIN with Phone Number"));
     expect(requestRow.textContent).toContain("Pending");
 
     const requests = await mockRequest(
-      "/services/phone-verification/requests?page=1&limit=10",
+      "/services/nimc-nin-phone-verification/requests?page=1&limit=10",
     );
     expect(requests.requests).toHaveLength(1);
     expect(requests.requests[0].status).toBe("pending");
     expect(requests.requests[0].reference).toMatch(/^SRV-MOCK-/);
+    expect(requests.requests[0].maskedInputs).toEqual({
+      nin: "12*******01",
+      phone: "08*******78",
+    });
+    expect(JSON.stringify(requests)).not.toContain("12345678901");
+    expect(JSON.stringify(requests)).not.toContain("08012345678");
     expect(screen.getAllByText(requests.requests[0].reference).length).toBeGreaterThan(0);
     expect(requests.requests[0].message).toBe(
       "Request submitted and awaiting staff/admin fulfilment.",

@@ -45,7 +45,10 @@ const mockMethod = (prefix, title) => async (values = {}) =>
 export const mockAdapter = createProviderAdapter({
   verifyNin: mockMethod("NIN", "NIN verification result"),
   verifyBvn: mockMethod("BVN", "BVN verification result"),
-  verifyPhone: mockMethod("PHONE", "phone verification result"),
+  verifyNinWithPhone: mockMethod(
+    "NIMC-NIN-PHONE",
+    "NIN phone verification result",
+  ),
   checkResult: mockMethod("RESULT", "result check"),
   verifyCertificate: mockMethod("CERT", "certificate verification result"),
   verifyToken: mockMethod("TOKEN", "e-verification token result"),

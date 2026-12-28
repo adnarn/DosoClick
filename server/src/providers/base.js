@@ -1,7 +1,7 @@
 export const PROVIDER_METHODS = [
   "verifyNin",
   "verifyBvn",
-  "verifyPhone",
+  "verifyNinWithPhone",
   "checkResult",
   "verifyCertificate",
   "verifyToken",
@@ -22,9 +22,6 @@ export const PROVIDER_ACTIONS = {
   "identity.nin.v3": "verifyNin",
   "identity.bvn": "verifyBvn",
   "identity.bvn.retrievalByPhone": "verifyBvn",
-  "identity.phone": "verifyPhone",
-  "identity.phone.v2": "verifyPhone",
-  "identity.phone.v3": "verifyPhone",
   "waec.pin": "verifyToken",
   "waec.result": "checkResult",
   "waec.verificationPin": "verifyToken",
@@ -45,6 +42,7 @@ export const PROVIDER_ACTIONS = {
   "nimc.personalization": "ninPersonalization",
   "nimc.ninValidation": "ninValidation",
   "nimc.modValidation": "modValidation",
+  "nimc.ninPhoneVerification": "verifyNinWithPhone",
   "nimc.ipeClearance": "ipeClearance",
   account: "placeholder",
 };

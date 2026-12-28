@@ -36,7 +36,6 @@ export const workspaceNav = [
         children: [
             { label: "NIN", path: "/verification/nin" },
             { label: "BVN", path: "/verification/bvn" },
-            { label: "Phone", path: "/verification/phone" },
         ],
     },
     {
@@ -84,7 +83,7 @@ export const workspaceNav = [
 export const quickActions = [
     {
         title: "Identity Verification",
-        subtitle: "NIN, phone & BVN",
+        subtitle: "NIN & BVN",
         icon: ShieldCheck,
         path: "/verification",
         roles: ALL_ROLES,

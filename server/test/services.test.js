@@ -874,7 +874,10 @@ describe("services endpoint", () => {
     await fundWalletDirect(ctx, user.user._id, 6000);
     const providerAdapter = makeSpyAdapter();
     const built = buildApp(ctx, {
-      env: { ENABLED_NIMC_SERVICES: "nimc-nin-personalization,nimc-nin-validation,nimc-mod-validation,nimc-ipe-clearance" },
+      env: {
+        ENABLED_NIMC_SERVICES:
+          "nimc-nin-personalization,nimc-nin-validation,nimc-mod-validation,nimc-nin-phone-verification,nimc-ipe-clearance",
+      },
       providerAdapter,
     });
     const key = `nimc-on-${Date.now()}`;
@@ -900,6 +903,133 @@ describe("services endpoint", () => {
       .findOne({ idempotencyKey: key });
     expect(stored.status).toBe("pending");
     expect(stored.reference).toBe(allowed.body.reference);
+  });
+
+  it("replaces Phone Number Verification with the licence-gated Verify NIN with Phone Number service", async () => {
+    const service = defaultCatalogue.getServiceById(
+      "nimc-nin-phone-verification",
+    );
+    expect(service).toMatchObject({
+      name: "Verify NIN with Phone Number",
+      category: "nimc",
+      costPrice: 500,
+      providerKey: "nimc.ninPhoneVerification",
+      fulfilment: "manual",
+      manual: true,
+    });
+    expect(service.inputs.map((field) => field.name)).toEqual(["nin", "phone"]);
+    for (const oldId of [
+      "phone-verification",
+      "phone-verification-v2",
+      "phone-verification-v3",
+    ]) {
+      expect(defaultCatalogue.getServiceById(oldId), oldId).toBeNull();
+    }
+
+    const user = await createAndLogin(ctx, ctx.request, { emailVerified: true });
+    await fundWalletDirect(ctx, user.user._id, 2000);
+    const providerAdapter = makeSpyAdapter();
+    const key = `nin-phone-${Date.now()}`;
+    const inputs = { nin: "12345678901", phone: "08012345678" };
+
+    const otherEnabled = buildApp(ctx, {
+      env: { ENABLED_NIMC_SERVICES: "nimc-nin-validation" },
+      providerAdapter,
+    });
+    const locked = await otherEnabled.request
+      .post("/api/services/nimc-nin-phone-verification")
+      .set(user.authHeader)
+      .set("Idempotency-Key", `${key}-locked`)
+      .send({ inputs });
+    expect(locked.status).toBe(403);
+    expect(locked.body.error.code).toBe("NIMC_LICENCE_REQUIRED");
+
+    const built = buildApp(ctx, {
+      env: { ENABLED_NIMC_SERVICES: "nimc-nin-phone-verification" },
+      providerAdapter,
+    });
+    const invalid = await built.request
+      .post("/api/services/nimc-nin-phone-verification")
+      .set(user.authHeader)
+      .set("Idempotency-Key", `${key}-invalid`)
+      .send({ inputs: { nin: "12345", phone: "12345" } });
+    expect(invalid.status).toBe(422);
+    expect(invalid.body.error.code).toBe("VALIDATION_ERROR");
+    expect(invalid.body.error.details.fields).toHaveProperty("nin");
+    expect(invalid.body.error.details.fields).toHaveProperty("phone");
+
+    expect(totalAdapterCalls(providerAdapter)).toBe(0);
+    expect(
+      await ctx.db.collection("transactions").countDocuments({
+        userId: user.user._id,
+        type: "debit",
+      }),
+    ).toBe(0);
+
+    const allowed = await built.request
+      .post("/api/services/nimc-nin-phone-verification")
+      .set(user.authHeader)
+      .set("Idempotency-Key", key)
+      .send({ inputs });
+    expect(allowed.status).toBe(200);
+    expect(allowed.body).toMatchObject({
+      status: "pending",
+      serviceId: "nimc-nin-phone-verification",
+      serviceName: "Verify NIN with Phone Number",
+      amount: 500,
+      currency: "NGN",
+    });
+    expect(JSON.stringify(allowed.body)).not.toContain(inputs.nin);
+    expect(JSON.stringify(allowed.body)).not.toContain(inputs.phone);
+    expect(totalAdapterCalls(providerAdapter)).toBe(0);
+    expect(providerAdapter.verifyNinWithPhone).not.toHaveBeenCalled();
+
+    const wallet = await ctx.db
+      .collection("wallets")
+      .findOne({ userId: user.user._id });
+    expect(wallet.balanceKobo).toBe(150000);
+    const debits = await ctx.db
+      .collection("transactions")
+      .find({ userId: user.user._id, type: "debit" })
+      .toArray();
+    expect(debits).toHaveLength(1);
+    expect(debits[0]).toMatchObject({
+      amountKobo: 50000,
+      idempotencyKey: key,
+      reason: "service_purchase",
+    });
+
+    const stored = await ctx.db
+      .collection("service_requests")
+      .findOne({ idempotencyKey: key });
+    expect(stored).toMatchObject({
+      serviceId: "nimc-nin-phone-verification",
+      serviceName: "Verify NIN with Phone Number",
+      status: "pending",
+      fulfilment: "manual",
+      amount: 500,
+    });
+    expect(stored.maskedInputs.nin).toMatchObject({
+      encrypted: true,
+      masked: "12*******01",
+      iv: expect.any(String),
+      data: expect.any(String),
+      authTag: expect.any(String),
+    });
+    expect(stored.maskedInputs.phone).toMatchObject({
+      encrypted: true,
+      masked: "08*******78",
+      iv: expect.any(String),
+      data: expect.any(String),
+      authTag: expect.any(String),
+    });
+    expect(stored.sensitiveHashes.nin).toMatch(/^[a-f0-9]{64}$/);
+    expect(stored.sensitiveHashes.phone).toMatch(/^[a-f0-9]{64}$/);
+    expect(stored.inputs).toBeUndefined();
+    expect(stored.result).toBeUndefined();
+    expect(JSON.stringify(stored)).not.toContain(inputs.nin);
+    expect(JSON.stringify(stored)).not.toContain(inputs.phone);
+    expect(await dumpDatabase(ctx.db)).not.toContain(inputs.phone);
   });
 
   it("enforces catalogue role restrictions and disabled services", async () => {
@@ -974,7 +1104,10 @@ describe("services endpoint", () => {
     await fundWalletDirect(ctx, user.user._id, 100000);
     const providerAdapter = makeSpyAdapter();
     const built = buildApp(ctx, {
-      env: { ENABLED_NIMC_SERVICES: "nimc-nin-personalization,nimc-nin-validation,nimc-mod-validation,nimc-ipe-clearance" },
+      env: {
+        ENABLED_NIMC_SERVICES:
+          "nimc-nin-personalization,nimc-nin-validation,nimc-mod-validation,nimc-nin-phone-verification,nimc-ipe-clearance",
+      },
       providerAdapter,
     });
 
@@ -1066,8 +1199,6 @@ describe("services endpoint", () => {
     const disabledIds = [
       "nin-verification-v2",
       "nin-verification-v3",
-      "phone-verification-v2",
-      "phone-verification-v3",
       "bvn-retrieval-by-phone",
     ];
 

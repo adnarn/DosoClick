@@ -56,6 +56,7 @@ The sidebar, dashboard quick actions, route table, and service search are genera
   - NIN Personalization accepts 6–30 character tracking IDs.
   - NIN Validation accepts 11-digit NINs and exports success, failed, or all jobs.
   - IPE Clearance accepts 15-character letters/numbers and provides an audited "Copy successful" action for the owner's completed rows.
+- Verify NIN with Phone Number (`nimc-nin-phone-verification`) is a regular manual service page under NIMC Services. It collects an 11-digit NIN and a Nigerian phone number, costs NGN 500, and stays locked with "Requires NIMC licence" unless its exact id is listed in the server's `ENABLED_NIMC_SERVICES`.
 - Server roles are `user`, `staff`, and `admin`.
 
 ## Scripts

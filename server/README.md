@@ -56,7 +56,7 @@ All configuration comes from environment variables. `.env` is gitignored; only p
 | `RESEND_API_KEY` | required for Resend | Resend API key (never print or commit real keys) |
 | `EMAIL_FROM` | required for Resend | Verified sender, e.g. `DosaClick <no-reply@example.com>` |
 | `APP_URL` | required for Resend | Public client URL used to build verification and reset links |
-| `ENABLED_NIMC_SERVICES` | empty | Comma-separated NIMC service ids enabled on this server (empty = all NIMC services locked; unlisted NIMC services return 403 with no debit). Bulk-capable ids: `nimc-nin-personalization`, `nimc-nin-validation`, `nimc-ipe-clearance` |
+| `ENABLED_NIMC_SERVICES` | empty | Comma-separated NIMC service ids enabled on this server (empty = all NIMC services locked; unlisted NIMC services return 403 with no debit). Ids: `nimc-nin-personalization`, `nimc-nin-validation`, `nimc-mod-validation`, `nimc-nin-phone-verification`, `nimc-ipe-clearance`. Bulk-capable ids: `nimc-nin-personalization`, `nimc-nin-validation`, `nimc-ipe-clearance` |
 | `PROVIDER_MODE` | `mock` | `mock` adapter or `unconfigured` adapter (fails clearly) |
 | `BCRYPT_ROUNDS` | `12` | Password hashing cost |
 | `RATE_LIMIT_WINDOW_MS`, `RATE_LIMIT_MAX`, `AUTH_RATE_LIMIT_MAX` | `900000`, `300`, `20` | Rate limits |
@@ -300,7 +300,7 @@ All bulk routes enforce the same per-service NIMC gate: each of these services r
 
 ## Provider adapters
 
-`src/providers/` mirrors the client provider interface (`verifyNin`, `verifyBvn`, `verifyPhone`, `checkResult`, `verifyCertificate`, `verifyToken`, `checkAdmissionStatus`, `getAdmissionLetter`, `uploadResult`, `purchaseData`, `ninPersonalization`, `ninValidation`, `modValidation`, `ipeClearance`, `placeholder`).
+`src/providers/` mirrors the client provider interface (`verifyNin`, `verifyBvn`, `verifyNinWithPhone`, `checkResult`, `verifyCertificate`, `verifyToken`, `checkAdmissionStatus`, `getAdmissionLetter`, `uploadResult`, `purchaseData`, `ninPersonalization`, `ninValidation`, `modValidation`, `ipeClearance`, `placeholder`).
 
 - `PROVIDER_MODE=mock` uses the mock adapter, which returns clearly fake results (`mock: true`, "Mock result only...") with masked identifiers.
 - `PROVIDER_MODE=unconfigured` uses the unconfigured adapter, which throws a clear `PROVIDER_NOT_CONFIGURED` error (leading to an automatic refund).

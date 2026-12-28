@@ -579,8 +579,7 @@ const ServicePage = ({ service }) => {
 
         {isSensitiveField(field) && (
           <p className="mt-1 text-xs text-muted">
-            {service.id.startsWith("nin-verification") ||
-              service.id === "phone-verification"
+            {service.id.startsWith("nin-verification")
               ? "You're charged only if the verification succeeds."
               : "Masked in confirmations, results and history."}
           </p>
@@ -951,7 +950,7 @@ const ServicePage = ({ service }) => {
               </dl>
             )}
             <p className="text-xs text-muted">
-              NIN and BVN values are masked in confirmations, results and
+              Sensitive values are masked in confirmations, results and
               history.
             </p>
           </div>

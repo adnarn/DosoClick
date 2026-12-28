@@ -9,7 +9,7 @@ import { maskIdentifier } from "@/utils/mask";
 const FAKE_MESSAGE =
   "Mock result only. No real provider was contacted and this is not real data.";
 
-const SENSITIVE_KEYS = new Set(["nin", "bvn"]);
+const SENSITIVE_KEYS = new Set(["nin", "bvn", "phone"]);
 
 let referenceSequence = 0;
 
@@ -54,7 +54,10 @@ const mockMethod =
 const mockImplementations = {
   verifyNin: mockMethod("NIN", "NIN verification result"),
   verifyBvn: mockMethod("BVN", "BVN verification result"),
-  verifyPhone: mockMethod("PHONE", "phone verification result"),
+  verifyNinWithPhone: mockMethod(
+    "NIMC-NIN-PHONE",
+    "NIN phone verification result",
+  ),
   checkResult: mockMethod("RESULT", "result check"),
   verifyCertificate: mockMethod("CERT", "certificate verification result"),
   verifyToken: mockMethod("TOKEN", "e-verification token result"),

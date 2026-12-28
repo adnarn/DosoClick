@@ -84,13 +84,12 @@ describe("Sidebar", () => {
 
     fireEvent.click(identityButton);
     const ninGroup = screen.getByRole("button", { name: "NIN Verification" });
-    const phoneGroup = screen.getByRole("button", {
-      name: "Phone Number Verification",
-    });
     const bvnGroup = screen.getByRole("button", { name: "BVN Verification" });
     expect(ninGroup.getAttribute("aria-expanded")).toBe("false");
-    expect(phoneGroup.getAttribute("aria-expanded")).toBe("false");
     expect(bvnGroup.getAttribute("aria-expanded")).toBe("false");
+    expect(
+      screen.queryByRole("button", { name: "Phone Number Verification" }),
+    ).toBeNull();
 
     fireEvent.click(ninGroup);
     expect(
@@ -103,19 +102,6 @@ describe("Sidebar", () => {
       screen.getByRole("button", { name: /NIN Verification V3/ }).disabled,
     ).toBe(true);
 
-    fireEvent.click(phoneGroup);
-    expect(
-      screen.getByRole("link", { name: "Phone Number Verification V1" }),
-    ).toBeTruthy();
-    expect(
-      screen.getByRole("button", { name: /Phone Number Verification V2/ })
-        .disabled,
-    ).toBe(true);
-    expect(
-      screen.getByRole("button", { name: /Phone Number Verification V3/ })
-        .disabled,
-    ).toBe(true);
-
     fireEvent.click(bvnGroup);
     expect(
       screen.getByRole("link", { name: "BVN Verification V1" }),
@@ -124,7 +110,7 @@ describe("Sidebar", () => {
       screen.getByRole("button", { name: /BVN Retrieval by Phone Number/ })
         .disabled,
     ).toBe(true);
-    expect(screen.getAllByText("Coming soon")).toHaveLength(5);
+    expect(screen.getAllByText("Coming soon")).toHaveLength(3);
 
     fireEvent.click(screen.getByRole("button", { name: "Account" }));
     expect(screen.getByRole("link", { name: "Wallet" })).toBeTruthy();
@@ -218,15 +204,22 @@ describe("Sidebar", () => {
       screen.getByRole("button", { name: "NIMC Services" }),
     );
 
-    expect(screen.getAllByText("Requires NIMC licence")).toHaveLength(4);
+    expect(screen.getAllByText("Requires NIMC licence")).toHaveLength(5);
     expect(
       screen.queryByRole("link", { name: "NIN Validation" }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("link", { name: "Verify NIN with Phone Number" }),
     ).toBeNull();
 
     const disabledItem = screen.getByRole("button", {
       name: /NIN Validation/,
     });
     expect(disabledItem.disabled).toBe(true);
+    expect(
+      screen.getByRole("button", { name: /Verify NIN with Phone Number/ })
+        .disabled,
+    ).toBe(true);
   });
 
   it("enables only the NIMC service listed by server availability", () => {
@@ -246,9 +239,13 @@ describe("Sidebar", () => {
     expect(
       screen.getByRole("link", { name: "NIN Personalization" }),
     ).toBeTruthy();
-    expect(screen.getAllByText("Requires NIMC licence")).toHaveLength(3);
+    expect(screen.getAllByText("Requires NIMC licence")).toHaveLength(4);
     expect(
       screen.getByRole("button", { name: /NIN Validation/ }).disabled,
+    ).toBe(true);
+    expect(
+      screen.getByRole("button", { name: /Verify NIN with Phone Number/ })
+        .disabled,
     ).toBe(true);
   });
 

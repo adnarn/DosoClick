@@ -149,12 +149,17 @@ describe("server provider adapters", () => {
     expect(JSON.stringify(result)).not.toContain("12345678901");
     expect(JSON.stringify(result)).toContain("12*******01");
 
-    const phoneResult = await executeProviderOperation(
-      "identity.phone",
-      { phone: "08012345678" },
+    const ninPhoneResult = await executeProviderOperation(
+      "nimc.ninPhoneVerification",
+      { nin: "12345678901", phone: "08012345678" },
       { mode: "mock" },
     );
-    expect(JSON.stringify(phoneResult)).not.toContain("08012345678");
+    expect(ninPhoneResult.mock).toBe(true);
+    expect(ninPhoneResult.reference).toMatch(/^MOCK-NIMC-NIN-PHONE-/);
+    expect(JSON.stringify(ninPhoneResult)).not.toContain("12345678901");
+    expect(JSON.stringify(ninPhoneResult)).not.toContain("08012345678");
+    expect(JSON.stringify(ninPhoneResult)).toContain("12*******01");
+    expect(JSON.stringify(ninPhoneResult)).toContain("08*******78");
   });
 
   it("unconfigured adapter fails clearly and provider config comes only from env", async () => {
@@ -200,6 +205,29 @@ describe("catalogue and environment", () => {
     // Listing one NIMC service must not unlock another.
     expect(isServiceEnabled(nimc, ["nimc-nin-personalization"])).toBe(false);
     expect(getServiceById("does-not-exist")).toBeNull();
+
+    const ninPhone = getServiceById("nimc-nin-phone-verification");
+    expect(ninPhone).toMatchObject({
+      name: "Verify NIN with Phone Number",
+      category: "nimc",
+      costPrice: 500,
+      price: 500,
+      providerKey: "nimc.ninPhoneVerification",
+      fulfilment: "manual",
+      manual: true,
+    });
+    expect(ninPhone.inputs.map((field) => field.name)).toEqual(["nin", "phone"]);
+    expect(isNimcService(ninPhone)).toBe(true);
+    expect(isServiceEnabled(ninPhone, [])).toBe(false);
+    expect(isServiceEnabled(ninPhone, ["nimc-nin-validation"])).toBe(false);
+    expect(isServiceEnabled(ninPhone, ["nimc-nin-phone-verification"])).toBe(true);
+    for (const oldId of [
+      "phone-verification",
+      "phone-verification-v2",
+      "phone-verification-v3",
+    ]) {
+      expect(getServiceById(oldId), oldId).toBeNull();
+    }
 
     const personalization = getServiceById("nimc-nin-personalization");
     expect(personalization.bulk).toMatchObject({

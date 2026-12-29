@@ -6,6 +6,7 @@ import multer from "multer";
 
 import { asyncHandler } from "../middleware/asyncHandler.js";
 import { createAuthenticate, requireRole } from "../middleware/auth.js";
+import { createSensitiveAccessLimiter } from "../middleware/rateLimit.js";
 import { validateBody } from "../middleware/validate.js";
 import {
   badRequest,
@@ -36,6 +37,8 @@ import {
   bulkJobTrackingIdField,
   getBulkJobInputField,
   getBulkServiceConfig,
+  logBulkJobInputAccess,
+  revealBulkJobInputValue,
   serializeBulkJob,
 } from "../services/bulkJobs.js";
 import {
@@ -374,6 +377,11 @@ const serializeServiceRequest = (doc) => {
           slipAvailable: bulkSummary.slipAvailable,
           hasSlip: bulkSummary.hasSlip,
           refundReference: bulkSummary.refundReference,
+          inputRedacted: bulkSummary.inputRedacted,
+          resultRedacted: bulkSummary.resultRedacted,
+          retentionRedacted: bulkSummary.retentionRedacted,
+          redactedByRetention: bulkSummary.redactedByRetention,
+          retention: bulkSummary.retention,
         }
       : {}),
     createdAt: doc.createdAt,
@@ -401,6 +409,102 @@ export const createStaffRouter = (deps) => {
     });
   const appUrl = config.email?.appUrl || config.appUrl || "http://localhost:3000";
   const router = Router();
+  const inputAccessLimiter = createSensitiveAccessLimiter(config, {
+    scope: "staff-input-access",
+  });
+  const assertNoRetentionRedaction = (request, inputsSchema = []) => {
+    const entries =
+      inputsSchema.length > 0
+        ? inputsSchema.map((field) => [field.name, field.label || field.name])
+        : Object.keys(request?.maskedInputs || {}).map((key) => [key, key]);
+    for (const [name, label] of entries) {
+      const stored = request?.maskedInputs?.[name];
+      if (
+        stored &&
+        typeof stored === "object" &&
+        stored.redacted === true
+      ) {
+        throw conflict(
+          "REDACTED_BY_RETENTION",
+          `The ${label} was redacted by the retention policy and can no longer be revealed.`,
+        );
+      }
+    }
+  };
+  const canAccessRequestInputs = (request, actor) => {
+    const isAdmin = actor?.role === "admin";
+    const isAssignedStaff =
+      actor?.role === "staff" &&
+      request?.claimedBy?.toString() === actor?.id?.toString();
+    return isAdmin || isAssignedStaff;
+  };
+  const resolveRequestInputSchema = async (request) => {
+    const service =
+      catalogue?.getServiceById?.(request.serviceId) ||
+      catalogue?.services?.find((entry) => entry.id === request.serviceId);
+
+    let inputsSchema;
+    let formPayload = null;
+    if (request.requestType === "bulk_job") {
+      const bulkConfig = getBulkServiceConfig(service);
+      inputsSchema = [getBulkJobInputField(bulkConfig)];
+      if (
+        request.bulk?.inputKey &&
+        inputsSchema[0]?.name !== request.bulk.inputKey
+      ) {
+        inputsSchema = [
+          {
+            ...inputsSchema[0],
+            name: request.bulk.inputKey,
+          },
+        ];
+      }
+    } else if (service) {
+      inputsSchema = service.inputs;
+    } else if (request.formSlug) {
+      let snapshotFields = Array.isArray(request.formFields)
+        ? request.formFields
+        : [];
+      if (snapshotFields.length === 0) {
+        const form = await db
+          .collection("forms")
+          .findOne({ slug: request.formSlug });
+        snapshotFields = normalizeFormFields(form || {});
+      }
+      inputsSchema = snapshotFields.map((entry) => ({
+        ...entry,
+        name: entry.key || entry.name,
+      }));
+      formPayload = {
+        slug: request.formSlug,
+        version: request.formVersion ?? null,
+        title: request.formTitle || request.serviceName || null,
+        fields: inputsSchema.map((entry) => ({
+          key: entry.name,
+          label: entry.label || entry.name,
+          type: entry.type,
+          sensitive: Boolean(entry.sensitive),
+        })),
+        uploads: serializeFormUploads(request.formUploads || []),
+      };
+    } else {
+      throw notFound("SERVICE_NOT_FOUND", "Service definition not found.");
+    }
+    return { inputsSchema, formPayload };
+  };
+  const loadRequestById = async (req) => {
+    const requestId = toObjectId(req.params.id);
+    if (!requestId) {
+      throw badRequest("INVALID_REQUEST_ID", "Invalid request ID.");
+    }
+    const request = await db
+      .collection("service_requests")
+      .findOne({ _id: requestId });
+    if (!request) {
+      throw notFound("REQUEST_NOT_FOUND", "Service request not found.");
+    }
+    return request;
+  };
 
   router.use(authenticate);
 
@@ -540,71 +644,17 @@ export const createStaffRouter = (deps) => {
   router.get(
     "/queue/:id/inputs",
     requireRole("staff", "admin"),
+    inputAccessLimiter,
     asyncHandler(async (req, res) => {
-      const requestId = toObjectId(req.params.id);
-      if (!requestId) {
-        throw badRequest("INVALID_REQUEST_ID", "Invalid request ID.");
+      const request = await loadRequestById(req);
+      if (!canAccessRequestInputs(request, req.user)) {
+        throw forbidden(
+          "FORBIDDEN",
+          "Only the assigned staff member or an admin can decrypt request inputs.",
+        );
       }
-
-      const request = await db
-        .collection("service_requests")
-        .findOne({ _id: requestId });
-      if (!request) {
-        throw notFound("REQUEST_NOT_FOUND", "Service request not found.");
-      }
-
-      const service =
-        catalogue?.getServiceById?.(request.serviceId) ||
-        catalogue?.services?.find((entry) => entry.id === request.serviceId);
-
-      let inputsSchema;
-      let formPayload = null;
-      if (request.requestType === "bulk_job") {
-        const bulkConfig = getBulkServiceConfig(service);
-        inputsSchema = [getBulkJobInputField(bulkConfig)];
-        if (
-          request.bulk?.inputKey &&
-          inputsSchema[0]?.name !== request.bulk.inputKey
-        ) {
-          inputsSchema = [
-            {
-              ...inputsSchema[0],
-              name: request.bulk.inputKey,
-            },
-          ];
-        }
-      } else if (service) {
-        inputsSchema = service.inputs;
-      } else if (request.formSlug) {
-        let snapshotFields = Array.isArray(request.formFields)
-          ? request.formFields
-          : [];
-        if (snapshotFields.length === 0) {
-          const form = await db
-            .collection("forms")
-            .findOne({ slug: request.formSlug });
-          snapshotFields = normalizeFormFields(form || {});
-        }
-        inputsSchema = snapshotFields.map((entry) => ({
-          ...entry,
-          name: entry.key || entry.name,
-        }));
-        formPayload = {
-          slug: request.formSlug,
-          version: request.formVersion ?? null,
-          title: request.formTitle || request.serviceName || null,
-          fields: inputsSchema.map((entry) => ({
-            key: entry.name,
-            label: entry.label || entry.name,
-            type: entry.type,
-            sensitive: Boolean(entry.sensitive),
-          })),
-          uploads: serializeFormUploads(request.formUploads || []),
-        };
-      } else {
-        throw notFound("SERVICE_NOT_FOUND", "Service definition not found.");
-      }
-
+      const { inputsSchema, formPayload } = await resolveRequestInputSchema(request);
+      assertNoRetentionRedaction(request, inputsSchema);
       const inputs = await decryptServiceInputs({
         db,
         request,
@@ -618,6 +668,102 @@ export const createStaffRouter = (deps) => {
         ...(formPayload ? { form: formPayload } : {}),
       });
     }),
+  );
+
+  const handleInputAccess = (accessType) =>
+    asyncHandler(async (req, res) => {
+      const request = await loadRequestById(req);
+      if (!canAccessRequestInputs(request, req.user)) {
+        throw forbidden(
+          "FORBIDDEN",
+          "Only the assigned staff member or an admin can reveal request inputs.",
+        );
+      }
+      let payload;
+      if (request.requestType === "bulk_job") {
+        const { inputKey, input } = revealBulkJobInputValue({
+          job: request,
+          config,
+        });
+        payload = {
+          inputKey,
+          input,
+          inputs: { [inputKey]: input },
+        };
+        await logBulkJobInputAccess({
+          db,
+          actor: req.user,
+          job: request,
+          action:
+            accessType === "copy"
+              ? "bulk_job.input_copied"
+              : "bulk_job.input_revealed",
+          accessType,
+        });
+      } else {
+        const { inputsSchema, formPayload } =
+          await resolveRequestInputSchema(request);
+        assertNoRetentionRedaction(request, inputsSchema);
+        const inputs = await decryptServiceInputs({
+          db,
+          request,
+          actor: req.user,
+          inputs: inputsSchema,
+          fieldEncryptionKey: config.fieldEncryptionKey,
+        });
+        const inputKey = inputsSchema?.[0]?.name || Object.keys(inputs)[0] || null;
+        const input = inputKey ? inputs[inputKey] : "";
+        payload = {
+          inputKey,
+          input,
+          inputs,
+          ...(formPayload ? { form: formPayload } : {}),
+        };
+        await logAudit(db, {
+          actorId: req.user.id,
+          actorRole: req.user.role,
+          action:
+            accessType === "copy"
+              ? "service.input_copied"
+              : "service.input_revealed",
+          resourceType: "service_request",
+          resourceId: request._id,
+          serviceId: request.serviceId,
+          metadata: {
+            serviceId: request.serviceId,
+            inputKey,
+            accessType,
+          },
+        });
+      }
+      res.status(200).json({ success: true, ...payload });
+    });
+
+  const revealInputHandler = handleInputAccess("reveal");
+  const copyInputHandler = handleInputAccess("copy");
+  router.post(
+    "/queue/:id/reveal-input",
+    requireRole("staff", "admin"),
+    inputAccessLimiter,
+    revealInputHandler,
+  );
+  router.get(
+    "/queue/:id/reveal-input",
+    requireRole("staff", "admin"),
+    inputAccessLimiter,
+    revealInputHandler,
+  );
+  router.post(
+    "/queue/:id/copy-input",
+    requireRole("staff", "admin"),
+    inputAccessLimiter,
+    copyInputHandler,
+  );
+  router.get(
+    "/queue/:id/copy-input",
+    requireRole("staff", "admin"),
+    inputAccessLimiter,
+    copyInputHandler,
   );
 
   // ---- Claim a pending request (atomic, one staff only) ----

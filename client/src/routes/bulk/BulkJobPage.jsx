@@ -16,6 +16,7 @@ import {
   Clock,
   Copy,
   Download,
+  Eye,
   FileText,
   Loader2,
   Lock,
@@ -278,6 +279,67 @@ const downloadCsvFile = (csv, filename) => {
   return true;
 };
 
+const copyTextToClipboard = async (text) => {
+  if (
+    typeof navigator !== "undefined" &&
+    navigator.clipboard &&
+    typeof navigator.clipboard.writeText === "function"
+  ) {
+    await navigator.clipboard.writeText(text);
+    return true;
+  }
+  return false;
+};
+
+const FULL_RESULT_FIELD_LABELS = Object.freeze({
+  name: "Name",
+  firstName: "First name",
+  lastName: "Last name",
+  nin: "NIN",
+  oldTrackingId: "Old tracking ID",
+  dateOfBirth: "DOB",
+  message: "Message",
+});
+
+const FULL_RESULT_FIELD_ORDER = [
+  "name",
+  "firstName",
+  "lastName",
+  "nin",
+  "oldTrackingId",
+  "dateOfBirth",
+  "message",
+];
+
+const fullResultEntries = (result, fields = []) => {
+  const keys = [];
+  for (const key of [...FULL_RESULT_FIELD_ORDER, ...(fields || [])]) {
+    if (!keys.includes(key)) keys.push(key);
+  }
+  for (const key of Object.keys(result || {})) {
+    if (!keys.includes(key)) keys.push(key);
+  }
+  return keys
+    .filter((key) => key !== "title" && key !== "details")
+    .map((key) => ({
+      key,
+      label: FULL_RESULT_FIELD_LABELS[key] || key,
+      value: result?.[key],
+    }))
+    .filter((entry) => entry.value !== undefined && entry.value !== null && entry.value !== "");
+};
+
+const isJobRetentionRedacted = (job) =>
+  Boolean(
+    job?.retentionRedacted ||
+      job?.redactedByRetention ||
+      job?.retention?.redacted,
+  );
+
+const retentionMessageForJob = (job) =>
+  job?.retention?.message ||
+  "Input and result details were redacted by the retention policy.";
+
 const resolveServerUrl = (apiBaseUrl, url) => {
   if (!url) return "";
   if (/^https?:\/\//i.test(url)) return url;
@@ -400,6 +462,11 @@ const BulkJobPage = ({ service }) => {
   const [exportMode, setExportMode] = useState("all");
   const [copyNotice, setCopyNotice] = useState("");
   const [copyingSuccessful, setCopyingSuccessful] = useState(false);
+  const [fullConfirm, setFullConfirm] = useState(null);
+  const [fullAccessLoading, setFullAccessLoading] = useState(false);
+  const [fullAccessNotice, setFullAccessNotice] = useState("");
+  const [fullAccessError, setFullAccessError] = useState(false);
+  const [revealedJob, setRevealedJob] = useState(null);
 
   const inFlightRef = useRef(false);
   const idempotencyKeyRef = useRef(null);
@@ -841,6 +908,161 @@ const BulkJobPage = ({ service }) => {
     }
   };
 
+  const requestFullAccess = (type, job = null) => {
+    if (fullAccessLoading) return;
+    setFullAccessNotice("");
+    setFullAccessError(false);
+    setFullConfirm({ type, job });
+  };
+
+  const closeFullConfirm = () => {
+    if (!fullAccessLoading) setFullConfirm(null);
+  };
+
+  const handleConfirmFullAccess = async () => {
+    if (!fullConfirm || fullAccessLoading) return;
+    const { type, job } = fullConfirm;
+    setFullAccessLoading(true);
+    setFullAccessNotice("");
+    setFullAccessError(false);
+    try {
+      if (type === "reveal" && job) {
+        const response = await post(
+          `/bulk-jobs/${job.id}/reveal`,
+          {},
+          { auth: true },
+        );
+        setRevealedJob({
+          jobId: job.id,
+          reference: job.reference || job.id,
+          inputKey: response?.inputKey || job.inputKey || inputKey,
+          input: String(response?.input ?? ""),
+          result: response?.result || {},
+          fields: Array.isArray(response?.fields) ? response.fields : [],
+        });
+        setFullAccessNotice(
+          "Full result revealed. This access was recorded in the audit log and is rate limited.",
+        );
+      } else if (type === "copy-job" && job) {
+        const response = await post(
+          `/bulk-jobs/${job.id}/copy-successful-full`,
+          {},
+          { auth: true },
+        );
+        const text = String(response?.text ?? "");
+        if (!text) {
+          setFullAccessNotice("No successful result to copy for this job.");
+        } else {
+          const copied = await copyTextToClipboard(text);
+          setFullAccessNotice(
+            copied
+              ? "Copied the full result for this job. This access was recorded in the audit log."
+              : "Prepared the full result for this job to copy. This access was recorded in the audit log.",
+          );
+        }
+      } else if (type === "copy-service") {
+        const response = await post(
+          "/bulk-jobs/copy-successful-full",
+          { serviceId: service.id },
+          { auth: true },
+        );
+        const count = Number(response?.count ?? 0);
+        const text = String(response?.text ?? "");
+        if (count === 0 || !text) {
+          setFullAccessNotice("No successful jobs to copy yet.");
+        } else {
+          const copied = await copyTextToClipboard(text);
+          setFullAccessNotice(
+            copied
+              ? `Copied ${count} full successful result${
+                  count === 1 ? "" : "s"
+                }. This access was recorded in the audit log.`
+              : `Prepared ${count} full successful result${
+                  count === 1 ? "" : "s"
+                } to copy. This access was recorded in the audit log.`,
+          );
+        }
+      } else if (type === "export-service") {
+        const response = await post(
+          "/bulk-jobs/export-successful-full",
+          { serviceId: service.id },
+          { auth: true },
+        );
+        const count = Number(response?.count ?? 0);
+        const csv = String(response?.csv ?? "");
+        if (count === 0 || !csv) {
+          setFullAccessNotice("No successful jobs to export in full yet.");
+        } else {
+          const filename =
+            response?.filename ||
+            `${service.id || "bulk-jobs"}-successful-full-${new Date()
+              .toISOString()
+              .slice(0, 10)}.csv`;
+          const started = downloadCsvFile(csv, filename);
+          if (started) {
+            setFullAccessNotice(
+              `Exported ${count} full-value successful job${
+                count === 1 ? "" : "s"
+              } to CSV. This access was recorded in the audit log.`,
+            );
+          } else {
+            setFullAccessError(true);
+            setFullAccessNotice(
+              "CSV export is not available in this browser.",
+            );
+          }
+        }
+      }
+    } catch (error) {
+      setFullAccessError(true);
+      setFullAccessNotice(error?.message || "Full-value access failed.");
+      if (error?.code === "REDACTED_BY_RETENTION") {
+        loadJobs({ silent: true });
+      }
+    } finally {
+      setFullAccessLoading(false);
+      setFullConfirm(null);
+    }
+  };
+
+  const renderFullAccessButtons = (job) => {
+    if (isJobRetentionRedacted(job)) {
+      return (
+        <span
+          role="note"
+          className="max-w-[220px] text-[11px] text-amber-500"
+        >
+          {retentionMessageForJob(job)}
+        </span>
+      );
+    }
+    if (job.status !== "completed") return null;
+    const buttonClass =
+      "inline-flex min-h-8 items-center justify-center gap-1.5 rounded-lg border border-line bg-app px-2.5 text-xs font-medium text-ink transition-colors hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-60";
+    return (
+      <div className="flex flex-wrap items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => requestFullAccess("reveal", job)}
+          disabled={fullAccessLoading}
+          className={buttonClass}
+        >
+          <Eye className="size-3.5" />
+          Reveal
+        </button>
+        <button
+          type="button"
+          onClick={() => requestFullAccess("copy-job", job)}
+          disabled={fullAccessLoading}
+          className={buttonClass}
+        >
+          <Copy className="size-3.5" />
+          Copy full
+        </button>
+      </div>
+    );
+  };
+
   const renderSlipButton = (job, { compact = false } = {}) => {
     if (job.status !== "completed") return null;
     if (job.slipAvailable === false || job.hasSlip === false) return null;
@@ -949,6 +1171,7 @@ const BulkJobPage = ({ service }) => {
                 <p className="max-w-xs text-xs text-muted">{jobMessage(job)}</p>
               )}
               {renderSlipButton(job)}
+              {renderFullAccessButtons(job)}
               {job.status === "completed" &&
                 (job.slipAvailable === false || job.hasSlip === false) && (
                   <span className="text-xs text-muted">Slip unavailable</span>
@@ -984,6 +1207,7 @@ const BulkJobPage = ({ service }) => {
           <td className="px-4 py-3">
             <div className="flex flex-col gap-1">
               {renderSlipButton(job, { compact: true })}
+              {renderFullAccessButtons(job)}
               {job.status === "completed" &&
                 (job.slipAvailable === false || job.hasSlip === false) && (
                   <span className="text-xs text-muted">
@@ -1088,6 +1312,74 @@ const BulkJobPage = ({ service }) => {
   }
 
   const totalPages = Math.max(1, Number(pagination.totalPages) || 1);
+  const fullConfirmCopy = !fullConfirm
+    ? null
+    : fullConfirm.type === "reveal"
+      ? {
+          title: "Reveal full result",
+          confirmLabel: "Reveal full values",
+          message: (
+            <div className="space-y-2">
+              <p>
+                This shows the full {ui.singular}, result NIN, DOB, name, and
+                other result values on screen. They will no longer be masked.
+              </p>
+              <p className="text-xs text-muted">
+                Only you can reveal your own completed job. This action is
+                recorded in the audit log and rate limited.
+              </p>
+            </div>
+          ),
+        }
+      : fullConfirm.type === "copy-job"
+        ? {
+            title: "Copy full result",
+            confirmLabel: "Copy full result",
+            message: (
+              <div className="space-y-2">
+                <p>
+                  This copies the full unmasked values for{" "}
+                  {fullConfirm.job?.reference || "this job"} to your clipboard.
+                </p>
+                <p className="text-xs text-muted">
+                  This action is recorded in the audit log and rate limited.
+                </p>
+              </div>
+            ),
+          }
+        : fullConfirm.type === "copy-service"
+          ? {
+              title: "Copy full successful results",
+              confirmLabel: "Copy full values",
+              message: (
+                <div className="space-y-2">
+                  <p>
+                    This copies the full unmasked values for all of your
+                    completed successful jobs in {service.name} to your
+                    clipboard.
+                  </p>
+                  <p className="text-xs text-muted">
+                    This action is recorded in the audit log and rate limited.
+                  </p>
+                </div>
+              ),
+            }
+          : {
+              title: "Export full-value CSV",
+              confirmLabel: "Export full CSV",
+              message: (
+                <div className="space-y-2">
+                  <p>
+                    This downloads a CSV containing the full unmasked values
+                    for all of your completed successful jobs in{" "}
+                    {service.name}.
+                  </p>
+                  <p className="text-xs text-muted">
+                    This action is recorded in the audit log and rate limited.
+                  </p>
+                </div>
+              ),
+            };
 
   return (
     <div className="flex flex-col gap-6">
@@ -1564,6 +1856,28 @@ const BulkJobPage = ({ service }) => {
                 Copy successful
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => requestFullAccess("copy-service")}
+              disabled={fullAccessLoading}
+              className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 text-sm font-semibold text-amber-500 transition-colors hover:bg-amber-500/20 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {fullAccessLoading ? (
+                <Loader2 className="size-4 animate-spin" />
+              ) : (
+                <Copy className="size-4" />
+              )}
+              Copy successful (full)
+            </button>
+            <button
+              type="button"
+              onClick={() => requestFullAccess("export-service")}
+              disabled={fullAccessLoading}
+              className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 text-sm font-semibold text-amber-500 transition-colors hover:bg-amber-500/20 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              <Download className="size-4" />
+              Export full CSV
+            </button>
           </div>
         </div>
 
@@ -1696,6 +2010,71 @@ const BulkJobPage = ({ service }) => {
           <p role="status" className="text-xs text-muted">
             {copyNotice}
           </p>
+        )}
+
+        {fullAccessNotice && (
+          <p
+            role={fullAccessError ? "alert" : "status"}
+            className={[
+              "rounded-xl border px-4 py-3 text-sm",
+              fullAccessError
+                ? "border-rose-500/30 bg-rose-500/10 text-rose-300"
+                : "border-line bg-surface text-muted",
+            ].join(" ")}
+          >
+            {fullAccessNotice}
+          </p>
+        )}
+
+        {revealedJob && (
+          <section
+            aria-label="Revealed full result"
+            className="rounded-2xl border border-amber-500/40 bg-amber-500/5 p-4"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-ink">
+                  Revealed full result
+                </h3>
+                <p className="mt-1 text-xs text-muted">
+                  {revealedJob.reference} · Shown on screen only. This reveal
+                  was recorded in the audit log.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRevealedJob(null)}
+                className="inline-flex min-h-8 items-center justify-center rounded-lg border border-line bg-app px-3 text-xs font-medium text-ink transition-colors hover:bg-surface-2"
+              >
+                Hide revealed values
+              </button>
+            </div>
+            <dl className="mt-3 grid gap-2 sm:grid-cols-2">
+              <div className="rounded-xl border border-line bg-surface px-3 py-2">
+                <dt className="text-[11px] font-semibold uppercase tracking-wide text-muted">
+                  {ui.inputLabel || "Input"}
+                </dt>
+                <dd className="mt-1 break-all font-mono text-sm text-ink">
+                  {revealedJob.input || "—"}
+                </dd>
+              </div>
+              {fullResultEntries(revealedJob.result, revealedJob.fields).map(
+                (entry) => (
+                  <div
+                    key={entry.key}
+                    className="rounded-xl border border-line bg-surface px-3 py-2"
+                  >
+                    <dt className="text-[11px] font-semibold uppercase tracking-wide text-muted">
+                      {entry.label}
+                    </dt>
+                    <dd className="mt-1 break-all font-mono text-sm text-ink">
+                      {String(entry.value)}
+                    </dd>
+                  </div>
+                ),
+              )}
+            </dl>
+          </section>
         )}
 
         <div className="overflow-x-auto rounded-2xl border border-line bg-surface">
@@ -1871,6 +2250,20 @@ const BulkJobPage = ({ service }) => {
           </div>
         }
       />
+
+      {fullConfirmCopy && (
+        <ConfirmModal
+          open={Boolean(fullConfirm)}
+          title={fullConfirmCopy.title}
+          tone="danger"
+          confirmLabel={fullConfirmCopy.confirmLabel}
+          loadingLabel="Working..."
+          loading={fullAccessLoading}
+          onCancel={closeFullConfirm}
+          onConfirm={handleConfirmFullAccess}
+          message={fullConfirmCopy.message}
+        />
+      )}
 
       <ConfirmModal
         open={Boolean(slipJob)}

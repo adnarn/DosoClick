@@ -1,8 +1,17 @@
 import { useState, useEffect, useCallback } from "react";
-import { ChevronLeft, ChevronRight, RefreshCw, Search, User } from "lucide-react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  Eye,
+  RefreshCw,
+  Search,
+  User,
+} from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 import { useApi } from "@/contexts/ApiContext";
 import { toast } from "react-toastify";
+import ConfirmModal from "@/components/ConfirmModal";
 import { cn } from "@/utils/cn";
 import {
   getBulkServiceDefinition,
@@ -46,6 +55,26 @@ const getBulkMaskedInput = (request) => {
     "[REDACTED]"
   );
 };
+const isRequestRetentionRedacted = (request) =>
+  Boolean(
+    request?.retentionRedacted ||
+      request?.redactedByRetention ||
+      request?.retention?.redacted,
+  );
+const retentionMessageForRequest = (request) =>
+  request?.retention?.message ||
+  "Input and result details were redacted by the retention policy.";
+const copyTextToClipboard = async (text) => {
+  if (
+    typeof navigator !== "undefined" &&
+    navigator.clipboard &&
+    typeof navigator.clipboard.writeText === "function"
+  ) {
+    await navigator.clipboard.writeText(text);
+    return true;
+  }
+  return false;
+};
 const EMPTY_STATS = {
   pending: 0,
   processing: 0,
@@ -88,8 +117,21 @@ export default function StaffQueuePage() {
   const [bulkNote, setBulkNote] = useState("");
   const [bulkError, setBulkError] = useState("");
   const [bulkSubmitting, setBulkSubmitting] = useState(false);
+  const [inputConfirm, setInputConfirm] = useState(null);
+  const [inputAccessLoading, setInputAccessLoading] = useState(false);
+  const [inputAccessError, setInputAccessError] = useState("");
+  const [revealedInput, setRevealedInput] = useState(null);
 
   const isStaff = currentUser?.role === "staff" || currentUser?.role === "admin";
+  const canAccessInputs = (request) => {
+    if (!request || !currentUser) return false;
+    if (currentUser.role === "admin") return true;
+    return Boolean(
+      currentUser.role === "staff" &&
+        request.claimedBy &&
+        String(request.claimedBy) === String(currentUser.id),
+    );
+  };
 
   const loadQueue = useCallback(
     async ({ silent = false } = {}) => {
@@ -151,6 +193,89 @@ export default function StaffQueuePage() {
     } catch (err) {
       toast.error(err?.message || "Failed to claim request.");
     }
+  };
+
+  const requestInputAccess = (request, action) => {
+    if (inputAccessLoading) return;
+    setInputAccessError("");
+    setInputConfirm({ request, action });
+  };
+
+  const closeInputConfirm = () => {
+    if (!inputAccessLoading) setInputConfirm(null);
+  };
+
+  const handleConfirmInputAccess = async () => {
+    if (!inputConfirm || inputAccessLoading) return;
+    const { request, action } = inputConfirm;
+    setInputAccessLoading(true);
+    setInputAccessError("");
+    try {
+      const endpoint =
+        action === "copy"
+          ? `/staff/queue/${request.id}/copy-input`
+          : `/staff/queue/${request.id}/reveal-input`;
+      const response = await post(endpoint, {}, { auth: true });
+      const inputKey =
+        response?.inputKey || request.inputKey || (isBulkRequest(request) ? "trackingId" : "input");
+      const inputs =
+        response?.inputs && typeof response.inputs === "object"
+          ? response.inputs
+          : { [inputKey]: response?.input ?? "" };
+      const input = String(response?.input ?? inputs?.[inputKey] ?? "");
+      if (action === "copy") {
+        const copied = await copyTextToClipboard(input);
+        if (copied) {
+          toast.success(
+            "Full input copied. Copy action was audited and rate limited.",
+          );
+        } else {
+          toast.error(
+            "Copy action was audited, but the clipboard is unavailable in this browser.",
+          );
+        }
+      } else {
+        setRevealedInput({
+          requestId: request.id,
+          reference: request.reference || request.id,
+          serviceId: request.serviceId,
+          isBulk: isBulkRequest(request),
+          inputKey,
+          input,
+          inputs,
+          form: response?.form || null,
+        });
+      }
+    } catch (accessError) {
+      const message =
+        accessError?.message || "Unable to access the full input.";
+      setInputAccessError(message);
+      toast.error(message);
+    } finally {
+      setInputAccessLoading(false);
+      setInputConfirm(null);
+    }
+  };
+
+  const inputAccessLabelFor = (request, key) => {
+    if (isBulkRequest(request)) {
+      const definition = getBulkDefinitionForRequest(request);
+      if (
+        !key ||
+        key === definition?.inputKey ||
+        key === request?.inputKey ||
+        key === "trackingId" ||
+        key === "nin" ||
+        key === "input"
+      ) {
+        return definition?.inputLabel || "Input";
+      }
+    }
+    const service = getServiceById(request?.serviceId);
+    const field = (service?.inputs || []).find(
+      (entry) => (entry.name || entry.key) === key,
+    );
+    return field?.label || key || "Input";
   };
 
   const openBulkCompletion = (request) => {
@@ -393,6 +518,17 @@ export default function StaffQueuePage() {
   const bulkModalRequiresOldTrackingId =
     bulkModalIsRequiredField("oldTrackingId");
 
+  const revealedInputEntries = revealedInput
+    ? Object.entries(revealedInput.inputs || {}).filter(
+        ([, value]) => value !== undefined && value !== null && value !== "",
+      )
+    : [];
+  const inputConfirmLabel = inputConfirm
+    ? isBulkRequest(inputConfirm.request)
+      ? getBulkDefinitionForRequest(inputConfirm.request)?.inputLabel || "input"
+      : "request input"
+    : "input";
+
   return (
     <div className="flex flex-col gap-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
@@ -431,6 +567,15 @@ export default function StaffQueuePage() {
       {error && (
         <div role="alert" className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-400">
           {error}
+        </div>
+      )}
+
+      {inputAccessError && (
+        <div
+          role="alert"
+          className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-400"
+        >
+          {inputAccessError}
         </div>
       )}
 
@@ -516,6 +661,50 @@ export default function StaffQueuePage() {
         </form>
       </div>
 
+      {revealedInput && (
+        <section
+          aria-label="Revealed full input"
+          className="rounded-xl border border-amber-500/40 bg-amber-500/5 p-4"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-ink">
+                Revealed full input
+              </h2>
+              <p className="mt-1 text-xs text-muted">
+                {revealedInput.reference} · Shown on screen only. This reveal
+                was recorded in the audit log.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setRevealedInput(null)}
+              className="inline-flex min-h-8 items-center justify-center rounded-lg border border-line bg-app px-3 text-xs font-medium text-ink transition-colors hover:bg-surface-2"
+            >
+              Hide revealed input
+            </button>
+          </div>
+          <dl className="mt-3 grid gap-2 sm:grid-cols-2">
+            {revealedInputEntries.map(([key, value]) => (
+              <div
+                key={key}
+                className="rounded-xl border border-line bg-surface px-3 py-2"
+              >
+                <dt className="text-[11px] font-semibold uppercase tracking-wide text-muted">
+                  {inputAccessLabelFor(
+                    { serviceId: revealedInput.serviceId, isBulkJob: revealedInput.isBulk },
+                    key,
+                  )}
+                </dt>
+                <dd className="mt-1 break-all font-mono text-sm text-ink">
+                  {typeof value === "object" ? JSON.stringify(value) : String(value)}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        </section>
+      )}
+
       <div className="rounded-xl border border-line bg-surface overflow-hidden">
         <table className="w-full text-sm divide-y divide-line">
           <thead className="bg-surface-2">
@@ -590,6 +779,14 @@ export default function StaffQueuePage() {
                         )}
                       </div>
                     )}
+                    {isRequestRetentionRedacted(req) && (
+                      <p
+                        role="note"
+                        className="mt-1 max-w-[220px] text-[11px] text-amber-500"
+                      >
+                        {retentionMessageForRequest(req)}
+                      </p>
+                    )}
                   </td>
                   <td className="px-4 py-3">
                     {req.claimedBy ? (
@@ -612,39 +809,64 @@ export default function StaffQueuePage() {
                     </span>
                   </td>
                   <td className="px-4 py-3">
-                    {req.status === "pending" && !req.claimedBy && isStaff ? (
-                      <button
-                        type="button"
-                        onClick={() => handleClaim(req.id)}
-                        disabled={loading}
-                        className="h-8 px-3 rounded-lg text-xs font-medium bg-blue-500 text-white hover:bg-blue-600 disabled:opacity-60"
-                      >
-                        Claim
-                      </button>
-                    ) : req.status === "processing" && req.claimedBy === currentUser?.id ? (
-                      <div className="flex gap-1">
+                    <div className="flex flex-col items-start gap-1.5">
+                      {req.status === "pending" && !req.claimedBy && isStaff ? (
                         <button
                           type="button"
-                          onClick={() => handleComplete(req)}
+                          onClick={() => handleClaim(req.id)}
                           disabled={loading}
-                          className="h-8 px-3 rounded-lg text-xs font-medium bg-emerald-500 text-white hover:bg-emerald-600 disabled:opacity-60"
+                          className="h-8 px-3 rounded-lg text-xs font-medium bg-blue-500 text-white hover:bg-blue-600 disabled:opacity-60"
                         >
-                          Complete
+                          Claim
                         </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            handleReject(req.id, { bulk: isBulkRequest(req) })
-                          }
-                          disabled={loading}
-                          className="h-8 px-3 rounded-lg text-xs font-medium bg-rose-500 text-white hover:bg-rose-600 disabled:opacity-60"
-                        >
-                          Mark failed
-                        </button>
-                      </div>
-                    ) : (
-                      <span className="text-xs text-muted">—</span>
-                    )}
+                      ) : req.status === "processing" && req.claimedBy === currentUser?.id ? (
+                        <div className="flex gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleComplete(req)}
+                            disabled={loading}
+                            className="h-8 px-3 rounded-lg text-xs font-medium bg-emerald-500 text-white hover:bg-emerald-600 disabled:opacity-60"
+                          >
+                            Complete
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleReject(req.id, { bulk: isBulkRequest(req) })
+                            }
+                            disabled={loading}
+                            className="h-8 px-3 rounded-lg text-xs font-medium bg-rose-500 text-white hover:bg-rose-600 disabled:opacity-60"
+                          >
+                            Mark failed
+                          </button>
+                        </div>
+                      ) : (
+                        <span className="text-xs text-muted">—</span>
+                      )}
+                      {canAccessInputs(req) &&
+                        !isRequestRetentionRedacted(req) && (
+                          <div className="flex flex-wrap gap-1">
+                            <button
+                              type="button"
+                              onClick={() => requestInputAccess(req, "reveal")}
+                              disabled={inputAccessLoading}
+                              className="inline-flex h-8 items-center justify-center gap-1 rounded-lg border border-line bg-app px-2.5 text-xs font-medium text-ink transition-colors hover:bg-surface-2 disabled:opacity-60"
+                            >
+                              <Eye className="size-3.5" />
+                              Reveal input
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => requestInputAccess(req, "copy")}
+                              disabled={inputAccessLoading}
+                              className="inline-flex h-8 items-center justify-center gap-1 rounded-lg border border-line bg-app px-2.5 text-xs font-medium text-ink transition-colors hover:bg-surface-2 disabled:opacity-60"
+                            >
+                              <Copy className="size-3.5" />
+                              Copy input
+                            </button>
+                          </div>
+                        )}
+                    </div>
                   </td>
                 </tr>
               ))
@@ -976,6 +1198,38 @@ export default function StaffQueuePage() {
             </div>
           </form>
         </div>
+      )}
+
+      {inputConfirm && (
+        <ConfirmModal
+          open={Boolean(inputConfirm)}
+          title={
+            inputConfirm.action === "copy"
+              ? "Copy full input"
+              : "Reveal full input"
+          }
+          tone="danger"
+          confirmLabel={
+            inputConfirm.action === "copy" ? "Copy input" : "Reveal input"
+          }
+          loadingLabel="Working..."
+          loading={inputAccessLoading}
+          onCancel={closeInputConfirm}
+          onConfirm={handleConfirmInputAccess}
+          message={
+            <div className="space-y-2">
+              <p>
+                This {inputConfirm.action === "copy" ? "copies" : "shows"} the
+                full unmasked {inputConfirmLabel} for{" "}
+                {inputConfirm.request?.reference || inputConfirm.request?.id}.
+              </p>
+              <p className="text-xs text-muted">
+                Only the assigned staff member or an admin can access inputs.
+                This action is recorded in the audit log and rate limited.
+              </p>
+            </div>
+          }
+        />
       )}
 
       <div className="mt-4 text-xs text-muted">

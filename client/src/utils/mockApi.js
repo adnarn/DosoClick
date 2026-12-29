@@ -183,6 +183,7 @@ const seedMockBulkJobs = () => {
     claimedAt = null,
     completedAt = null,
     rejectedAt = null,
+    retentionRedacted = false,
   }) => {
     const definition = getMockBulkDefinition(serviceId);
     return {
@@ -210,6 +211,7 @@ const seedMockBulkJobs = () => {
       claimedAt,
       completedAt,
       rejectedAt,
+      retentionRedacted,
     };
   };
   mockBulkJobs = [
@@ -351,14 +353,237 @@ const seedMockBulkJobs = () => {
       claimedAt: iso(1000 * 60 * 60 * 10),
       rejectedAt: iso(1000 * 60 * 60 * 9),
     }),
+    // Old completed record simulating the retention redactor's output.
+    makeSeedJob({
+      id: "mock-bulk-job-10",
+      reference: "NIMC-MOD-DEMO0003",
+      serviceId: "nimc-mod-validation",
+      input: "11122233344",
+      status: "completed",
+      amount: 1500,
+      message: "Retention policy applied.",
+      rawResult: {
+        dateOfBirth: "1980-01-01",
+        message: "Retention policy applied.",
+      },
+      hasSlip: false,
+      slipAvailable: false,
+      createdAt: iso(1000 * 60 * 60 * 24 * 30),
+      updatedAt: iso(1000 * 60 * 60 * 24 * 29),
+      claimedAt: iso(1000 * 60 * 60 * 24 * 30),
+      completedAt: iso(1000 * 60 * 60 * 24 * 29),
+      retentionRedacted: true,
+    }),
   ];
-  mockBulkSequence = 9;
+  mockBulkSequence = 10;
+};
+
+const MOCK_RETENTION_REDACTION_MESSAGE =
+  "Input and result details were redacted by the retention policy and can no longer be revealed.";
+
+const isMockBulkJobRetentionRedacted = (job) =>
+  Boolean(job?.retentionRedacted || job?.redactedByRetention);
+
+const mockBulkInputRedacted = (job) =>
+  Boolean(job?.inputRedacted) || isMockBulkJobRetentionRedacted(job);
+
+const mockBulkResultRedacted = (job) =>
+  Boolean(job?.resultRedacted) || isMockBulkJobRetentionRedacted(job);
+
+const maskMockBulkResult = (serviceId, result) => {
+  if (!result) return null;
+  const definition = getMockBulkDefinition(serviceId);
+  const output = { ...result };
+  for (const field of definition?.resultFields || []) {
+    const value = output[field.key];
+    if (value !== undefined && value !== null && value !== "") {
+      output[field.key] = maskDemoIdentifier(value);
+    }
+  }
+  return output;
+};
+
+const redactMockBulkResult = (serviceId, result) => {
+  if (!result) return null;
+  const definition = getMockBulkDefinition(serviceId);
+  const output = { ...result };
+  for (const field of definition?.resultFields || []) {
+    const value = output[field.key];
+    if (value !== undefined && value !== null && value !== "") {
+      output[field.key] = "[REDACTED]";
+    }
+  }
+  return output;
+};
+
+const mockBulkRetentionMessageFor = (job) => {
+  const label =
+    job.inputKey === "trackingId"
+      ? "tracking ID"
+      : job.inputKey === "nin"
+        ? "NIN"
+        : "input";
+  return `The ${label} was redacted by the retention policy and can no longer be revealed.`;
+};
+
+const findMockBulkJob = (id) => {
+  const job = mockBulkJobs.find((entry) => entry.id === id);
+  if (!job) {
+    throw new ApiError({
+      status: 404,
+      code: "JOB_NOT_FOUND",
+      message: "Bulk job not found.",
+    });
+  }
+  return job;
+};
+
+const throwIfMockInputRedacted = (job) => {
+  if (mockBulkInputRedacted(job)) {
+    throw new ApiError({
+      status: 409,
+      code: "REDACTED_BY_RETENTION",
+      message: mockBulkRetentionMessageFor(job),
+    });
+  }
+};
+
+const assertMockJobFullResultAccess = (job) => {
+  if (mockBulkInputRedacted(job) || mockBulkResultRedacted(job)) {
+    throw new ApiError({
+      status: 409,
+      code: "REDACTED_BY_RETENTION",
+      message: mockBulkRetentionMessageFor(job),
+    });
+  }
+  if (job.status !== "completed") {
+    throw new ApiError({
+      status: 409,
+      code: "RESULT_NOT_AVAILABLE",
+      message: "Only completed jobs have successful results to reveal or copy.",
+    });
+  }
+};
+
+const rawMockBulkResult = (job) => {
+  const result = job.rawResult || job.result || {};
+  return result && typeof result === "object" ? result : {};
+};
+
+const mockFullResultFields = (serviceId) =>
+  (getMockBulkDefinition(serviceId)?.resultFields || []).map(
+    (field) => field.key,
+  );
+
+const mockFullValue = (job, fieldKeys) => {
+  const result = rawMockBulkResult(job);
+  const fullResult = { ...result };
+  for (const key of fieldKeys) {
+    if (fullResult[key] !== undefined && fullResult[key] !== null) {
+      fullResult[key] = String(fullResult[key]);
+    }
+  }
+  return {
+    inputKey: job.inputKey || getMockBulkDefinition(job.serviceId)?.inputKey || "trackingId",
+    input: String(job.input ?? ""),
+    result: fullResult,
+    fieldKeys,
+  };
+};
+
+const csvEscapeMock = (value) => {
+  const text =
+    value === undefined || value === null ? "" : String(value);
+  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+};
+
+const buildMockFullCsv = (serviceId, jobs) => {
+  const isValidation =
+    serviceId === "nimc-nin-validation" || serviceId === "nimc-mod-validation";
+  const isIpe = serviceId === "nimc-ipe-clearance";
+  const rows = jobs.map((job, index) => {
+    const fieldKeys = mockFullResultFields(serviceId);
+    const values = mockFullValue(job, fieldKeys);
+    const result = values.result || {};
+    const message = job.rejectionReason || result.message || job.message || "";
+    const date = job.completedAt || job.createdAt || "";
+    if (isValidation) {
+      return [
+        index + 1,
+        values.input,
+        "Completed",
+        result.dateOfBirth || "",
+        message,
+        date,
+      ];
+    }
+    if (isIpe) {
+      return [
+        index + 1,
+        values.input,
+        "Completed",
+        result.oldTrackingId || "",
+        result.nin || "",
+        message,
+        date,
+      ];
+    }
+    return [
+      job.reference || "",
+      job.serviceName || "",
+      values.input,
+      "Completed",
+      Number(job.amount) || 0,
+      job.currency || "NGN",
+      result.name || "",
+      result.nin || "",
+      message,
+      job.fileReference || job.hasSlip || job.slipAvailable ? "Yes" : "No",
+      job.createdAt || "",
+      job.updatedAt || "",
+    ];
+  });
+  const headers = isValidation
+    ? ["S/N", "NIN", "Status", "DOB", "Message", "Date / time"]
+    : isIpe
+      ? [
+          "S/N",
+          "Input",
+          "Status",
+          "Old tracking ID",
+          "NIN",
+          "Message",
+          "Date / time",
+        ]
+      : [
+          "Reference",
+          "Service",
+          "Tracking ID",
+          "Status",
+          "Amount",
+          "Currency",
+          "Name",
+          "NIN",
+          "Message",
+          "Slip available",
+          "Created at",
+          "Updated at",
+        ];
+  return [headers, ...rows]
+    .map((row) => row.map(csvEscapeMock).join(","))
+    .join("\r\n");
 };
 
 const serializeMockBulkJob = (job) => {
   const definition = getMockBulkDefinition(job.serviceId);
   const inputKey = job.inputKey || definition?.inputKey || "trackingId";
-  const masked = maskDemoIdentifier(job.input);
+  const inputRedacted = mockBulkInputRedacted(job);
+  const resultRedacted = mockBulkResultRedacted(job);
+  const retentionRedacted = inputRedacted || resultRedacted;
+  const masked = inputRedacted ? "[REDACTED]" : maskDemoIdentifier(job.input);
+  const result = resultRedacted
+    ? redactMockBulkResult(job.serviceId, job.result || job.rawResult)
+    : job.result || maskMockBulkResult(job.serviceId, job.rawResult);
   return {
     id: job.id,
     requestId: job.requestId,
@@ -375,12 +600,22 @@ const serializeMockBulkJob = (job) => {
     maskedTrackingId: masked,
     maskedInputs: { [inputKey]: masked },
     ...(inputKey === "nin" ? { ninMasked: masked } : {}),
+    inputRedacted,
+    resultRedacted,
+    retentionRedacted,
+    redactedByRetention: retentionRedacted,
+    retention: {
+      redacted: retentionRedacted,
+      inputRedacted,
+      resultRedacted,
+      message: retentionRedacted ? MOCK_RETENTION_REDACTION_MESSAGE : null,
+    },
     amount: job.amount,
     currency: job.currency,
     message: job.message,
     rejectionReason: job.rejectionReason,
     refundReference: job.refundReference,
-    result: job.result,
+    result,
     hasSlip: job.hasSlip,
     slipAvailable: job.slipAvailable,
     slipFee: job.slipFeeChargedAt
@@ -1838,6 +2073,119 @@ export async function mockRequest(endpoint, options = {}) {
     return response;
   }
 
+  const bulkFullRevealMatch = path.match(
+    /^\/bulk-jobs\/([^/]+)\/reveal(?:-result)?$/,
+  );
+  if (bulkFullRevealMatch && method === "POST") {
+    const job = findMockBulkJob(bulkFullRevealMatch[1]);
+    assertMockJobFullResultAccess(job);
+    const fieldKeys = mockFullResultFields(job.serviceId);
+    const values = mockFullValue(job, fieldKeys);
+    return {
+      success: true,
+      jobId: job.id,
+      inputKey: values.inputKey,
+      input: values.input,
+      result: values.result,
+      fields: fieldKeys,
+    };
+  }
+
+  const bulkFullCopyJobMatch = path.match(
+    /^\/bulk-jobs\/([^/]+)\/copy-successful-full$/,
+  );
+  if (bulkFullCopyJobMatch && method === "POST") {
+    const job = findMockBulkJob(bulkFullCopyJobMatch[1]);
+    assertMockJobFullResultAccess(job);
+    const fieldKeys = mockFullResultFields(job.serviceId);
+    const values = mockFullValue(job, fieldKeys);
+    const line = [values.input, ...fieldKeys.map((key) => values.result?.[key] ?? "")]
+      .map((value) => String(value ?? ""))
+      .join("\t");
+    return {
+      success: true,
+      jobId: job.id,
+      count: 1,
+      inputKey: values.inputKey,
+      input: values.input,
+      result: values.result,
+      ...Object.fromEntries(fieldKeys.map((key) => [key, values.result?.[key] ?? ""])),
+      text: line,
+    };
+  }
+
+  if (path === "/bulk-jobs/copy-successful-full" && method === "POST") {
+    const payload = parseRequestBody(options.body);
+    const serviceId = payload.serviceId || BULK_DEMO_SERVICE_ID;
+    const service = getServiceById(serviceId);
+    const definition = getMockBulkDefinition(serviceId);
+    if (
+      !service ||
+      !definition ||
+      !isServiceAvailable(service, buildMockServiceAvailability())
+    ) {
+      throw new ApiError({
+        status: 403,
+        code: "NIMC_LICENCE_REQUIRED",
+        message: "Requires NIMC licence. This service is locked on the server.",
+      });
+    }
+    const completed = mockBulkJobs
+      .filter((job) => job.serviceId === serviceId && job.status === "completed")
+      .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+    for (const job of completed) {
+      assertMockJobFullResultAccess(job);
+    }
+    const fieldKeys = mockFullResultFields(serviceId);
+    const text = completed
+      .map((job) => {
+        const values = mockFullValue(job, fieldKeys);
+        return [values.input, ...fieldKeys.map((key) => values.result?.[key] ?? "")]
+          .map((value) => String(value ?? ""))
+          .join("\t");
+      })
+      .join("\n");
+    return { success: true, serviceId, count: completed.length, text };
+  }
+
+  if (
+    path === "/bulk-jobs/export-successful-full" &&
+    (method === "POST" || method === "GET")
+  ) {
+    const payload = parseRequestBody(options.body);
+    const query = new URLSearchParams(String(endpoint).split("?")[1] || "");
+    const serviceId =
+      payload.serviceId || query.get("serviceId") || BULK_DEMO_SERVICE_ID;
+    const service = getServiceById(serviceId);
+    const definition = getMockBulkDefinition(serviceId);
+    if (
+      !service ||
+      !definition ||
+      !isServiceAvailable(service, buildMockServiceAvailability())
+    ) {
+      throw new ApiError({
+        status: 403,
+        code: "NIMC_LICENCE_REQUIRED",
+        message: "Requires NIMC licence. This service is locked on the server.",
+      });
+    }
+    const completed = mockBulkJobs
+      .filter((job) => job.serviceId === serviceId && job.status === "completed")
+      .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+    for (const job of completed) {
+      assertMockJobFullResultAccess(job);
+    }
+    return {
+      success: true,
+      serviceId,
+      count: completed.length,
+      csv: buildMockFullCsv(serviceId, completed),
+      filename: `${serviceId}-successful-full-${new Date()
+        .toISOString()
+        .slice(0, 10)}.csv`,
+    };
+  }
+
   if (path === "/bulk-jobs/copy-successful" && method === "POST") {
     const payload = parseRequestBody(options.body);
     const serviceId = payload.serviceId || BULK_DEMO_SERVICE_ID;
@@ -2002,6 +2350,37 @@ export async function mockRequest(endpoint, options = {}) {
       inputKey,
       input,
       ...(inputKey === "trackingId" ? { trackingId: input } : {}),
+      job: serializeMockBulkJob(job),
+    };
+  }
+
+  const bulkInputAccessMatch = path.match(
+    /^\/admin\/bulk-jobs\/([^/]+)\/(reveal-input|copy-input)$/,
+  );
+  if (
+    bulkInputAccessMatch &&
+    (method === "POST" || method === "GET")
+  ) {
+    const job = findMockBulkJob(bulkInputAccessMatch[1]);
+    throwIfMockInputRedacted(job);
+    const definition = getMockBulkDefinition(job.serviceId);
+    const inputKey = job.inputKey || definition?.inputKey || "trackingId";
+    const input = String(job.input ?? "");
+    const inputs = { [inputKey]: input };
+    if (bulkInputAccessMatch[2] === "copy-input") {
+      return {
+        success: true,
+        inputKey,
+        input,
+        inputs,
+        ...(inputKey === "trackingId" ? { trackingId: input } : {}),
+      };
+    }
+    return {
+      success: true,
+      inputKey,
+      input,
+      inputs,
       job: serializeMockBulkJob(job),
     };
   }

@@ -5,6 +5,7 @@ import { z } from "zod";
 
 import { asyncHandler } from "../middleware/asyncHandler.js";
 import { createAuthenticate } from "../middleware/auth.js";
+import { createSensitiveAccessLimiter } from "../middleware/rateLimit.js";
 import {
   isNimcService,
   isServiceEnabled,
@@ -18,13 +19,17 @@ import { toObjectId, toObjectIdString } from "../utils/ids.js";
 import {
   checkBulkJobStatus,
   copySuccessfulBulkJobs,
+  copySuccessfulFullBulkJob,
+  copySuccessfulFullBulkJobs,
   ensureSlipAccess,
+  exportSuccessfulFullCsv,
   findOwnedBulkJob,
   getBulkJobStats,
   getBulkService,
   getSlipFeeForService,
   listBulkJobs,
   resolveSlipFilePath,
+  revealBulkJobResult,
   serializeBulkJob,
   submitBulkJobs,
   verifyBulkSlipSignature,
@@ -115,6 +120,29 @@ export const createBulkJobsRouter = (deps) => {
   const { db, client, config, logger, catalogue, emailAdapter } = deps;
   const authenticate = createAuthenticate({ db, config });
   const router = Router();
+  const ownerCopySuccessfulLimiter = createSensitiveAccessLimiter(config, {
+    scope: "owner-copy-successful",
+  });
+  const ownerFullCopyLimiter = createSensitiveAccessLimiter(config, {
+    scope: "owner-copy-successful-full",
+  });
+  const ownerFullExportLimiter = createSensitiveAccessLimiter(config, {
+    scope: "owner-export-successful-full",
+  });
+  const ownerRevealLimiter = createSensitiveAccessLimiter(config, {
+    scope: "owner-result-reveal",
+  });
+  const assertBulkServiceAvailable = (service) => {
+    if (
+      isNimcService(service) &&
+      !isServiceEnabled(service, config.enabledNimcServices)
+    ) {
+      throw forbidden(
+        "NIMC_LICENCE_REQUIRED",
+        "Requires NIMC licence. This NIMC service is not enabled on this server.",
+      );
+    }
+  };
 
   // ---- Public signed slip file download ----
   // The job owner first requests a short-lived signed URL via an authenticated
@@ -259,6 +287,7 @@ export const createBulkJobsRouter = (deps) => {
 
   router.post(
     "/copy-successful",
+    ownerCopySuccessfulLimiter,
     asyncHandler(async (req, res) => {
       const parsed = copySuccessfulSchema.safeParse(req.body || {});
       if (!parsed.success) {
@@ -290,6 +319,77 @@ export const createBulkJobsRouter = (deps) => {
       });
       res.status(200).json({ success: true, ...result });
     }),
+  );
+
+  router.post(
+    "/copy-successful-full",
+    ownerFullCopyLimiter,
+    asyncHandler(async (req, res) => {
+      const parsed = copySuccessfulSchema.safeParse(req.body || {});
+      if (!parsed.success) {
+        throw badRequest("VALIDATION_ERROR", "Invalid copy request payload.");
+      }
+      const userId = toObjectId(req.user.id);
+      if (!userId) {
+        throw badRequest("INVALID_USER", "Invalid authenticated user.");
+      }
+      const { serviceId } = parsed.data;
+      const { service, config: bulkConfig } = findServiceForRequest(
+        catalogue,
+        serviceId,
+      );
+      assertBulkServiceAvailable(service);
+      const result = await copySuccessfulFullBulkJobs({
+        db,
+        actor: req.user,
+        serviceId,
+        config,
+        bulkConfig,
+      });
+      res.status(200).json({ success: true, ...result });
+    }),
+  );
+
+  const handleFullSuccessfulExport = async (req, res) => {
+    const rawServiceId =
+      req.method === "GET"
+        ? req.query.serviceId || req.query.service
+        : req.body?.serviceId;
+    const parsed = copySuccessfulSchema.safeParse({
+      serviceId: rawServiceId,
+    });
+    if (!parsed.success) {
+      throw badRequest("VALIDATION_ERROR", "Invalid export request payload.");
+    }
+    const userId = toObjectId(req.user.id);
+    if (!userId) {
+      throw badRequest("INVALID_USER", "Invalid authenticated user.");
+    }
+    const { serviceId } = parsed.data;
+    const { service, config: bulkConfig } = findServiceForRequest(
+      catalogue,
+      serviceId,
+    );
+    assertBulkServiceAvailable(service);
+    const result = await exportSuccessfulFullCsv({
+      db,
+      actor: req.user,
+      serviceId,
+      config,
+      bulkConfig,
+    });
+    res.status(200).json({ success: true, ...result });
+  };
+
+  router.post(
+    "/export-successful-full",
+    ownerFullExportLimiter,
+    asyncHandler(handleFullSuccessfulExport),
+  );
+  router.get(
+    "/export-successful-full",
+    ownerFullExportLimiter,
+    asyncHandler(handleFullSuccessfulExport),
   );
 
   router.post(
@@ -444,6 +544,54 @@ export const createBulkJobsRouter = (deps) => {
         success: true,
         job: serializeBulkJob(job, { slipFee }),
       });
+    }),
+  );
+
+  const handleOwnerReveal = async (req, res) => {
+    const job = await findOwnedBulkJob({
+      db,
+      userId: req.user.id,
+      jobId: req.params.id,
+    });
+    const entry = getBulkService(catalogue, job.serviceId);
+    const result = await revealBulkJobResult({
+      db,
+      actor: req.user,
+      job,
+      config,
+      bulkConfig: entry?.config,
+    });
+    res.status(200).json({ success: true, ...result });
+  };
+  router.post(
+    "/:id/reveal",
+    ownerRevealLimiter,
+    asyncHandler(handleOwnerReveal),
+  );
+  router.post(
+    "/:id/reveal-result",
+    ownerRevealLimiter,
+    asyncHandler(handleOwnerReveal),
+  );
+
+  router.post(
+    "/:id/copy-successful-full",
+    ownerFullCopyLimiter,
+    asyncHandler(async (req, res) => {
+      const job = await findOwnedBulkJob({
+        db,
+        userId: req.user.id,
+        jobId: req.params.id,
+      });
+      const entry = getBulkService(catalogue, job.serviceId);
+      const result = await copySuccessfulFullBulkJob({
+        db,
+        actor: req.user,
+        job,
+        config,
+        bulkConfig: entry?.config,
+      });
+      res.status(200).json({ success: true, ...result });
     }),
   );
 

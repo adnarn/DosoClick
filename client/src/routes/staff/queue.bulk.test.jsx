@@ -1,6 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
+import { toast } from "react-toastify";
 
 import StaffQueuePage from "./queue";
 
@@ -88,6 +96,7 @@ const chooseFile = (input, file) => {
 afterEach(() => {
   vi.clearAllMocks();
   vi.restoreAllMocks();
+  delete navigator.clipboard;
   state.api = null;
   state.user = null;
 });
@@ -468,5 +477,208 @@ describe("staff queue bulk job handling", () => {
         { auth: true },
       );
     });
+  });
+
+  it("lets the assigned staff member reveal and copy the full bulk input behind confirmations", async () => {
+    const rawInput = "TRACK123456";
+    const post = vi.fn(async (endpoint) => {
+      if (endpoint === "/staff/queue/bulk-job-1/reveal-input") {
+        return {
+          success: true,
+          inputKey: "trackingId",
+          input: rawInput,
+          inputs: { trackingId: rawInput },
+        };
+      }
+      if (endpoint === "/staff/queue/bulk-job-1/copy-input") {
+        return {
+          success: true,
+          inputKey: "trackingId",
+          input: rawInput,
+          inputs: { trackingId: rawInput },
+        };
+      }
+      return { success: true };
+    });
+    setupApi({ post });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    renderQueue();
+    expect(await screen.findByText("AB***23")).toBeTruthy();
+    expect(screen.queryByText(rawInput)).toBeNull();
+
+    // Cancelling sends no reveal request.
+    fireEvent.click(screen.getByRole("button", { name: "Reveal input" }));
+    let dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByRole("heading", { name: "Reveal full input" }),
+    ).toBeTruthy();
+    expect(
+      within(dialog).getByText(/recorded in the audit log and rate limited/i),
+    ).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(post).not.toHaveBeenCalled();
+
+    // Confirmed reveal shows the full input on screen only.
+    fireEvent.click(screen.getByRole("button", { name: "Reveal input" }));
+    dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Reveal input" }));
+    await waitFor(() => {
+      expect(post).toHaveBeenCalledWith(
+        "/staff/queue/bulk-job-1/reveal-input",
+        {},
+        { auth: true },
+      );
+    });
+    const revealed = await screen.findByRole("region", {
+      name: "Revealed full input",
+    });
+    expect(within(revealed).getByText(rawInput)).toBeTruthy();
+    expect(within(revealed).getByText("Tracking ID")).toBeTruthy();
+    fireEvent.click(
+      within(revealed).getByRole("button", { name: "Hide revealed input" }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("region", { name: "Revealed full input" }),
+      ).toBeNull(),
+    );
+
+    // Full copy writes the unmasked input to the clipboard.
+    fireEvent.click(screen.getByRole("button", { name: "Copy input" }));
+    dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByRole("heading", { name: "Copy full input" }),
+    ).toBeTruthy();
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Copy input" }),
+    );
+    await waitFor(() => {
+      expect(post).toHaveBeenCalledWith(
+        "/staff/queue/bulk-job-1/copy-input",
+        {},
+        { auth: true },
+      );
+    });
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(rawInput));
+    expect(toast.success).toHaveBeenCalledWith(
+      expect.stringMatching(/Full input copied\. Copy action was audited/),
+    );
+  });
+
+  it("hides input access buttons from unassigned staff, clickable only when assigned or admin", async () => {
+    setupApi({
+      requests: [
+        bulkRequest({
+          id: "bulk-unassigned",
+          claimedBy: "staff-2",
+        }),
+        bulkRequest({
+          id: "bulk-pending",
+          status: "pending",
+          claimedBy: null,
+        }),
+      ],
+    });
+    renderQueue();
+    expect((await screen.findAllByText("Bulk job")).length).toBe(2);
+    expect(screen.queryByRole("button", { name: "Reveal input" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Copy input" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Complete" })).toBeNull();
+  });
+
+  it("lets admins reveal inputs on bulk jobs they are not assigned to", async () => {
+    const rawNin = "12345678901";
+    const post = vi.fn(async () => ({
+      success: true,
+      inputKey: "nin",
+      input: rawNin,
+      inputs: { nin: rawNin },
+    }));
+    setupApi({
+      post,
+      requests: [
+        bulkRequest({
+          id: "bulk-val-1",
+          serviceId: "nimc-nin-validation",
+          serviceName: "NIN Validation",
+          claimedBy: "staff-2",
+          inputKey: "nin",
+          inputMasked: "12*******01",
+          maskedInput: "12*******01",
+          maskedInputs: { nin: "12*******01" },
+        }),
+      ],
+    });
+    state.user = { currentUser: { id: "admin-1", role: "admin" } };
+    renderQueue();
+    expect(await screen.findByText("NIN Validation")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Reveal input" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Reveal input" }));
+    await waitFor(() => {
+      expect(post).toHaveBeenCalledWith(
+        "/staff/queue/bulk-val-1/reveal-input",
+        {},
+        { auth: true },
+      );
+    });
+    const revealed = await screen.findByRole("region", {
+      name: "Revealed full input",
+    });
+    expect(within(revealed).getByText(rawNin)).toBeTruthy();
+  });
+
+  it("shows retention messages instead of input buttons and surfaces access errors", async () => {
+    const retentionMessage =
+      "The tracking ID was redacted by the retention policy and can no longer be revealed.";
+    setupApi({
+      requests: [
+        bulkRequest({
+          id: "bulk-redacted",
+          inputRedacted: true,
+          retentionRedacted: true,
+          redactedByRetention: true,
+          inputMasked: "[REDACTED]",
+          maskedInputs: { trackingId: "[REDACTED]" },
+          retention: {
+            redacted: true,
+            inputRedacted: true,
+            resultRedacted: false,
+            message: retentionMessage,
+          },
+        }),
+      ],
+    });
+    renderQueue();
+    expect(await screen.findByText(retentionMessage)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Reveal input" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Copy input" })).toBeNull();
+
+    cleanup();
+    const errorMessage =
+      "The tracking ID was redacted by the retention policy and can no longer be revealed.";
+    const post = vi.fn(async () => {
+      const error = new Error(errorMessage);
+      error.status = 409;
+      error.code = "REDACTED_BY_RETENTION";
+      throw error;
+    });
+    setupApi({ post });
+    renderQueue();
+    await screen.findByText("AB***23");
+    fireEvent.click(screen.getByRole("button", { name: "Reveal input" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Reveal input" }));
+    expect(await screen.findByRole("alert")).toHaveProperty(
+      "textContent",
+      errorMessage,
+    );
+    expect(toast.error).toHaveBeenCalledWith(errorMessage);
   });
 });

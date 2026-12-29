@@ -83,6 +83,7 @@ export const redactExpiredSensitiveInputs = async (
       _id: 1,
       createdAt: 1,
       completedAt: 1,
+      requestType: 1,
       resultType: 1,
       maskedInputs: 1,
       result: 1,
@@ -119,14 +120,16 @@ export const redactExpiredSensitiveInputs = async (
       }
     }
 
-    let nextResult;
+    let nextResult =
+      doc.result && typeof doc.result === "object" ? { ...doc.result } : null;
     let resultChanged = false;
     if (
       doc.resultType === "pin" &&
       doc.completedAt &&
-      new Date(doc.completedAt) <= pinCutoff
+      new Date(doc.completedAt) <= pinCutoff &&
+      nextResult
     ) {
-      nextResult = { ...doc.result };
+      let pinResultChanged = false;
       for (const fieldName of ["pin", "serial"]) {
         const value = nextResult[fieldName];
         if (
@@ -141,12 +144,51 @@ export const redactExpiredSensitiveInputs = async (
             redacted: true,
             masked: "[REDACTED]",
           };
-          resultChanged = true;
+          pinResultChanged = true;
         }
       }
-      if (resultChanged) {
+      if (pinResultChanged) {
+        resultChanged = true;
         update.result = nextResult;
         update.pinResultRedactedAt = now;
+      }
+    }
+
+    if (
+      doc.requestType === "bulk_job" &&
+      doc.createdAt &&
+      new Date(doc.createdAt) <= cutoff &&
+      nextResult
+    ) {
+      let bulkResultChanged = false;
+      for (const fieldName of [
+        "name",
+        "nin",
+        "firstName",
+        "lastName",
+        "dateOfBirth",
+        "oldTrackingId",
+      ]) {
+        const value = nextResult[fieldName];
+        if (
+          value &&
+          typeof value === "object" &&
+          value.encrypted &&
+          !value.redacted &&
+          (value.iv || value.data || value.authTag)
+        ) {
+          nextResult[fieldName] = {
+            encrypted: true,
+            redacted: true,
+            masked: "[REDACTED]",
+          };
+          bulkResultChanged = true;
+        }
+      }
+      if (bulkResultChanged) {
+        resultChanged = true;
+        update.result = nextResult;
+        update.bulkResultRedactedAt = now;
       }
     }
 

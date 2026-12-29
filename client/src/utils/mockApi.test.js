@@ -275,6 +275,213 @@ describe("mock dashboard data", () => {
     expect(pendingResultCopy.code).toBe("RESULT_NOT_AVAILABLE");
   });
 
+  it("mirrors owner full-value reveal, copy, and full CSV plus admin full input access and retention redaction", async () => {
+    resetMockState();
+    setMockEnabledNimcServices([
+      "nimc-nin-personalization",
+      "nimc-nin-validation",
+      "nimc-mod-validation",
+      "nimc-ipe-clearance",
+    ]);
+
+    // Default lists stay masked and expose explicit non-redacted retention flags.
+    const list = await mockRequest(
+      "/bulk-jobs?serviceId=nimc-nin-personalization&limit=100",
+    );
+    const completed = list.jobs.find((job) => job.id === "mock-bulk-job-1");
+    expect(completed).toBeTruthy();
+    expect(completed.inputMasked).toContain("*");
+    expect(completed.result.name).toContain("*");
+    expect(completed.result.nin).toContain("*");
+    expect(completed.inputRedacted).toBe(false);
+    expect(completed.resultRedacted).toBe(false);
+    expect(completed.retentionRedacted).toBe(false);
+    expect(completed.redactedByRetention).toBe(false);
+    expect(completed.retention).toEqual({
+      redacted: false,
+      inputRedacted: false,
+      resultRedacted: false,
+      message: null,
+    });
+    const listText = JSON.stringify(list);
+    expect(listText).not.toContain("DEMO123456");
+    expect(listText).not.toContain("Adaeze Okafor");
+    expect(listText).not.toContain("12345678901");
+
+    // Owner reveal returns the full values, including via the alias route.
+    const reveal = await mockRequest("/bulk-jobs/mock-bulk-job-1/reveal", {
+      method: "POST",
+    });
+    expect(reveal).toMatchObject({
+      inputKey: "trackingId",
+      input: "DEMO123456",
+      fields: ["name", "nin"],
+    });
+    expect(reveal.result).toMatchObject({
+      name: "Adaeze Okafor",
+      nin: "12345678901",
+      message: "Official slip ready.",
+    });
+    const revealAlias = await mockRequest(
+      "/bulk-jobs/mock-bulk-job-4/reveal-result",
+      { method: "POST" },
+    );
+    expect(revealAlias.input).toBe("12345678901");
+    expect(revealAlias.result.dateOfBirth).toBe("1990-05-14");
+    expect(revealAlias.fields).toEqual(["dateOfBirth"]);
+
+    // Only completed jobs can be revealed or copied in full.
+    const pendingReveal = await mockRequest(
+      "/bulk-jobs/mock-bulk-job-2/reveal",
+      { method: "POST" },
+    ).catch((error) => error);
+    expect(pendingReveal.status).toBe(409);
+    expect(pendingReveal.code).toBe("RESULT_NOT_AVAILABLE");
+    const missing = await mockRequest("/bulk-jobs/missing-job/reveal", {
+      method: "POST",
+    }).catch((error) => error);
+    expect(missing.status).toBe(404);
+
+    // Owner per-job and service-level full copies.
+    const fullLine = ["DEMO123456", "Adaeze Okafor", "12345678901"].join("\t");
+    const copyJob = await mockRequest(
+      "/bulk-jobs/mock-bulk-job-1/copy-successful-full",
+      { method: "POST" },
+    );
+    expect(copyJob).toMatchObject({
+      input: "DEMO123456",
+      name: "Adaeze Okafor",
+      nin: "12345678901",
+      text: fullLine,
+    });
+    const copyService = await mockRequest("/bulk-jobs/copy-successful-full", {
+      method: "POST",
+      body: { serviceId: "nimc-nin-validation" },
+    });
+    expect(copyService.count).toBe(1);
+    expect(copyService.text).toBe("12345678901\t1990-05-14");
+
+    // Owner full-value CSV (POST and GET).
+    const exportPost = await mockRequest(
+      "/bulk-jobs/export-successful-full",
+      {
+        method: "POST",
+        body: { serviceId: "nimc-nin-validation" },
+      },
+    );
+    expect(exportPost.count).toBe(1);
+    expect(exportPost.csv).toContain(
+      "S/N,NIN,Status,DOB,Message,Date / time",
+    );
+    expect(exportPost.csv).toContain(
+      "1,12345678901,Completed,1990-05-14,Record validated.",
+    );
+    expect(exportPost.filename).toMatch(
+      /^nimc-nin-validation-successful-full-\d{4}-\d{2}-\d{2}\.csv$/,
+    );
+    const exportGet = await mockRequest(
+      "/bulk-jobs/export-successful-full?serviceId=nimc-nin-personalization",
+      { method: "GET" },
+    );
+    expect(exportGet.count).toBe(1);
+    expect(exportGet.csv).toContain(
+      "Reference,Service,Tracking ID,Status,Amount,Currency,Name,NIN,Message,Slip available,Created at,Updated at",
+    );
+    expect(exportGet.csv).toContain(
+      "DEMO123456,Completed,5000,NGN,Adaeze Okafor,12345678901",
+    );
+    expect(exportGet.csv).not.toContain("DEMO789012");
+
+    // Admin full-input routes bypass the masked copy routes and keep jobs masked.
+    const adminReveal = await mockRequest(
+      "/admin/bulk-jobs/mock-bulk-job-6/reveal-input",
+      { method: "POST" },
+    );
+    expect(adminReveal).toMatchObject({
+      inputKey: "input",
+      input: "IPE1234567890AB",
+      inputs: { input: "IPE1234567890AB" },
+    });
+    expect(JSON.stringify(adminReveal.job)).not.toContain("IPE1234567890AB");
+    expect(JSON.stringify(adminReveal.job)).not.toContain("TRK123456789");
+    expect(JSON.stringify(adminReveal.job)).not.toContain("12345678901");
+    const adminCopy = await mockRequest(
+      "/admin/bulk-jobs/mock-bulk-job-4/copy-input",
+      { method: "GET" },
+    );
+    expect(adminCopy).toMatchObject({
+      inputKey: "nin",
+      input: "12345678901",
+      inputs: { nin: "12345678901" },
+    });
+    // Masked admin copy-tracking-id contract remains unchanged for IPE.
+    const adminMaskedCopy = await mockRequest(
+      "/admin/bulk-jobs/mock-bulk-job-6/copy-tracking-id",
+      { method: "POST" },
+    );
+    expect(adminMaskedCopy.input).toBe(adminReveal.job.inputMasked);
+    expect(adminMaskedCopy.input).not.toBe("IPE1234567890AB");
+    expect(adminMaskedCopy.input).not.toContain("IPE1234567890AB");
+
+    // Retention-redacted seed record is flagged, masked, and refuses full access.
+    const redactedList = await mockRequest(
+      "/bulk-jobs?serviceId=nimc-mod-validation&limit=100",
+    );
+    const redacted = redactedList.jobs.find(
+      (job) => job.id === "mock-bulk-job-10",
+    );
+    expect(redacted).toBeTruthy();
+    expect(redacted.inputMasked).toBe("[REDACTED]");
+    expect(redacted.result.dateOfBirth).toBe("[REDACTED]");
+    expect(redacted.inputRedacted).toBe(true);
+    expect(redacted.resultRedacted).toBe(true);
+    expect(redacted.retentionRedacted).toBe(true);
+    expect(redacted.redactedByRetention).toBe(true);
+    expect(redacted.retention).toMatchObject({
+      redacted: true,
+      inputRedacted: true,
+      resultRedacted: true,
+    });
+    expect(redacted.retention.message).toMatch(
+      /redacted by the retention policy/i,
+    );
+    const redactedListText = JSON.stringify(redactedList);
+    expect(redactedListText).not.toContain("11122233344");
+    expect(redactedListText).not.toContain("1980-01-01");
+
+    const expectRetentionConflict = (response) => {
+      expect(response.status).toBe(409);
+      expect(response.code).toBe("REDACTED_BY_RETENTION");
+      expect(response.message).toMatch(/redacted by the retention policy/i);
+    };
+    expectRetentionConflict(
+      await mockRequest("/bulk-jobs/mock-bulk-job-10/reveal", {
+        method: "POST",
+      }).catch((error) => error),
+    );
+    expectRetentionConflict(
+      await mockRequest("/bulk-jobs/mock-bulk-job-10/copy-successful-full", {
+        method: "POST",
+      }).catch((error) => error),
+    );
+    expectRetentionConflict(
+      await mockRequest("/bulk-jobs/export-successful-full", {
+        method: "POST",
+        body: { serviceId: "nimc-mod-validation" },
+      }).catch((error) => error),
+    );
+    expectRetentionConflict(
+      await mockRequest("/admin/bulk-jobs/mock-bulk-job-10/reveal-input", {
+        method: "POST",
+      }).catch((error) => error),
+    );
+    expectRetentionConflict(
+      await mockRequest("/admin/bulk-jobs/mock-bulk-job-10/copy-input", {
+        method: "GET",
+      }).catch((error) => error),
+    );
+  });
+
   it("uses only obviously fake reserved-account data in mock mode", async () => {
     resetMockState();
     const empty = await mockRequest("/wallet/account");

@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import { asyncHandler } from "../middleware/asyncHandler.js";
 import { createAuthenticate, requireRole } from "../middleware/auth.js";
+import { createSensitiveAccessLimiter } from "../middleware/rateLimit.js";
 import { validateBody } from "../middleware/validate.js";
 import {
   AppError,
@@ -45,7 +46,9 @@ import {
   getMaskedBulkJobInput,
   getSlipFeeForService,
   logAdminTrackingIdCopied,
+  logBulkJobInputAccess,
   resolveBulkJobInputKey,
+  revealBulkJobInputValue,
   serializeBulkJob,
   setSlipFeeForService,
 } from "../services/bulkJobs.js";
@@ -345,6 +348,15 @@ export const createAdminRouter = (deps) => {
   const { db, client, config, logger, monnifyClient } = deps;
   const authenticate = createAuthenticate({ db, config });
   const router = Router();
+  const adminTrackingCopyLimiter = createSensitiveAccessLimiter(config, {
+    scope: "admin-tracking-id-copy",
+  });
+  const adminResultCopyLimiter = createSensitiveAccessLimiter(config, {
+    scope: "admin-result-copy",
+  });
+  const adminInputAccessLimiter = createSensitiveAccessLimiter(config, {
+    scope: "admin-input-access",
+  });
 
   router.use(authenticate);
   router.use(requireRole("admin"));
@@ -1396,6 +1408,7 @@ export const createAdminRouter = (deps) => {
 
   router.post(
     "/bulk-jobs/:id/copy-tracking-id",
+    adminTrackingCopyLimiter,
     asyncHandler(async (req, res) => {
       const jobId = toObjectId(req.params.id);
       if (!jobId) {
@@ -1432,6 +1445,7 @@ export const createAdminRouter = (deps) => {
 
   router.post(
     "/bulk-jobs/:id/copy-result",
+    adminResultCopyLimiter,
     asyncHandler(async (req, res) => {
       const jobId = toObjectId(req.params.id);
       if (!jobId) {
@@ -1459,6 +1473,69 @@ export const createAdminRouter = (deps) => {
       });
       res.status(200).json({ success: true, ...result });
     }),
+  );
+
+  const handleAdminInputAccess = (accessType) =>
+    asyncHandler(async (req, res) => {
+      const jobId = toObjectId(req.params.id);
+      if (!jobId) {
+        throw badRequest("INVALID_JOB_ID", "Invalid job ID.");
+      }
+      const job = await db.collection("service_requests").findOne({
+        _id: jobId,
+        requestType: "bulk_job",
+      });
+      if (!job) {
+        throw notFound("JOB_NOT_FOUND", "Bulk job not found.");
+      }
+      const { inputKey, input } = revealBulkJobInputValue({ job, config });
+      await logBulkJobInputAccess({
+        db,
+        actor: req.user,
+        job,
+        action:
+          accessType === "copy"
+            ? "admin.bulk_job.input_copied"
+            : "admin.bulk_job.input_revealed",
+        accessType,
+      });
+      const entry = getBulkService(defaultCatalogue, job.serviceId);
+      res.status(200).json({
+        success: true,
+        jobId: toObjectIdString(job._id),
+        inputKey,
+        input,
+        inputs: { [inputKey]: input },
+        ...(inputKey === "trackingId" ? { trackingId: input } : {}),
+        job: serializeBulkJob(job, {
+          slipFee: entry
+            ? await getSlipFeeForService(db, entry.service)
+            : undefined,
+        }),
+      });
+    });
+
+  const adminRevealInputHandler = handleAdminInputAccess("reveal");
+  const adminCopyInputHandler = handleAdminInputAccess("copy");
+  router.post(
+    "/bulk-jobs/:id/reveal-input",
+    adminInputAccessLimiter,
+    adminRevealInputHandler,
+  );
+  router.get(
+    "/bulk-jobs/:id/reveal-input",
+    adminInputAccessLimiter,
+    adminRevealInputHandler,
+  );
+  router.post(
+    "/bulk-jobs/:id/copy-input",
+    adminInputAccessLimiter,
+    adminCopyInputHandler,
+  );
+  router.get(
+    "/bulk-jobs/:id/copy-input",
+    adminInputAccessLimiter,
+    adminCopyInputHandler,
   );
 
   // ---- Set service price, enabled flag, and bulk slip fee ----

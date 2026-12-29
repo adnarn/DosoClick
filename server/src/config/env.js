@@ -49,6 +49,7 @@ const rawEnvSchema = z.object({
   RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1000).default(15 * 60 * 1000),
   RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(300),
   AUTH_RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(20),
+  SENSITIVE_ACCESS_RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(20),
   CORS_ORIGINS: z.string().optional(),
   LOG_LEVEL: z
     .enum(["debug", "info", "warn", "error", "silent"])
@@ -235,6 +236,7 @@ export const loadConfig = (env = process.env) => {
       windowMs: data.RATE_LIMIT_WINDOW_MS,
       max: data.RATE_LIMIT_MAX,
       authMax: data.AUTH_RATE_LIMIT_MAX,
+      sensitiveAccessMax: data.SENSITIVE_ACCESS_RATE_LIMIT_MAX,
     },
     corsOrigins,
     logLevel: data.LOG_LEVEL,

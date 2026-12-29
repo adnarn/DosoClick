@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 import ApiContext from "@/contexts/ApiContext";
 import AdminBulkJobsPage from "./bulkJobs";
@@ -266,5 +266,193 @@ describe("AdminBulkJobsPage", () => {
       "Enter a valid slip fee (0 or more).",
     );
     expect(post).not.toHaveBeenCalled();
+  });
+
+  it("lets an admin reveal and copy the full bulk input behind confirmations without changing the masked table", async () => {
+    const rawInput = "RAW123456";
+    const { api } = setupApi();
+    const post = vi.fn(async (endpoint) => {
+      if (endpoint === "/admin/bulk-jobs/job-1/reveal-input") {
+        return {
+          success: true,
+          inputKey: "trackingId",
+          input: rawInput,
+          inputs: { trackingId: rawInput },
+          job: makeAdminJob(),
+        };
+      }
+      if (endpoint === "/admin/bulk-jobs/job-1/copy-input") {
+        return {
+          success: true,
+          inputKey: "trackingId",
+          input: rawInput,
+          inputs: { trackingId: rawInput },
+          trackingId: rawInput,
+        };
+      }
+      return { success: true };
+    });
+    api.post = post;
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    try {
+      renderPage(api);
+      expect(await screen.findByText("AB***23")).toBeTruthy();
+      expect(screen.queryByText(rawInput)).toBeNull();
+      expect(
+        screen.getByRole("button", { name: "Reveal full input for NIMC-BULK-0001" }),
+      ).toBeTruthy();
+      expect(
+        screen.getByRole("button", { name: "Copy full input for NIMC-BULK-0001" }),
+      ).toBeTruthy();
+
+      // Cancel reveals nothing and sends no request.
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: "Reveal full input for NIMC-BULK-0001",
+        }),
+      );
+      let dialog = await screen.findByRole("dialog");
+      expect(
+        within(dialog).getByRole("heading", { name: "Reveal full input" }),
+      ).toBeTruthy();
+      expect(
+        within(dialog).getByText(/recorded in the audit log and rate limited/i),
+      ).toBeTruthy();
+      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(post).not.toHaveBeenCalled();
+
+      // Confirmed reveal shows the full input in a transient panel.
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: "Reveal full input for NIMC-BULK-0001",
+        }),
+      );
+      dialog = await screen.findByRole("dialog");
+      expect(
+        within(dialog).getByText(/Admin input access is recorded in the audit log/i),
+      ).toBeTruthy();
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: "Reveal input" }),
+      );
+      await waitFor(() => {
+        expect(post).toHaveBeenCalledWith(
+          "/admin/bulk-jobs/job-1/reveal-input",
+          {},
+          { auth: true },
+        );
+      });
+      const revealed = await screen.findByRole("region", {
+        name: "Revealed full input",
+      });
+      expect(within(revealed).getByText(rawInput)).toBeTruthy();
+      expect(within(revealed).getByText("Tracking ID")).toBeTruthy();
+      expect(toast.success).toHaveBeenCalledWith(
+        expect.stringMatching(/Full input revealed\. Reveal action was audited/),
+      );
+      // The table itself stays masked.
+      expect(screen.getByText("AB***23")).toBeTruthy();
+      expect(screen.getAllByText(rawInput)).toHaveLength(1);
+      fireEvent.click(
+        within(revealed).getByRole("button", { name: "Hide revealed input" }),
+      );
+      await waitFor(() =>
+        expect(
+          screen.queryByRole("region", { name: "Revealed full input" }),
+        ).toBeNull(),
+      );
+
+      // Confirmed copy writes the full input to the clipboard.
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: "Copy full input for NIMC-BULK-0001",
+        }),
+      );
+      dialog = await screen.findByRole("dialog");
+      expect(
+        within(dialog).getByRole("heading", { name: "Copy full input" }),
+      ).toBeTruthy();
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: "Copy input" }),
+      );
+      await waitFor(() => {
+        expect(post).toHaveBeenCalledWith(
+          "/admin/bulk-jobs/job-1/copy-input",
+          {},
+          { auth: true },
+        );
+      });
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith(rawInput));
+      expect(toast.success).toHaveBeenCalledWith(
+        expect.stringMatching(/Full input copied\. Copy action was audited/),
+      );
+      expect(screen.queryByText(rawInput)).toBeNull();
+      expect(screen.getByText("AB***23")).toBeTruthy();
+    } finally {
+      delete navigator.clipboard;
+    }
+  });
+
+  it("shows a retention message for redacted admin bulk jobs and hides full input buttons", async () => {
+    const retentionMessage =
+      "The tracking ID was redacted by the retention policy and can no longer be revealed.";
+    const { api } = setupApi({
+      jobs: [
+        makeAdminJob({
+          id: "job-redacted",
+          reference: "NIMC-BULK-REDACTED",
+          inputMasked: "[REDACTED]",
+          maskedInput: "[REDACTED]",
+          trackingIdMasked: "[REDACTED]",
+          maskedTrackingId: "[REDACTED]",
+          maskedInputs: { trackingId: "[REDACTED]" },
+          inputRedacted: true,
+          resultRedacted: true,
+          retentionRedacted: true,
+          redactedByRetention: true,
+          retention: {
+            redacted: true,
+            inputRedacted: true,
+            resultRedacted: true,
+            message: retentionMessage,
+          },
+        }),
+      ],
+    });
+    renderPage(api);
+    expect(await screen.findByText(retentionMessage)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Reveal full input/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Copy full input/ })).toBeNull();
+  });
+
+  it("surfaces retention and rate-limit errors from admin full input access", async () => {
+    const retentionMessage =
+      "The tracking ID was redacted by the retention policy and can no longer be revealed.";
+    const { api } = setupApi();
+    api.post = vi.fn(async () => {
+      const error = new Error(retentionMessage);
+      error.status = 409;
+      error.code = "REDACTED_BY_RETENTION";
+      throw error;
+    });
+    renderPage(api);
+    await screen.findByText("AB***23");
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Copy full input for NIMC-BULK-0001",
+      }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Copy input" }));
+    expect(await screen.findByRole("alert")).toHaveProperty(
+      "textContent",
+      retentionMessage,
+    );
+    expect(toast.error).toHaveBeenCalledWith(retentionMessage);
   });
 });

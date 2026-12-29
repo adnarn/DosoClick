@@ -27,3 +27,17 @@ export const createAuthLimiter = (config) =>
     legacyHeaders: false,
     handler: limiterHandler,
   });
+
+export const createSensitiveAccessLimiter = (config, { scope = "sensitive" } = {}) =>
+  rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: Math.max(
+      1,
+      Number(config?.rateLimit?.sensitiveAccessMax) || 20,
+    ),
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: (req) =>
+      `sensitive-access:${scope}:${req.user?.id || "anonymous"}`,
+    handler: limiterHandler,
+  });

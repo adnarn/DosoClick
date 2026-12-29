@@ -4,6 +4,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
+  Eye,
   FileText,
   RefreshCw,
   Search,
@@ -11,6 +12,7 @@ import {
 } from "lucide-react";
 import { toast } from "react-toastify";
 
+import ConfirmModal from "@/components/ConfirmModal";
 import { useApi } from "@/contexts/ApiContext";
 import { getBulkServiceDefinition, services } from "@/config/services";
 import { formatNaira } from "@/utils/formatNaira";
@@ -51,6 +53,17 @@ const EMPTY_STATS = Object.freeze({
 });
 
 const formatDate = (value) => (value ? new Date(value).toLocaleString() : "—");
+
+const isJobRetentionRedacted = (job) =>
+  Boolean(
+    job?.retentionRedacted ||
+      job?.redactedByRetention ||
+      job?.retention?.redacted,
+  );
+
+const retentionMessageForJob = (job) =>
+  job?.retention?.message ||
+  "Input and result details were redacted by the retention policy.";
 
 const copyWithFallback = async (text) => {
   try {
@@ -112,6 +125,10 @@ export default function AdminBulkJobsPage() {
   const [error, setError] = useState("");
   const [copyingId, setCopyingId] = useState("");
   const [copiedId, setCopiedId] = useState("");
+  const [inputConfirm, setInputConfirm] = useState(null);
+  const [inputAccessLoading, setInputAccessLoading] = useState(false);
+  const [inputAccessError, setInputAccessError] = useState("");
+  const [revealedInput, setRevealedInput] = useState(null);
 
   const [slipFeeServiceId, setSlipFeeServiceId] = useState(defaultServiceId);
   const [slipFeeInput, setSlipFeeInput] = useState("0");
@@ -235,6 +252,92 @@ export default function AdminBulkJobsPage() {
       setCopyingId("");
     }
   };
+
+  const requestInputAccess = (job, action) => {
+    if (!job?.id || inputAccessLoading) return;
+    setInputAccessError("");
+    setInputConfirm({ job, action });
+  };
+
+  const closeInputConfirm = () => {
+    if (!inputAccessLoading) setInputConfirm(null);
+  };
+
+  const handleConfirmInputAccess = async () => {
+    if (!inputConfirm || inputAccessLoading) return;
+    const { job, action } = inputConfirm;
+    setInputAccessLoading(true);
+    setInputAccessError("");
+    try {
+      const endpoint = `/admin/bulk-jobs/${job.id}/${
+        action === "copy" ? "copy-input" : "reveal-input"
+      }`;
+      const response = await post(endpoint, {}, { auth: true });
+      const inputKey = response?.inputKey || job.inputKey || "trackingId";
+      const inputs =
+        response?.inputs && typeof response.inputs === "object"
+          ? response.inputs
+          : { [inputKey]: response?.input ?? "" };
+      const input = String(
+        response?.input ?? response?.trackingId ?? inputs?.[inputKey] ?? "",
+      );
+      if (action === "copy") {
+        if (!input) {
+          throw new Error("The full input could not be retrieved.");
+        }
+        const copied = await copyWithFallback(input);
+        if (copied) {
+          toast.success(
+            "Full input copied. Copy action was audited and rate limited.",
+          );
+        } else {
+          toast.error(
+            "Copy action was audited, but the clipboard is unavailable in this browser.",
+          );
+        }
+      } else {
+        setRevealedInput({
+          jobId: job.id,
+          reference: job.reference || job.id,
+          serviceId: job.serviceId,
+          inputKey,
+          input,
+          inputs,
+        });
+        toast.success(
+          "Full input revealed. Reveal action was audited and rate limited.",
+        );
+      }
+    } catch (accessError) {
+      const message = accessError?.message || "Unable to access the full input.";
+      setInputAccessError(message);
+      toast.error(message);
+    } finally {
+      setInputAccessLoading(false);
+      setInputConfirm(null);
+    }
+  };
+
+  const inputLabelFor = (job, key) => {
+    const definition = getBulkServiceDefinition(job?.serviceId);
+    if (
+      !key ||
+      key === definition?.inputKey ||
+      key === job?.inputKey ||
+      key === "trackingId" ||
+      key === "nin" ||
+      key === "input"
+    ) {
+      return definition?.inputLabel || "Input";
+    }
+    return key;
+  };
+
+  const revealedInputEntries = revealedInput
+    ? Object.entries(revealedInput.inputs || {}).filter(
+        ([, value]) => value !== undefined && value !== null && value !== "",
+      )
+    : [];
 
   const selectedDefinition = getBulkServiceDefinition(service);
   const inputNoun = selectedDefinition?.ui?.singular || "tracking ID";
@@ -467,6 +570,58 @@ export default function AdminBulkJobsPage() {
         </div>
       )}
 
+      {inputAccessError && (
+        <div
+          role="alert"
+          className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-400"
+        >
+          {inputAccessError}
+        </div>
+      )}
+
+      {revealedInput && (
+        <section
+          aria-label="Revealed full input"
+          className="rounded-xl border border-amber-500/40 bg-amber-500/5 p-4"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-ink">
+                Revealed full input
+              </h2>
+              <p className="mt-1 text-xs text-muted">
+                {revealedInput.reference} · Shown on screen only. This reveal
+                was recorded in the audit log.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setRevealedInput(null)}
+              className="inline-flex min-h-8 items-center justify-center rounded-lg border border-line bg-app px-3 text-xs font-medium text-ink transition-colors hover:bg-surface-2"
+            >
+              Hide revealed input
+            </button>
+          </div>
+          <dl className="mt-3 grid gap-2 sm:grid-cols-2">
+            {revealedInputEntries.map(([key, value]) => (
+              <div
+                key={key}
+                className="rounded-xl border border-line bg-surface px-3 py-2"
+              >
+                <dt className="text-[11px] font-semibold uppercase tracking-wide text-muted">
+                  {inputLabelFor(revealedInput, key)}
+                </dt>
+                <dd className="mt-1 break-all font-mono text-sm text-ink">
+                  {typeof value === "object"
+                    ? JSON.stringify(value)
+                    : String(value)}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        </section>
+      )}
+
       <div className="overflow-x-auto rounded-xl border border-line bg-surface">
         <table className="w-full min-w-[920px] divide-y divide-line text-sm">
           <thead className="bg-surface-2">
@@ -525,6 +680,14 @@ export default function AdminBulkJobsPage() {
                     <div className="mt-1 font-mono text-[11px] text-muted">
                       {job.reference || "No reference"}
                     </div>
+                    {isJobRetentionRedacted(job) && (
+                      <p
+                        role="note"
+                        className="mt-1 max-w-[220px] text-[11px] text-amber-500"
+                      >
+                        {retentionMessageForJob(job)}
+                      </p>
+                    )}
                   </td>
                   <td className="px-4 py-3 text-xs text-ink">
                     {job.serviceName}
@@ -577,24 +740,50 @@ export default function AdminBulkJobsPage() {
                     {formatDate(job.createdAt)}
                   </td>
                   <td className="px-4 py-3">
-                    <button
-                      type="button"
-                      onClick={() => handleCopyTrackingId(job)}
-                      disabled={copyingId === job.id}
-                      aria-label={`${copyButtonLabel} for ${job.reference || job.id}`}
-                      className="inline-flex min-h-8 items-center justify-center gap-1.5 rounded-lg border border-line bg-app px-2.5 text-xs font-medium text-ink transition-colors hover:bg-surface-2 disabled:opacity-60"
-                    >
-                      {copiedId === job.id ? (
-                        <Check className="size-3.5 text-emerald-400" />
-                      ) : (
-                        <Copy className="size-3.5" />
+                    <div className="flex flex-col items-start gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleCopyTrackingId(job)}
+                        disabled={copyingId === job.id}
+                        aria-label={`${copyButtonLabel} for ${job.reference || job.id}`}
+                        className="inline-flex min-h-8 items-center justify-center gap-1.5 rounded-lg border border-line bg-app px-2.5 text-xs font-medium text-ink transition-colors hover:bg-surface-2 disabled:opacity-60"
+                      >
+                        {copiedId === job.id ? (
+                          <Check className="size-3.5 text-emerald-400" />
+                        ) : (
+                          <Copy className="size-3.5" />
+                        )}
+                        {copyingId === job.id
+                          ? "Copying..."
+                          : copiedId === job.id
+                            ? "Copied"
+                            : copyButtonLabel}
+                      </button>
+                      {!isJobRetentionRedacted(job) && (
+                        <div className="flex flex-wrap gap-1">
+                          <button
+                            type="button"
+                            onClick={() => requestInputAccess(job, "reveal")}
+                            disabled={inputAccessLoading}
+                            aria-label={`Reveal full input for ${job.reference || job.id}`}
+                            className="inline-flex min-h-8 items-center justify-center gap-1 rounded-lg border border-line bg-app px-2.5 text-xs font-medium text-ink transition-colors hover:bg-surface-2 disabled:opacity-60"
+                          >
+                            <Eye className="size-3.5" />
+                            Reveal input
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => requestInputAccess(job, "copy")}
+                            disabled={inputAccessLoading}
+                            aria-label={`Copy full input for ${job.reference || job.id}`}
+                            className="inline-flex min-h-8 items-center justify-center gap-1 rounded-lg border border-line bg-app px-2.5 text-xs font-medium text-ink transition-colors hover:bg-surface-2 disabled:opacity-60"
+                          >
+                            <Copy className="size-3.5" />
+                            Copy input
+                          </button>
+                        </div>
                       )}
-                      {copyingId === job.id
-                        ? "Copying..."
-                        : copiedId === job.id
-                          ? "Copied"
-                          : copyButtonLabel}
-                    </button>
+                    </div>
                   </td>
                 </tr>
               ))
@@ -636,6 +825,38 @@ export default function AdminBulkJobsPage() {
           </button>
         </div>
       </div>
+
+      {inputConfirm && (
+        <ConfirmModal
+          open={Boolean(inputConfirm)}
+          title={
+            inputConfirm.action === "copy"
+              ? "Copy full input"
+              : "Reveal full input"
+          }
+          tone="danger"
+          confirmLabel={
+            inputConfirm.action === "copy" ? "Copy input" : "Reveal input"
+          }
+          loadingLabel="Working..."
+          loading={inputAccessLoading}
+          onCancel={closeInputConfirm}
+          onConfirm={handleConfirmInputAccess}
+          message={
+            <div className="space-y-2">
+              <p>
+                This {inputConfirm.action === "copy" ? "copies" : "shows"} the
+                full unmasked {inputLabelFor(inputConfirm.job)} for{" "}
+                {inputConfirm.job?.reference || inputConfirm.job?.id}.
+              </p>
+              <p className="text-xs text-muted">
+                Admin input access is recorded in the audit log and rate
+                limited.
+              </p>
+            </div>
+          }
+        />
+      )}
     </div>
   );
 }

@@ -343,6 +343,18 @@ const maskStoredBulkResultValue = (value) => {
   return text.includes("*") ? text : maskIdentifier(text);
 };
 
+const isRetentionRedacted = (stored) =>
+  Boolean(stored && typeof stored === "object" && stored.redacted === true);
+
+const isEncryptedStoredValue = (stored) =>
+  Boolean(stored?.encrypted && stored.iv && stored.data && stored.authTag);
+
+const retentionRedactedError = (label) =>
+  conflict(
+    "REDACTED_BY_RETENTION",
+    `The ${label} was redacted by the retention policy and can no longer be revealed.`,
+  );
+
 export const maskedBulkResultField = (job, key) =>
   maskStoredBulkResultValue(job?.result?.[key]) || "";
 
@@ -406,6 +418,18 @@ export const serializeBulkJob = (doc, { slipFee } = {}) => {
         : 0;
   const hasSlip = Boolean(doc.fileReference);
   const completed = status === "completed";
+  const inputRedacted = isRetentionRedacted(doc?.maskedInputs?.[inputKey]);
+  const resultRedacted = BULK_SENSITIVE_RESULT_KEYS.some((key) =>
+    isRetentionRedacted(doc?.result?.[key]),
+  );
+  const retentionRedacted = inputRedacted || resultRedacted;
+  const retentionMessage = retentionRedacted
+    ? inputRedacted && resultRedacted
+      ? "Input and result details were redacted by the retention policy."
+      : inputRedacted
+        ? "Input was redacted by the retention policy."
+        : "Result details were redacted by the retention policy."
+    : null;
 
   return {
     id: jobId,
@@ -427,6 +451,16 @@ export const serializeBulkJob = (doc, { slipFee } = {}) => {
       : {}),
     ...(inputKey === "nin" ? { ninMasked: inputMasked } : {}),
     maskedInputs: { [inputKey]: inputMasked },
+    inputRedacted,
+    resultRedacted,
+    retentionRedacted,
+    redactedByRetention: retentionRedacted,
+    retention: {
+      redacted: retentionRedacted,
+      inputRedacted,
+      resultRedacted,
+      message: retentionMessage,
+    },
     amount: doc.amount,
     currency: doc.currency || "NGN",
     message:
@@ -972,13 +1006,10 @@ export const checkBulkJobStatus = async ({
 };
 
 const decryptStoredBulkValue = (stored, config, label = "input") => {
-  if (
-    !stored?.encrypted ||
-    stored.redacted ||
-    !stored.iv ||
-    !stored.data ||
-    !stored.authTag
-  ) {
+  if (isRetentionRedacted(stored)) {
+    throw retentionRedactedError(label);
+  }
+  if (!isEncryptedStoredValue(stored)) {
     throw conflict(
       "TRACKING_ID_UNAVAILABLE",
       `The ${label} is no longer available.`,
@@ -997,18 +1028,428 @@ export const decryptBulkJobTrackingId = (job, config) => {
 export const decryptBulkJobInput = (job, config) => {
   const inputKey = resolveStoredInputKey(job);
   const stored = job?.maskedInputs?.[inputKey];
-  return decryptStoredBulkValue(stored, config, "input");
+  const label = inputKey === "trackingId" ? "tracking ID" : "input";
+  return decryptStoredBulkValue(stored, config, label);
+};
+
+export const revealBulkJobInputValue = ({ job, config }) => {
+  const inputKey = resolveStoredInputKey(job);
+  const stored = job?.maskedInputs?.[inputKey];
+  const label = inputKey === "trackingId" ? "tracking ID" : "input";
+  if (isRetentionRedacted(stored)) {
+    throw retentionRedactedError(label);
+  }
+  const input = decryptStoredBulkValue(stored, config, label);
+  return { inputKey, input };
 };
 
 export const decryptBulkJobResultField = (job, key, config) => {
   const stored = job?.result?.[key];
   if (stored === undefined || stored === null || stored === "") return "";
   if (typeof stored === "string") return stored;
+  if (isRetentionRedacted(stored)) {
+    throw retentionRedactedError(key);
+  }
   if (stored?.encrypted) {
-    return decryptStoredBulkValue(stored, config, "result");
+    return decryptStoredBulkValue(stored, config, key);
   }
   if (stored?.masked) return stored.masked;
   return "";
+};
+
+const bulkResultFieldDefinitions = (bulkConfig) => {
+  const fields = [];
+  const seen = new Set();
+  const add = (key, label) => {
+    const normalizedKey = String(key || "").trim();
+    if (!normalizedKey || seen.has(normalizedKey)) return;
+    seen.add(normalizedKey);
+    fields.push({
+      key: normalizedKey,
+      label: String(label || normalizedKey),
+    });
+  };
+  if (Array.isArray(bulkConfig?.resultFields)) {
+    for (const field of bulkConfig.resultFields) {
+      if (!field?.key) continue;
+      add(field.key, field.label || field.key);
+    }
+  }
+  for (const field of DEFAULT_RESULT_FIELDS) {
+    add(field.key, field.label || field.key);
+  }
+  for (const key of BULK_SENSITIVE_RESULT_KEYS) {
+    add(key, key);
+  }
+  return fields;
+};
+
+const decryptBulkJobResultValues = ({ job, config, bulkConfig }) => {
+  if (!job?.result || typeof job.result !== "object") {
+    throw conflict(
+      "RESULT_NOT_AVAILABLE",
+      "This job does not have a result to reveal.",
+    );
+  }
+  const result = {};
+  if (job.result.title) result.title = String(job.result.title);
+  if (job.result.message) result.message = String(job.result.message);
+  if (Array.isArray(job.result.details)) result.details = job.result.details;
+  const fieldKeys = [];
+  for (const field of bulkResultFieldDefinitions(bulkConfig)) {
+    const stored = job.result[field.key];
+    if (stored === undefined || stored === null || stored === "") continue;
+    if (isRetentionRedacted(stored)) {
+      throw retentionRedactedError(field.label);
+    }
+    if (typeof stored === "string") {
+      result[field.key] = stored;
+    } else if (stored?.encrypted) {
+      result[field.key] = decryptStoredBulkValue(stored, config, field.label);
+    } else if (stored?.masked !== undefined) {
+      result[field.key] = stored.masked;
+    } else {
+      continue;
+    }
+    fieldKeys.push(field.key);
+  }
+  return { result, fieldKeys };
+};
+
+const assertBulkJobOwner = (job, actor) => {
+  if (toObjectIdString(job?.userId) !== toObjectIdString(actor?.id)) {
+    throw forbidden("FORBIDDEN", "You do not have access to this bulk job.");
+  }
+};
+
+const assertCompletedBulkJob = (job) => {
+  if (job?.status !== "completed") {
+    throw conflict(
+      "RESULT_NOT_AVAILABLE",
+      "Only completed jobs have successful results to reveal or copy.",
+    );
+  }
+};
+
+export const logBulkJobInputAccess = async ({
+  db,
+  actor,
+  job,
+  action,
+  accessType,
+}) => {
+  await logAudit(db, {
+    actorId: actor.id,
+    actorRole: actor.role,
+    action,
+    resourceType: "bulk_job",
+    resourceId: job._id,
+    serviceId: job.serviceId,
+    metadata: {
+      serviceId: job.serviceId,
+      reference: job.reference || null,
+      inputKey: resolveStoredInputKey(job),
+      ...(accessType ? { accessType } : {}),
+    },
+  });
+};
+
+export const revealBulkJobResult = async ({
+  db,
+  actor,
+  job,
+  config,
+  bulkConfig,
+}) => {
+  assertBulkJobOwner(job, actor);
+  assertCompletedBulkJob(job);
+  const { inputKey, input } = revealBulkJobInputValue({ job, config });
+  const { result, fieldKeys } = decryptBulkJobResultValues({
+    job,
+    config,
+    bulkConfig,
+  });
+  await logAudit(db, {
+    actorId: actor.id,
+    actorRole: actor.role,
+    action: "bulk_job.result_revealed",
+    resourceType: "bulk_job",
+    resourceId: job._id,
+    serviceId: job.serviceId,
+    metadata: {
+      serviceId: job.serviceId,
+      reference: job.reference || null,
+      inputKey,
+      resultFields: fieldKeys,
+      accessType: "result_reveal",
+    },
+  });
+  return {
+    jobId: toObjectIdString(job._id),
+    inputKey,
+    input,
+    result,
+    fields: fieldKeys,
+  };
+};
+
+const buildFullCopyResultValues = ({ job, config, bulkConfig }) => {
+  const { inputKey, input } = revealBulkJobInputValue({ job, config });
+  const { result, fieldKeys } = decryptBulkJobResultValues({
+    job,
+    config,
+    bulkConfig,
+  });
+  return { inputKey, input, result, fieldKeys };
+};
+
+const buildFullCopyLine = ({ values, fieldKeys }) =>
+  [values.input, ...fieldKeys.map((key) => values.result?.[key] ?? "")]
+    .map((value) => String(value ?? ""))
+    .join("\t");
+
+export const copySuccessfulFullBulkJob = async ({
+  db,
+  actor,
+  job,
+  config,
+  bulkConfig,
+}) => {
+  assertBulkJobOwner(job, actor);
+  assertCompletedBulkJob(job);
+  const values = buildFullCopyResultValues({ job, config, bulkConfig });
+  const line = buildFullCopyLine({
+    values,
+    fieldKeys: values.fieldKeys,
+  });
+  await logAudit(db, {
+    actorId: actor.id,
+    actorRole: actor.role,
+    action: "bulk_job.copy_successful_full",
+    resourceType: "bulk_job",
+    resourceId: job._id,
+    serviceId: job.serviceId,
+    metadata: {
+      serviceId: job.serviceId,
+      reference: job.reference || null,
+      inputKey: values.inputKey,
+      resultFields: values.fieldKeys,
+      count: 1,
+      accessType: "successful_copy_full",
+    },
+  });
+  const flattened = Object.fromEntries(
+    values.fieldKeys.map((key) => [key, values.result?.[key] ?? ""]),
+  );
+  return {
+    jobId: toObjectIdString(job._id),
+    count: 1,
+    inputKey: values.inputKey,
+    input: values.input,
+    result: values.result,
+    ...flattened,
+    text: line,
+  };
+};
+
+export const copySuccessfulFullBulkJobs = async ({
+  db,
+  actor,
+  serviceId,
+  config,
+  bulkConfig,
+}) => {
+  const userId = toObjectId(actor?.id) || actor?.id;
+  const jobs = await db
+    .collection("service_requests")
+    .find({
+      userId,
+      serviceId,
+      requestType: "bulk_job",
+      status: "completed",
+    })
+    .sort({ createdAt: 1, _id: 1 })
+    .limit(500)
+    .toArray();
+  const built = jobs.map((job) => {
+    const values = buildFullCopyResultValues({ job, config, bulkConfig });
+    return {
+      job,
+      values,
+      line: buildFullCopyLine({ values, fieldKeys: values.fieldKeys }),
+    };
+  });
+  await logAudit(db, {
+    actorId: actor.id,
+    actorRole: actor.role,
+    action: "bulk_job.copy_successful_full",
+    resourceType: "bulk_job",
+    serviceId,
+    metadata: {
+      serviceId,
+      count: built.length,
+      resultFields: built[0]?.values?.fieldKeys || [],
+      accessType: "successful_copy_full",
+    },
+  });
+  return {
+    serviceId,
+    count: built.length,
+    text: built.map((entry) => entry.line).join("\n"),
+  };
+};
+
+const CSV_STATUS_LABELS = Object.freeze({
+  pending: "Pending",
+  processing: "Processing",
+  completed: "Completed",
+  rejected: "Rejected",
+  refunded: "Refunded",
+  failed: "Failed",
+  cancelled: "Cancelled",
+});
+
+const csvEscape = (value) => {
+  const text =
+    value === undefined || value === null
+      ? ""
+      : value instanceof Date
+        ? value.toISOString()
+        : String(value);
+  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+};
+
+const csvDateValue = (value) => {
+  if (!value) return "";
+  if (value instanceof Date) return value.toISOString();
+  return String(value);
+};
+
+const csvJobMessage = (job, result) =>
+  job.rejectionReason || result?.message || job.message || "";
+
+const buildFullSuccessfulCsv = ({ serviceId, jobs, config, bulkConfig }) => {
+  const isValidation =
+    serviceId === "nimc-nin-validation" || serviceId === "nimc-mod-validation";
+  const isIpe = serviceId === "nimc-ipe-clearance";
+  const rows = jobs.map((job, index) => {
+    const values = buildFullCopyResultValues({ job, config, bulkConfig });
+    const status = CSV_STATUS_LABELS[job.status] || job.status || "";
+    const date = csvDateValue(job.completedAt || job.createdAt);
+    const result = values.result || {};
+    if (isValidation) {
+      return [
+        index + 1,
+        values.input,
+        status,
+        result.dateOfBirth || "",
+        csvJobMessage(job, result),
+        date,
+      ];
+    }
+    if (isIpe) {
+      return [
+        index + 1,
+        values.input,
+        status,
+        result.oldTrackingId || "",
+        result.nin || "",
+        csvJobMessage(job, result),
+        date,
+      ];
+    }
+    return [
+      job.reference || "",
+      job.serviceName || "",
+      values.input,
+      status,
+      Number(job.amount) || 0,
+      job.currency || "NGN",
+      result.name || "",
+      result.nin || "",
+      csvJobMessage(job, result),
+      job.fileReference ? "Yes" : "No",
+      csvDateValue(job.createdAt),
+      csvDateValue(job.updatedAt),
+    ];
+  });
+  const headers = isValidation
+    ? ["S/N", "NIN", "Status", "DOB", "Message", "Date / time"]
+    : isIpe
+      ? [
+          "S/N",
+          "Input",
+          "Status",
+          "Old tracking ID",
+          "NIN",
+          "Message",
+          "Date / time",
+        ]
+      : [
+          "Reference",
+          "Service",
+          "Tracking ID",
+          "Status",
+          "Amount",
+          "Currency",
+          "Name",
+          "NIN",
+          "Message",
+          "Slip available",
+          "Created at",
+          "Updated at",
+        ];
+  return [headers, ...rows]
+    .map((row) => row.map(csvEscape).join(","))
+    .join("\r\n");
+};
+
+export const exportSuccessfulFullCsv = async ({
+  db,
+  actor,
+  serviceId,
+  config,
+  bulkConfig,
+}) => {
+  const userId = toObjectId(actor?.id) || actor?.id;
+  const jobs = await db
+    .collection("service_requests")
+    .find({
+      userId,
+      serviceId,
+      requestType: "bulk_job",
+      status: "completed",
+    })
+    .sort({ createdAt: 1, _id: 1 })
+    .limit(500)
+    .toArray();
+  const csv = buildFullSuccessfulCsv({
+    serviceId,
+    jobs,
+    config,
+    bulkConfig,
+  });
+  await logAudit(db, {
+    actorId: actor.id,
+    actorRole: actor.role,
+    action: "bulk_job.export_successful_full",
+    resourceType: "bulk_job",
+    serviceId,
+    metadata: {
+      serviceId,
+      count: jobs.length,
+      format: "csv",
+      accessType: "successful_export_full",
+    },
+  });
+  return {
+    serviceId,
+    count: jobs.length,
+    csv,
+    filename: `${serviceId}-successful-full-${new Date()
+      .toISOString()
+      .slice(0, 10)}.csv`,
+  };
 };
 
 const resolveServiceForJob = (catalogue, job) =>

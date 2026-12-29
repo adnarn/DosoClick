@@ -111,6 +111,38 @@ describe("mock dashboard data", () => {
     resetMockState();
     setMockEnabledNimcServices(["nimc-nin-validation", "nimc-ipe-clearance"]);
 
+    const services = await mockRequest("/services");
+    const ipeService = services.services.find(
+      (entry) => entry.id === "nimc-ipe-clearance",
+    );
+    expect(ipeService.bulk).toMatchObject({
+      maxIdsPerSubmission: 100,
+      trackingIdPattern: "^[A-Za-z0-9]{15}$",
+      columns: [
+        "sn",
+        "input",
+        "status",
+        "oldTrackingId",
+        "nin",
+        "message",
+        "date",
+        "actions",
+      ],
+      csvModes: ["success", "failed", "all"],
+      copySuccessful: true,
+      requiresSlip: false,
+      requiresMessage: true,
+    });
+    expect(
+      ipeService.bulk.resultFields.map((field) => ({
+        key: field.key,
+        optional: field.optional,
+      })),
+    ).toEqual([
+      { key: "oldTrackingId", optional: false },
+      { key: "nin", optional: false },
+    ]);
+
     const invalidIpe = await mockRequest("/bulk-jobs", {
       method: "POST",
       idempotencyKey: "ipe-invalid",
@@ -118,6 +150,21 @@ describe("mock dashboard data", () => {
     }).catch((error) => error);
     expect(invalidIpe.status).toBe(422);
     expect(invalidIpe.code).toBe("VALIDATION_ERROR");
+
+    const submittedIpe = await mockRequest("/bulk-jobs", {
+      method: "POST",
+      idempotencyKey: "ipe-valid-1",
+      body: {
+        serviceId: "nimc-ipe-clearance",
+        inputs: "IPE112233445566",
+      },
+    });
+    expect(submittedIpe.count).toBe(1);
+    expect(submittedIpe.unitPrice).toBe(3000);
+    expect(submittedIpe.total).toBe(3000);
+    expect(submittedIpe.jobs[0].inputKey).toBe("input");
+    expect(submittedIpe.jobs[0].inputMasked).toContain("*");
+    expect(JSON.stringify(submittedIpe)).not.toContain("IPE112233445566");
 
     const before = await mockRequest("/wallet");
     const submitted = await mockRequest("/bulk-jobs", {
@@ -167,15 +214,6 @@ describe("mock dashboard data", () => {
     }).catch((error) => error);
     expect(notSupported.code).toBe("COPY_SUCCESSFUL_NOT_SUPPORTED");
 
-    const copied = await mockRequest("/bulk-jobs/copy-successful", {
-      method: "POST",
-      body: { serviceId: "nimc-ipe-clearance" },
-    });
-    expect(copied.count).toBe(1);
-    expect(copied.text).toBe(
-      ["IPE1234567890AB", "TRK123456789", "12345678901"].join("\t"),
-    );
-
     const adminIpe = await mockRequest(
       "/admin/bulk-jobs?service=nimc-ipe-clearance",
     );
@@ -183,7 +221,58 @@ describe("mock dashboard data", () => {
     expect(
       adminIpe.jobs.every((job) => job.serviceId === "nimc-ipe-clearance"),
     ).toBe(true);
+    const completedIpe = adminIpe.jobs.find(
+      (job) => job.id === "mock-bulk-job-6",
+    );
+    expect(completedIpe).toBeTruthy();
     expect(JSON.stringify(adminIpe)).not.toContain("TRK123456789");
+    expect(JSON.stringify(adminIpe)).not.toContain("IPE1234567890AB");
+    expect(JSON.stringify(adminIpe)).not.toContain("12345678901");
+
+    const expectedIpeCopyText = [
+      completedIpe.inputMasked,
+      completedIpe.result.oldTrackingId,
+      completedIpe.result.nin,
+    ].join("\t");
+    const copied = await mockRequest("/bulk-jobs/copy-successful", {
+      method: "POST",
+      body: { serviceId: "nimc-ipe-clearance" },
+    });
+    expect(copied.count).toBe(1);
+    expect(copied.text).toBe(expectedIpeCopyText);
+    expect(copied.text).toContain("*");
+    expect(copied.text).not.toContain("IPE1234567890AB");
+    expect(copied.text).not.toContain("TRK123456789");
+    expect(copied.text).not.toContain("12345678901");
+
+    const adminIpeCopy = await mockRequest(
+      `/admin/bulk-jobs/${completedIpe.id}/copy-result`,
+      { method: "POST" },
+    );
+    expect(adminIpeCopy).toMatchObject({
+      input: completedIpe.inputMasked,
+      oldTrackingId: completedIpe.result.oldTrackingId,
+      nin: completedIpe.result.nin,
+      text: expectedIpeCopyText,
+    });
+    expect(JSON.stringify(adminIpeCopy)).not.toContain("IPE1234567890AB");
+    expect(JSON.stringify(adminIpeCopy)).not.toContain("TRK123456789");
+    expect(JSON.stringify(adminIpeCopy)).not.toContain("12345678901");
+
+    const adminIpeInputCopy = await mockRequest(
+      `/admin/bulk-jobs/${completedIpe.id}/copy-tracking-id`,
+      { method: "POST" },
+    );
+    expect(adminIpeInputCopy.inputKey).toBe("input");
+    expect(adminIpeInputCopy.input).toBe(completedIpe.inputMasked);
+    expect(JSON.stringify(adminIpeInputCopy)).not.toContain("IPE1234567890AB");
+
+    const pendingResultCopy = await mockRequest(
+      `/admin/bulk-jobs/${submittedIpe.jobs[0].id}/copy-result`,
+      { method: "POST" },
+    ).catch((error) => error);
+    expect(pendingResultCopy.status).toBe(409);
+    expect(pendingResultCopy.code).toBe("RESULT_NOT_AVAILABLE");
   });
 
   it("uses only obviously fake reserved-account data in mock mode", async () => {

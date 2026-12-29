@@ -217,15 +217,16 @@ export const buildBulkJobCsvRows = (jobs = [], options = {}) => {
     });
   }
   if (serviceId === "nimc-ipe-clearance") {
-    return (jobs || []).map((job) => {
+    return (jobs || []).map((job, index) => {
       const status = String(job.status || "");
       return {
+        "S/N": index + 1,
         "Input masked": maskJobInput(job, "input"),
         Status: STATUS_LABEL[status] || status,
         "Old tracking ID": job.result?.oldTrackingId || "",
         "NIN masked": job.result?.nin || "",
         Message: jobMessage(job),
-        Date: job.completedAt || job.createdAt || "",
+        "Date / time": job.completedAt || job.createdAt || "",
       };
     });
   }
@@ -349,6 +350,11 @@ const BulkJobPage = ({ service }) => {
   const inputKey = bulkConfig.inputKey || "trackingId";
   const isPersonalizationLayout = columns.includes("reference");
   const isValidationLayout = columns.includes("sn") && columns.includes("dob");
+  const isIpeLayout =
+    columns.includes("sn") &&
+    columns.includes("oldTrackingId") &&
+    columns.includes("nin");
+  const usesOptionalFile = isValidationLayout || isIpeLayout;
 
   const availabilityPending = !availability.loaded;
   const locked = availability.loaded && (!entry || !entry.enabled);
@@ -841,7 +847,7 @@ const BulkJobPage = ({ service }) => {
     const fee = Number(job.slipFee) || 0;
     const charged = Boolean(job.slipFeeCharged);
     const loading = slipLoadingId === job.id;
-    const fileNoun = isValidationLayout ? "file" : "slip";
+    const fileNoun = usesOptionalFile ? "file" : "slip";
     const label =
       fee > 0 && !charged
         ? `Download ${fileNoun} (${formatNaira(fee)})`
@@ -866,7 +872,7 @@ const BulkJobPage = ({ service }) => {
         </button>
         {fee > 0 && charged && (
           <span className="text-[11px] text-muted">
-            {isValidationLayout ? "File" : "Slip"} fee {formatNaira(fee)} paid
+            {usesOptionalFile ? "File" : "Slip"} fee {formatNaira(fee)} paid
           </span>
         )}
         {fee > 0 && !charged && (
@@ -981,7 +987,7 @@ const BulkJobPage = ({ service }) => {
               {job.status === "completed" &&
                 (job.slipAvailable === false || job.hasSlip === false) && (
                   <span className="text-xs text-muted">
-                    {isValidationLayout ? "No file" : "Slip unavailable"}
+                    {usesOptionalFile ? "No file" : "Slip unavailable"}
                   </span>
                 )}
               {job.status !== "completed" && (
@@ -1091,14 +1097,33 @@ const BulkJobPage = ({ service }) => {
         aria-label="Bulk job summary"
         className={[
           "grid grid-cols-2 gap-3",
-          isValidationLayout ? "lg:grid-cols-5" : "lg:grid-cols-4",
+          isValidationLayout
+            ? "lg:grid-cols-5"
+            : isIpeLayout
+              ? "lg:grid-cols-3"
+              : "lg:grid-cols-4",
         ].join(" ")}
       >
         <div className="rounded-2xl border border-line bg-surface p-4">
           <div className="text-xs font-medium text-muted">Total</div>
           <div className="mt-1 text-2xl font-bold text-ink">{stats.total}</div>
         </div>
-        {isValidationLayout ? (
+        {isIpeLayout ? (
+          <>
+            <div className="rounded-2xl border border-line bg-surface p-4">
+              <div className="text-xs font-medium text-muted">Successful</div>
+              <div className="mt-1 text-2xl font-bold text-emerald-400">
+                {successfulCount}
+              </div>
+            </div>
+            <div className="rounded-2xl border border-line bg-surface p-4">
+              <div className="text-xs font-medium text-muted">Failed</div>
+              <div className="mt-1 text-2xl font-bold text-rose-400">
+                {stats.failed}
+              </div>
+            </div>
+          </>
+        ) : isValidationLayout ? (
           <>
             <div className="rounded-2xl border border-line bg-surface p-4">
               <div className="text-xs font-medium text-muted">Successful</div>

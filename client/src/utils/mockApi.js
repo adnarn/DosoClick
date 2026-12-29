@@ -1865,13 +1865,14 @@ export async function mockRequest(endpoint, options = {}) {
       .filter((job) => job.serviceId === serviceId && job.status === "completed")
       .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
     const text = completed
-      .map((job) =>
-        [
-          job.input,
-          job.rawResult?.oldTrackingId || "",
-          job.rawResult?.nin || "",
-        ].join("\t"),
-      )
+      .map((job) => {
+        const maskedResult = job.result || maskDemoResult(serviceId, job.rawResult) || {};
+        return [
+          maskDemoIdentifier(job.input),
+          maskedResult.oldTrackingId || "",
+          maskedResult.nin || "",
+        ].join("\t");
+      })
       .join("\n");
     return { success: true, count: completed.length, text };
   }
@@ -1993,11 +1994,14 @@ export async function mockRequest(endpoint, options = {}) {
     }
     const definition = getMockBulkDefinition(job.serviceId);
     const inputKey = job.inputKey || definition?.inputKey || "trackingId";
+    const input = definition?.copySuccessful
+      ? maskDemoIdentifier(job.input)
+      : job.input;
     return {
       success: true,
       inputKey,
-      input: job.input,
-      ...(inputKey === "trackingId" ? { trackingId: job.input } : {}),
+      input,
+      ...(inputKey === "trackingId" ? { trackingId: input } : {}),
       job: serializeMockBulkJob(job),
     };
   }
@@ -2014,16 +2018,31 @@ export async function mockRequest(endpoint, options = {}) {
         message: "Bulk job not found.",
       });
     }
+    const definition = getMockBulkDefinition(job.serviceId);
+    if (!definition?.copySuccessful) {
+      throw new ApiError({
+        status: 400,
+        code: "COPY_SUCCESSFUL_NOT_SUPPORTED",
+        message: "Copy successful is not available for this service.",
+      });
+    }
+    if (job.status !== "completed") {
+      throw new ApiError({
+        status: 409,
+        code: "RESULT_NOT_AVAILABLE",
+        message: "Only completed jobs have successful results to copy.",
+      });
+    }
+    const maskedInput = maskDemoIdentifier(job.input);
+    const maskedResult = job.result || maskDemoResult(job.serviceId, job.rawResult) || {};
+    const oldTrackingId = maskedResult.oldTrackingId || "";
+    const nin = maskedResult.nin || "";
     return {
       success: true,
-      input: job.input,
-      oldTrackingId: job.rawResult?.oldTrackingId || "",
-      nin: job.rawResult?.nin || "",
-      text: [
-        job.input,
-        job.rawResult?.oldTrackingId || "",
-        job.rawResult?.nin || "",
-      ].join("\t"),
+      input: maskedInput,
+      oldTrackingId,
+      nin,
+      text: [maskedInput, oldTrackingId, nin].join("\t"),
     };
   }
 

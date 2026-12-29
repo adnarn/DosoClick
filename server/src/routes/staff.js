@@ -761,11 +761,19 @@ export const createStaffRouter = (deps) => {
       const bulkConfig = isBulkJob ? getBulkServiceConfig(service) : null;
       const requiresSlip = bulkConfig ? bulkConfig.requiresSlip !== false : isBulkJob;
       const requiresDateOfBirth = Boolean(bulkConfig?.requiresDateOfBirth);
+      const requiresMessage = Boolean(bulkConfig?.requiresMessage);
+      const requiredResultKeys = new Set(
+        (bulkConfig?.resultFields || [])
+          .filter((field) => field.optional === false)
+          .map((field) => field.key),
+      );
+      const requiresNin = requiredResultKeys.has("nin");
+      const requiresOldTrackingId = requiredResultKeys.has("oldTrackingId");
       let safeResult;
       if (isBulkJob) {
-        // Slip-based bulk services (NIN Personalization, IPE Clearance)
-        // require the official PDF uploaded by staff/admin. Validation bulk
-        // jobs (NIN Validation, Mod Validation) accept an optional file.
+        // Slip-based bulk services (NIN Personalization) require the official
+        // PDF uploaded by staff/admin. Validation (NIN Validation, Mod
+        // Validation) and IPE Clearance accept an optional result file.
         if (req.file) {
           const extension = path.extname(req.file.originalname || "").toLowerCase();
           if (requiresSlip && extension !== ".pdf") {
@@ -844,10 +852,13 @@ export const createStaffRouter = (deps) => {
           );
         }
         const fieldErrors = {};
+        const message = String(parsedStandardResult.data.message ?? "").trim();
         if (name && !/^[A-Za-z][A-Za-z\s'-]{1,79}$/.test(name)) {
           fieldErrors.name = "Enter a valid name (2-80 letters).";
         }
-        if (nin && !/^\d{11}$/.test(nin)) {
+        if (requiresNin && !nin) {
+          fieldErrors.nin = "NIN is required.";
+        } else if (nin && !/^\d{11}$/.test(nin)) {
           fieldErrors.nin = "Enter a valid 11-digit NIN.";
         }
         if (requiresDateOfBirth && !dateOfBirth) {
@@ -857,11 +868,16 @@ export const createStaffRouter = (deps) => {
           fieldErrors.dateOfBirth =
             "Enter a valid date of birth (YYYY-MM-DD).";
         }
-        if (
+        if (requiresOldTrackingId && !oldTrackingId) {
+          fieldErrors.oldTrackingId = "Old tracking ID is required.";
+        } else if (
           oldTrackingId &&
           !/^[A-Za-z0-9-]{4,60}$/.test(oldTrackingId)
         ) {
           fieldErrors.oldTrackingId = "Enter a valid old tracking ID.";
+        }
+        if (requiresMessage && !message) {
+          fieldErrors.message = "Enter a message for the customer.";
         }
         if (Object.keys(fieldErrors).length > 0) {
           throw unprocessable(
@@ -871,6 +887,9 @@ export const createStaffRouter = (deps) => {
           );
         }
         safeResult = { ...parsedStandardResult.data };
+        if (parsedStandardResult.data.message !== undefined) {
+          safeResult.message = message;
+        }
         if (name) {
           safeResult.name = encryptedResultField(name, maskIdentifier(name));
         }

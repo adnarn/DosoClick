@@ -37,6 +37,7 @@ const enableService = (service, overrides = {}) =>
         slipFee: 0,
         requiresSlip: service.bulk?.requiresSlip,
         requiresDateOfBirth: service.bulk?.requiresDateOfBirth,
+        requiresMessage: service.bulk?.requiresMessage,
       },
       ...overrides,
     },
@@ -133,8 +134,8 @@ const ipeJob = (overrides = {}) => ({
     message: "Clearance issued.",
   },
   rejectionReason: null,
-  slipAvailable: true,
-  hasSlip: true,
+  slipAvailable: false,
+  hasSlip: false,
   slipFee: 0,
   slipFeeCharged: false,
   completedAt: "2026-12-02T10:00:00.000Z",
@@ -469,22 +470,45 @@ describe("Task B bulk services", () => {
     expect(await screen.findByText(/Submitted 2 NINs/)).toBeTruthy();
   });
 
-  it("IPE Clearance: validates 15-character inputs, renders its columns, and copies successful results through the audited endpoint", async () => {
+  it("IPE Clearance: validates 15-character inputs, renders Task C cards and columns, exports success/failed/all CSV, and copies masked successful results", async () => {
     enableService(IPE);
+    const failedJob = ipeJob({
+      id: "ipe-job-2",
+      reference: "SRV-IPE-2",
+      status: "rejected",
+      inputMasked: "IP************XY",
+      maskedInput: "IP************XY",
+      maskedInputs: { input: "IP************XY" },
+      result: null,
+      rejectionReason: "IPE record not found at NIMC.",
+      completedAt: null,
+    });
+    const jobs = [ipeJob(), failedJob];
     const get = vi.fn(async (endpoint) => {
       if (endpoint === "/wallet") return { balance: 9000 };
       if (endpoint.startsWith("/bulk-jobs?")) {
         return listResponse({
-          jobs: [ipeJob()],
-          stats: { total: 1, completed: 1 },
+          jobs,
+          stats: {
+            total: 2,
+            completed: 1,
+            successful: 1,
+            failed: 1,
+            successRate: 50,
+            lastValidationAt: "2026-12-02T10:00:00.000Z",
+          },
         });
       }
       return {};
     });
-    const copiedText = "IPE1234567890AB\tOLD-TRK-123456\t34567890123";
+    const maskedCopyText = [
+      "IP************AB",
+      "OL*********56",
+      "34*******23",
+    ].join("\t");
     const post = vi.fn(async (endpoint) => {
       if (endpoint === "/bulk-jobs/copy-successful") {
-        return { success: true, count: 1, text: copiedText };
+        return { success: true, count: 1, text: maskedCopyText };
       }
       if (endpoint === "/bulk-jobs") {
         return {
@@ -502,6 +526,15 @@ describe("Task B bulk services", () => {
       value: { writeText },
       configurable: true,
     });
+    const originalCreateObjectURL = URL.createObjectURL;
+    const originalRevokeObjectURL = URL.revokeObjectURL;
+    const createObjectURL = vi.fn(() => "blob:ipe");
+    const revokeObjectURL = vi.fn();
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+    URL.createObjectURL = createObjectURL;
+    URL.revokeObjectURL = revokeObjectURL;
 
     try {
       renderPage({ service: IPE, get, post });
@@ -511,28 +544,111 @@ describe("Task B bulk services", () => {
       expect(screen.getByText("Unique inputs")).toBeTruthy();
       expect(screen.getByText("Price per input")).toBeTruthy();
 
+      const cards = screen.getByRole("region", {
+        name: "Bulk job summary",
+      });
+      expect(within(cards).getByText("Total")).toBeTruthy();
+      expect(within(cards).getByText("Successful")).toBeTruthy();
+      expect(within(cards).getByText("Failed")).toBeTruthy();
+      expect(within(cards).getByText("2")).toBeTruthy();
+      expect(within(cards).getAllByText("1")).toHaveLength(2);
+      expect(within(cards).queryByText("Success rate")).toBeNull();
+      expect(within(cards).queryByText("Last validation")).toBeNull();
+
       for (const heading of [
+        "S/N",
         "Input masked",
         "Status",
         "Old tracking ID",
         "NIN masked",
         "Message",
-        "Date",
+        "Date / time",
+        "Actions",
       ]) {
         expect(screen.getByRole("columnheader", { name: heading })).toBeTruthy();
       }
+      expect(screen.queryByRole("columnheader", { name: "Date" })).toBeNull();
       expect(await screen.findByText("IP************AB")).toBeTruthy();
+      expect(screen.getByText("IP************XY")).toBeTruthy();
       expect(screen.getByText("OL*********56")).toBeTruthy();
-      expect(screen.queryByLabelText("CSV export filter")).toBeNull();
+      expect(screen.getByText("34*******23")).toBeTruthy();
+      expect(screen.getByText("Clearance issued.")).toBeTruthy();
+      expect(screen.getByText("IPE record not found at NIMC.")).toBeTruthy();
+      expect(screen.getByText("No file")).toBeTruthy();
+
+      const exportMode = screen.getByLabelText("CSV export filter");
+      expect(
+        Array.from(exportMode.querySelectorAll("option")).map(
+          (option) => option.value,
+        ),
+      ).toEqual(["all", "success", "failed"]);
+
+      createObjectURL.mockClear();
+      fireEvent.change(exportMode, { target: { value: "all" } });
+      fireEvent.click(screen.getByRole("button", { name: "Export CSV" }));
+      await waitFor(() => {
+        expect(
+          get.mock.calls.some(
+            ([url]) =>
+              url.startsWith("/bulk-jobs?") &&
+              url.includes(`serviceId=${IPE.id}`) &&
+              url.includes("limit=100") &&
+              !url.includes("status="),
+          ),
+        ).toBe(true);
+      });
+      expect(
+        await screen.findByText("Exported 2 masked jobs to CSV."),
+      ).toBeTruthy();
+      expect(createObjectURL).toHaveBeenCalled();
+      expect(clickSpy).toHaveBeenCalled();
+
+      createObjectURL.mockClear();
+      fireEvent.change(exportMode, { target: { value: "success" } });
+      fireEvent.click(screen.getByRole("button", { name: "Export CSV" }));
+      await waitFor(() => {
+        expect(
+          get.mock.calls.some(
+            ([url]) =>
+              url.startsWith("/bulk-jobs?") &&
+              url.includes(`serviceId=${IPE.id}`) &&
+              url.includes("status=completed") &&
+              url.includes("limit=100"),
+          ),
+        ).toBe(true);
+      });
+      expect(
+        await screen.findByText("Exported 1 masked job to CSV."),
+      ).toBeTruthy();
+      expect(createObjectURL).toHaveBeenCalled();
+
+      createObjectURL.mockClear();
+      fireEvent.change(exportMode, { target: { value: "failed" } });
+      fireEvent.click(screen.getByRole("button", { name: "Export CSV" }));
+      await waitFor(() => {
+        expect(
+          get.mock.calls.some(
+            ([url]) =>
+              url.startsWith("/bulk-jobs?") &&
+              url.includes(`serviceId=${IPE.id}`) &&
+              url.includes("status=failed"),
+          ),
+        ).toBe(true);
+      });
+      expect(
+        await screen.findByText("Exported 1 masked job to CSV."),
+      ).toBeTruthy();
+      expect(createObjectURL).toHaveBeenCalled();
 
       const textarea = screen.getByLabelText("Inputs");
       fireEvent.change(textarea, {
-        target: { value: "SHORT, IPE1234567890AB1" },
+        target: { value: "SHORT, IPE1234567890AB1, IPE1234567890!B" },
       });
       fireEvent.click(screen.getByRole("button", { name: "Continue to confirm" }));
       expect((await screen.findByRole("alert")).textContent).toContain(
         "Invalid input format",
       );
+      expect(screen.queryByRole("dialog")).toBeNull();
 
       fireEvent.change(textarea, {
         target: { value: "IPE1234567890AB\nIPE0987654321XY" },
@@ -543,7 +659,20 @@ describe("Task B bulk services", () => {
       expect(within(dialog).getByText("Unique inputs")).toBeTruthy();
       expect(within(dialog).getByText("Price per input")).toBeTruthy();
       expect(within(dialog).getByText("2")).toBeTruthy();
-      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      expect(within(dialog).getByText(formatNaira(6000))).toBeTruthy();
+      fireEvent.click(within(dialog).getByRole("button", { name: "Pay & submit" }));
+
+      await waitFor(() => {
+        expect(post).toHaveBeenCalledWith(
+          "/bulk-jobs",
+          {
+            serviceId: IPE.id,
+            trackingIds: ["IPE1234567890AB", "IPE0987654321XY"],
+          },
+          expect.objectContaining({ idempotencyKey: expect.any(String) }),
+        );
+      });
+      expect(await screen.findByText(/Submitted 2 inputs for/)).toBeTruthy();
 
       fireEvent.click(screen.getByRole("button", { name: "Copy successful" }));
       await waitFor(() => {
@@ -554,12 +683,17 @@ describe("Task B bulk services", () => {
         );
       });
       await waitFor(() => {
-        expect(writeText).toHaveBeenCalledWith(copiedText);
+        expect(writeText).toHaveBeenCalledWith(maskedCopyText);
       });
       expect(
         await screen.findByText("Copied 1 successful result."),
       ).toBeTruthy();
+      expect(maskedCopyText).not.toContain("IPE1234567890AB");
+      expect(maskedCopyText).not.toContain("OLD-TRK-123456");
+      expect(maskedCopyText).not.toContain("34567890123");
     } finally {
+      URL.createObjectURL = originalCreateObjectURL;
+      URL.revokeObjectURL = originalRevokeObjectURL;
       delete navigator.clipboard;
     }
   });
@@ -643,7 +777,7 @@ describe("Task B bulk helpers", () => {
     }
   });
 
-  it("builds IPE Clearance CSV rows with input masked, old tracking ID, NIN masked, message and date only", () => {
+  it("builds IPE Clearance CSV rows with S/N, masked input, old tracking ID, masked NIN, message, and date / time only", () => {
     const csv = buildBulkJobsCsv(
       [
         ipeJob({
@@ -653,18 +787,46 @@ describe("Task B bulk helpers", () => {
             message: "Clearance issued.",
           },
         }),
+        ipeJob({
+          id: "ipe-job-2",
+          status: "rejected",
+          inputMasked: "IP************XY",
+          maskedInput: "IP************XY",
+          maskedInputs: { input: "IP************XY" },
+          result: null,
+          rejectionReason: "IPE record not found at NIMC.",
+          completedAt: null,
+          createdAt: "2026-12-01T11:00:00.000Z",
+        }),
       ],
       "IPE Clearance",
       { serviceId: IPE.id, mode: "all" },
     );
-    expect(csv).toContain("Input masked");
-    expect(csv).toContain("Old tracking ID");
-    expect(csv).toContain("NIN masked");
-    expect(csv).toContain("IP************AB");
-    expect(csv).toContain("OL*********56");
-    expect(csv).toContain("34*******23");
-    expect(csv).toContain("Clearance issued.");
+    const lines = csv.split("\n");
+    expect(lines[0]).toBe(
+      [
+        "S/N",
+        "Input masked",
+        "Status",
+        "Old tracking ID",
+        "NIN masked",
+        "Message",
+        "Date / time",
+        "service",
+      ]
+        .map((cell) => `"${cell}"`)
+        .join(","),
+    );
+    expect(lines[0]).not.toContain("Actions");
+    expect(lines).toHaveLength(3);
+    expect(lines[1]).toContain('"1","IP************AB","Completed"');
+    expect(lines[1]).toContain("OL*********56");
+    expect(lines[1]).toContain("34*******23");
+    expect(lines[1]).toContain("Clearance issued.");
+    expect(lines[2]).toContain('"2","IP************XY","Rejected"');
+    expect(lines[2]).toContain("IPE record not found at NIMC.");
     expect(csv).not.toContain("IPE1234567890AB");
+    expect(csv).not.toContain("IPE0987654321XY");
     expect(csv).not.toContain("OLD-TRK-123456");
     expect(csv).not.toContain("34567890123");
   });

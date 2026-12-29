@@ -284,7 +284,6 @@ export const createBulkJobsRouter = (deps) => {
       }
       const result = await copySuccessfulBulkJobs({
         db,
-        config,
         userId,
         serviceId,
         bulkConfig,

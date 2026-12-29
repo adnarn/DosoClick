@@ -178,10 +178,30 @@ describe("Task B bulk services: NIN Validation, Mod Validation, and IPE Clearanc
       inputColumnLabel: "Input masked",
       maxIdsPerSubmission: 100,
       trackingIdPattern: "^[A-Za-z0-9]{15}$",
-      columns: ["input", "status", "oldTrackingId", "nin", "message", "date"],
-      csvModes: ["all"],
+      columns: [
+        "sn",
+        "input",
+        "status",
+        "oldTrackingId",
+        "nin",
+        "message",
+        "date",
+        "actions",
+      ],
+      csvModes: ["success", "failed", "all"],
       copySuccessful: true,
+      requiresSlip: false,
+      requiresMessage: true,
     });
+    expect(
+      lockedById[IPE].bulk.resultFields.map((field) => ({
+        key: field.key,
+        optional: field.optional,
+      })),
+    ).toEqual([
+      { key: "oldTrackingId", optional: false },
+      { key: "nin", optional: false },
+    ]);
 
     // Enabling another NIMC service must not unlock these services.
     for (const [built, serviceId] of [
@@ -728,7 +748,7 @@ describe("Task B bulk services: NIN Validation, Mod Validation, and IPE Clearanc
     expect(refunds[0].idempotencyKey).toBe(`refund:${secondJob.id}`);
   });
 
-  it("completes IPE Clearance jobs with an encrypted old tracking ID and NIN, and copies only the owner's successful rows", async () => {
+  it("completes IPE Clearance jobs with optional files and encrypted identifiers, validates required fields, and copies only the owner's masked successful rows", async () => {
     const owner = await createAndLogin(ctx, ctx.request, { emailVerified: true });
     const other = await createAndLogin(ctx, ctx.request, { emailVerified: true });
     await fundWalletDirect(ctx, owner.user._id, 10000);
@@ -741,29 +761,50 @@ describe("Task B bulk services: NIN Validation, Mod Validation, and IPE Clearanc
     expect(invalid.status).toBe(422);
     expect(invalid.body.error.details.invalidCount).toBe(3);
 
-    const [firstInput, secondInput] = ["IPE1234567890AB", "IPE0987654321XY"];
+    const [firstInput, secondInput, thirdInput] = [
+      "IPE1234567890AB",
+      "IPE0987654321XY",
+      "IPE112233445566",
+    ];
     const submitted = await submitBulk(ctx.request, owner.authHeader, {
       serviceId: IPE,
-      ids: `${firstInput}, ${firstInput}\n${secondInput}, ${firstInput}`,
+      ids: `${firstInput}, ${firstInput}\n${secondInput}\t${thirdInput}, ${firstInput}`,
       key: uniqueKey("ipe-valid"),
     });
     expect(submitted.status).toBe(201);
-    expect(submitted.body.count).toBe(2);
+    expect(submitted.body.count).toBe(3);
     expect(submitted.body.unitPrice).toBe(3000);
-    expect(submitted.body.total).toBe(6000);
+    expect(submitted.body.total).toBe(9000);
     expect(submitted.body.serviceId).toBe(IPE);
     const submittedText = JSON.stringify(submitted.body);
     expect(submittedText).not.toContain(firstInput);
     expect(submittedText).not.toContain(secondInput);
+    expect(submittedText).not.toContain(thirdInput);
     for (const job of submitted.body.jobs) {
       expect(job.inputKey).toBe("input");
       expect(job.inputMasked).toMatch(/\*/);
       expect(job.maskedInputs.input).toBe(job.inputMasked);
       expect(job.trackingIdMasked).toBeUndefined();
     }
+    expect(await getWalletKobo(ctx, owner.user._id)).toBe(1000 * 100);
+    const storedJobs = await ctx.db
+      .collection("service_requests")
+      .find({ userId: owner.user._id, requestType: "bulk_job" })
+      .toArray();
+    expect(storedJobs).toHaveLength(3);
+    for (const doc of storedJobs) {
+      expect(doc.maskedInputs.input.encrypted).toBe(true);
+      expect(typeof doc.maskedInputs.input.data).toBe("string");
+      expect(typeof doc.maskedInputs.input.iv).toBe("string");
+      expect(typeof doc.maskedInputs.input.authTag).toBe("string");
+    }
+    const storedJobsText = JSON.stringify(storedJobs);
+    expect(storedJobsText).not.toContain(firstInput);
+    expect(storedJobsText).not.toContain(secondInput);
+    expect(storedJobsText).not.toContain(thirdInput);
 
-    const [firstJob, secondJob] = submitted.body.jobs;
-    for (const jobId of [firstJob.id, secondJob.id]) {
+    const [firstJob, secondJob, thirdJob] = submitted.body.jobs;
+    for (const jobId of [firstJob.id, secondJob.id, thirdJob.id]) {
       const claimed = await ctx.request
         .post(`/api/staff/queue/${jobId}/claim`)
         .set(staff.authHeader)
@@ -771,11 +812,44 @@ describe("Task B bulk services: NIN Validation, Mod Validation, and IPE Clearanc
       expect(claimed.status).toBe(200);
       expect(claimed.body.request.inputKey).toBe("input");
       expect(JSON.stringify(claimed.body)).not.toContain(firstInput);
+      expect(JSON.stringify(claimed.body)).not.toContain(secondInput);
+      expect(JSON.stringify(claimed.body)).not.toContain(thirdInput);
     }
 
     const rawOldTrackingId = "OLD-TRK-123456";
     const rawResultNin = "34567890123";
-    const completed = await completeWithSlip(ctx, staff, firstJob.id, {
+    const rawSecondOldTrackingId = "OLD-TRK-654321";
+    const rawSecondResultNin = "45678901234";
+
+    // IPE completion requires old tracking ID, 11-digit NIN, and a message.
+    const missingRequired = await completeBulk(ctx, staff, firstJob.id, {
+      result: { title: "IPE Clearance completed" },
+    });
+    expect(missingRequired.status).toBe(422);
+    expect(missingRequired.body.error.code).toBe("VALIDATION_ERROR");
+    expect(missingRequired.body.error.details.fields).toMatchObject({
+      oldTrackingId: expect.any(String),
+      nin: expect.any(String),
+      message: expect.any(String),
+    });
+    const invalidNin = await completeBulk(ctx, staff, firstJob.id, {
+      result: {
+        title: "IPE Clearance completed",
+        message: "IPE clearance issued.",
+      },
+      oldTrackingId: rawOldTrackingId,
+      nin: "12345",
+    });
+    expect(invalidNin.status).toBe(422);
+    expect(invalidNin.body.error.details.fields.nin).toBeTruthy();
+    const stillProcessing = await ctx.db
+      .collection("service_requests")
+      .findOne({ _id: toObjectId(firstJob.id) });
+    expect(stillProcessing.status).toBe("processing");
+    expect(stillProcessing.result || null).toBeNull();
+
+    // IPE files are optional: this job completes without a file.
+    const completed = await completeBulk(ctx, staff, firstJob.id, {
       result: {
         title: "IPE Clearance completed",
         message: "IPE clearance issued.",
@@ -789,6 +863,11 @@ describe("Task B bulk services: NIN Validation, Mod Validation, and IPE Clearanc
     expect(completed.body.request.isBulkJob).toBe(true);
     expect(completed.body.request.result.oldTrackingId).toMatch(/\*/);
     expect(completed.body.request.result.nin).toMatch(/\*/);
+    expect(completed.body.request.result.message).toBe(
+      "IPE clearance issued.",
+    );
+    expect(completed.body.request.hasSlip).toBe(false);
+    expect(completed.body.request.slipAvailable).toBe(false);
     const completedText = JSON.stringify(completed.body);
     expect(completedText).not.toContain(rawOldTrackingId);
     expect(completedText).not.toContain(rawResultNin);
@@ -799,47 +878,165 @@ describe("Task B bulk services: NIN Validation, Mod Validation, and IPE Clearanc
       .findOne({ _id: toObjectId(firstJob.id) });
     expect(stored.result.oldTrackingId.encrypted).toBe(true);
     expect(stored.result.nin.encrypted).toBe(true);
+    expect(stored.fileReference || null).toBeNull();
     expect(JSON.stringify(stored.result)).not.toContain(rawOldTrackingId);
     expect(JSON.stringify(stored.result)).not.toContain(rawResultNin);
 
-    // Lists and status checks stay masked.
+    // An optional PDF/JPG/PNG result file is still accepted for IPE.
+    const completedWithFile = await completeBulk(ctx, staff, secondJob.id, {
+      result: {
+        title: "IPE Clearance completed",
+        message: "IPE clearance issued with file.",
+      },
+      oldTrackingId: rawSecondOldTrackingId,
+      nin: rawSecondResultNin,
+      file: "png",
+    });
+    uploadedJobIds.push(secondJob.id);
+    expect(completedWithFile.status).toBe(200);
+    expect(completedWithFile.body.request.status).toBe("completed");
+    expect(completedWithFile.body.request.result.oldTrackingId).toMatch(/\*/);
+    expect(completedWithFile.body.request.result.nin).toMatch(/\*/);
+    expect(completedWithFile.body.request.hasSlip).toBe(true);
+    const completedWithFileText = JSON.stringify(completedWithFile.body);
+    expect(completedWithFileText).not.toContain(rawSecondOldTrackingId);
+    expect(completedWithFileText).not.toContain(rawSecondResultNin);
+    expect(completedWithFileText).not.toContain(secondInput);
+    const storedWithFile = await ctx.db
+      .collection("service_requests")
+      .findOne({ _id: toObjectId(secondJob.id) });
+    expect(storedWithFile.result.oldTrackingId.encrypted).toBe(true);
+    expect(storedWithFile.result.nin.encrypted).toBe(true);
+    expect(storedWithFile.fileReference).toMatch(/\/api\/downloads\/.+\.png$/);
+
+    const rawIdentifiers = [
+      firstInput,
+      secondInput,
+      thirdInput,
+      rawOldTrackingId,
+      rawResultNin,
+      rawSecondOldTrackingId,
+      rawSecondResultNin,
+    ];
+    const expectNoRawIdentifiers = (payload) => {
+      const text = JSON.stringify(payload);
+      for (const raw of rawIdentifiers) {
+        expect(text).not.toContain(raw);
+      }
+    };
+
+    // Lists, status checks, queue responses, and admin lists stay masked.
     const list = await ctx.request
       .get("/api/bulk-jobs")
       .set(owner.authHeader)
       .query({ serviceId: IPE });
     expect(list.status).toBe(200);
-    expect(list.body.jobs).toHaveLength(2);
-    expect(JSON.stringify(list.body)).not.toContain(firstInput);
-    expect(JSON.stringify(list.body)).not.toContain(rawOldTrackingId);
-    expect(JSON.stringify(list.body)).not.toContain(rawResultNin);
+    expect(list.body.jobs).toHaveLength(3);
+    expect(list.body.stats).toMatchObject({
+      total: 3,
+      successful: 2,
+      completed: 2,
+      failed: 0,
+    });
+    expectNoRawIdentifiers(list.body);
+    const listedFirst = list.body.jobs.find((job) => job.id === firstJob.id);
+    const listedSecond = list.body.jobs.find((job) => job.id === secondJob.id);
+    expect(listedFirst.inputMasked).toMatch(/\*/);
+    expect(listedFirst.result.oldTrackingId).toMatch(/\*/);
+    expect(listedFirst.result.nin).toMatch(/\*/);
+    expect(listedSecond.result.oldTrackingId).toMatch(/\*/);
+    expect(listedSecond.result.nin).toMatch(/\*/);
 
-    // Pending second job cannot be rejected twice; reject refunds exactly once.
+    const statusLookup = await ctx.request
+      .post("/api/bulk-jobs/check-status")
+      .set(owner.authHeader)
+      .send({ serviceId: IPE, input: thirdInput });
+    expect(statusLookup.status).toBe(200);
+    expect(statusLookup.body.job.id).toBe(thirdJob.id);
+    expectNoRawIdentifiers(statusLookup.body);
+
+    const queue = await ctx.request
+      .get("/api/staff/queue")
+      .set(staff.authHeader)
+      .query({ service: IPE, limit: 100 });
+    expect(queue.status).toBe(200);
+    expect(queue.body.requests.length).toBeGreaterThan(0);
+    expectNoRawIdentifiers(queue.body);
+
+    const adminList = await ctx.request
+      .get("/api/admin/bulk-jobs")
+      .set(admin.authHeader)
+      .query({ service: IPE });
+    expect(adminList.status).toBe(200);
+    expect(adminList.body.jobs.some((job) => job.id === firstJob.id)).toBe(true);
+    expect(adminList.body.jobs.every((job) => job.serviceId === IPE)).toBe(
+      true,
+    );
+    expectNoRawIdentifiers(adminList.body);
+
+    // A claimed job cannot be rejected twice; rejection refunds exactly once.
     const rejected = await ctx.request
-      .post(`/api/staff/queue/${secondJob.id}/reject`)
+      .post(`/api/staff/queue/${thirdJob.id}/reject`)
       .set(staff.authHeader)
       .send({ reason: "IPE record could not be cleared." });
     expect(rejected.status).toBe(200);
     expect(rejected.body.request.status).toBe("rejected");
     const rejectAgain = await ctx.request
-      .post(`/api/staff/queue/${secondJob.id}/reject`)
+      .post(`/api/staff/queue/${thirdJob.id}/reject`)
       .set(staff.authHeader)
       .send({ reason: "Duplicate rejection." });
     expect(rejectAgain.status).toBeGreaterThanOrEqual(400);
     expect(await getWalletKobo(ctx, owner.user._id)).toBe(
-      (10000 - 6000 + 3000) * 100,
+      (10000 - 9000 + 3000) * 100,
     );
+    const refunds = await ctx.db
+      .collection("transactions")
+      .find({
+        userId: owner.user._id,
+        type: "credit",
+        reason: "refund",
+      })
+      .toArray();
+    expect(refunds).toHaveLength(1);
+    expect(refunds[0].amountKobo).toBe(3000 * 100);
+    expect(refunds[0].idempotencyKey).toBe(`refund:${thirdJob.id}`);
 
-    // User copy-successful returns raw values for the owner's completed IPE rows only.
+    const afterRejectList = await ctx.request
+      .get("/api/bulk-jobs")
+      .set(owner.authHeader)
+      .query({ serviceId: IPE });
+    expect(afterRejectList.body.stats).toMatchObject({
+      total: 3,
+      successful: 2,
+      completed: 2,
+      failed: 1,
+    });
+
+    // User copy-successful returns masked values for the owner's completed IPE rows only.
+    const expectedFirstLine = [
+      listedFirst.inputMasked,
+      listedFirst.result.oldTrackingId,
+      listedFirst.result.nin,
+    ].join("\t");
+    const expectedSecondLine = [
+      listedSecond.inputMasked,
+      listedSecond.result.oldTrackingId,
+      listedSecond.result.nin,
+    ].join("\t");
     const copy = await ctx.request
       .post("/api/bulk-jobs/copy-successful")
       .set(owner.authHeader)
       .send({ serviceId: IPE });
     expect(copy.status).toBe(200);
-    expect(copy.body.count).toBe(1);
-    expect(copy.body.text).toBe(
-      [firstInput, rawOldTrackingId, rawResultNin].join("\t"),
+    expect(copy.body.count).toBe(2);
+    const copyLines = copy.body.text.split("\n");
+    expect(copyLines).toHaveLength(2);
+    expect([...copyLines].sort()).toEqual(
+      [expectedFirstLine, expectedSecondLine].sort(),
     );
-    expect(copy.body.text).not.toContain(secondInput);
+    expect(copy.body.text).not.toContain(thirdInput);
+    expect(copy.body.text).toMatch(/\*/);
+    expectNoRawIdentifiers(copy.body);
 
     const audits = await ctx.db
       .collection("audit_logs")
@@ -851,10 +1048,8 @@ describe("Task B bulk services: NIN Validation, Mod Validation, and IPE Clearanc
         audit.metadata?.serviceId === IPE,
     );
     expect(copyAudit).toBeTruthy();
-    expect(copyAudit.metadata).toMatchObject({ serviceId: IPE, count: 1 });
-    expect(JSON.stringify(audits)).not.toContain(firstInput);
-    expect(JSON.stringify(audits)).not.toContain(rawOldTrackingId);
-    expect(JSON.stringify(audits)).not.toContain(rawResultNin);
+    expect(copyAudit.metadata).toMatchObject({ serviceId: IPE, count: 2 });
+    expectNoRawIdentifiers(audits);
 
     const otherCopy = await ctx.request
       .post("/api/bulk-jobs/copy-successful")
@@ -868,30 +1063,50 @@ describe("Task B bulk services: NIN Validation, Mod Validation, and IPE Clearanc
       .send({ serviceId: IPE });
     expect(unauthCopy.status).toBe(401);
 
-    // Admin can copy a single IPE successful result, audited and raw in response only.
+    // Admin can copy a single IPE successful result, masked and audited.
     const adminCopy = await ctx.request
       .post(`/api/admin/bulk-jobs/${firstJob.id}/copy-result`)
       .set(admin.authHeader);
     expect(adminCopy.status).toBe(200);
     expect(adminCopy.body).toMatchObject({
-      input: firstInput,
-      oldTrackingId: rawOldTrackingId,
-      nin: rawResultNin,
+      input: listedFirst.inputMasked,
+      oldTrackingId: listedFirst.result.oldTrackingId,
+      nin: listedFirst.result.nin,
+      text: expectedFirstLine,
     });
-    expect(adminCopy.body.text).toBe(
-      [firstInput, rawOldTrackingId, rawResultNin].join("\t"),
-    );
+    expectNoRawIdentifiers(adminCopy.body);
     const resultAudits = await ctx.db
       .collection("audit_logs")
       .find({ action: "admin.bulk_job.result_copied" })
       .toArray();
     expect(resultAudits).toHaveLength(1);
-    expect(JSON.stringify(resultAudits)).not.toContain(firstInput);
-    expect(JSON.stringify(resultAudits)).not.toContain(rawOldTrackingId);
-    expect(JSON.stringify(resultAudits)).not.toContain(rawResultNin);
+    expectNoRawIdentifiers(resultAudits);
     const userCopyResult = await ctx.request
       .post(`/api/admin/bulk-jobs/${firstJob.id}/copy-result`)
       .set(owner.authHeader);
     expect(userCopyResult.status).toBe(403);
+
+    // Admin input copy is also masked for IPE Clearance and audited without raw IDs.
+    const adminInputCopy = await ctx.request
+      .post(`/api/admin/bulk-jobs/${firstJob.id}/copy-tracking-id`)
+      .set(admin.authHeader);
+    expect(adminInputCopy.status).toBe(200);
+    expect(adminInputCopy.body.inputKey).toBe("input");
+    expect(adminInputCopy.body.input).toBe(listedFirst.inputMasked);
+    expect(adminInputCopy.body.input).not.toBe(firstInput);
+    expectNoRawIdentifiers(adminInputCopy.body);
+    const trackingAudits = await ctx.db
+      .collection("audit_logs")
+      .find({
+        action: "admin.bulk_job.tracking_id_copied",
+        resourceId: toObjectId(firstJob.id),
+      })
+      .toArray();
+    expect(trackingAudits).toHaveLength(1);
+    expect(trackingAudits[0].metadata).toMatchObject({
+      serviceId: IPE,
+      inputKey: "input",
+    });
+    expectNoRawIdentifiers(trackingAudits);
   });
 });

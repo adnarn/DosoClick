@@ -39,9 +39,10 @@ import {
   BULK_FAILED_STATUSES,
   BULK_PROCESSING_STATUSES,
   decryptBulkJobInput,
-  decryptBulkJobResultField,
   decryptBulkJobTrackingId,
+  getBulkJobResultCopy,
   getBulkService,
+  getMaskedBulkJobInput,
   getSlipFeeForService,
   logAdminTrackingIdCopied,
   resolveBulkJobInputKey,
@@ -1409,8 +1410,9 @@ export const createAdminRouter = (deps) => {
       }
       const entry = getBulkService(defaultCatalogue, job.serviceId);
       const inputKey = resolveBulkJobInputKey(job);
-      const input =
-        inputKey === "trackingId"
+      const input = entry?.config.copySuccessful
+        ? getMaskedBulkJobInput(job)
+        : inputKey === "trackingId"
           ? decryptBulkJobTrackingId(job, config)
           : decryptBulkJobInput(job, config);
       await logAdminTrackingIdCopied({ db, actor: req.user, job });
@@ -1449,38 +1451,13 @@ export const createAdminRouter = (deps) => {
           "Copy successful is not available for this service.",
         );
       }
-      if (job.status !== "completed") {
-        throw conflict(
-          "RESULT_NOT_AVAILABLE",
-          "Only completed jobs have successful results to copy.",
-        );
-      }
-      const input = decryptBulkJobInput(job, config);
-      const oldTrackingId = decryptBulkJobResultField(
+      const result = await getBulkJobResultCopy({
+        db,
+        actor: req.user,
         job,
-        "oldTrackingId",
-        config,
-      );
-      const nin = decryptBulkJobResultField(job, "nin", config);
-      await logAudit(db, {
-        actorId: req.user.id,
-        actorRole: req.user.role,
-        action: "admin.bulk_job.result_copied",
-        resourceType: "bulk_job",
-        resourceId: job._id,
-        serviceId: job.serviceId,
-        metadata: {
-          serviceId: job.serviceId,
-          reference: job.reference || null,
-        },
+        bulkConfig: entry.config,
       });
-      res.status(200).json({
-        success: true,
-        input,
-        oldTrackingId,
-        nin,
-        text: [input, oldTrackingId, nin].map((value) => String(value ?? "")).join("\t"),
-      });
+      res.status(200).json({ success: true, ...result });
     }),
   );
 

@@ -121,6 +121,9 @@ export const getBulkServiceConfig = (service) => {
     requiresDateOfBirth: Boolean(
       bulk.requiresDateOfBirth ?? definition?.requiresDateOfBirth,
     ),
+    requiresMessage: Boolean(
+      bulk.requiresMessage ?? definition?.requiresMessage,
+    ),
     completionTitle: String(
       bulk.completionTitle || definition?.completionTitle || `${service.name} completed`,
     ),
@@ -144,6 +147,7 @@ export const serializeBulkServiceConfig = (bulkConfig) => ({
   copySuccessful: bulkConfig.copySuccessful,
   requiresSlip: bulkConfig.requiresSlip,
   requiresDateOfBirth: bulkConfig.requiresDateOfBirth,
+  requiresMessage: bulkConfig.requiresMessage,
   resultFields: bulkConfig.resultFields,
 });
 
@@ -332,6 +336,16 @@ export const BULK_SENSITIVE_RESULT_KEYS = Object.freeze([
   "oldTrackingId",
 ]);
 
+const maskStoredBulkResultValue = (value) => {
+  if (value === undefined || value === null || value === "") return undefined;
+  if (typeof value === "object") return value.masked || "[REDACTED]";
+  const text = String(value);
+  return text.includes("*") ? text : maskIdentifier(text);
+};
+
+export const maskedBulkResultField = (job, key) =>
+  maskStoredBulkResultValue(job?.result?.[key]) || "";
+
 const serializeBulkResult = (result) => {
   if (!result || typeof result !== "object") return null;
   const output = {};
@@ -339,13 +353,8 @@ const serializeBulkResult = (result) => {
   if (result.message) output.message = String(result.message);
   if (Array.isArray(result.details)) output.details = result.details;
   for (const key of BULK_SENSITIVE_RESULT_KEYS) {
-    const value = result[key];
-    if (value === undefined || value === null || value === "") continue;
-    if (typeof value === "object") {
-      output[key] = value.masked || "[REDACTED]";
-    } else {
-      output[key] = maskIdentifier(String(value));
-    }
+    const masked = maskStoredBulkResultValue(result?.[key]);
+    if (masked !== undefined) output[key] = masked;
   }
   return output;
 };
@@ -368,6 +377,9 @@ const storedInputMasked = (doc, inputKey) => {
   if (doc?.bulk?.trackingIdMasked) return doc.bulk.trackingIdMasked;
   return "[REDACTED]";
 };
+
+export const getMaskedBulkJobInput = (job) =>
+  storedInputMasked(job, resolveStoredInputKey(job));
 
 export const serializeBulkJob = (doc, { slipFee } = {}) => {
   const jobId = toObjectIdString(doc._id);
@@ -1177,16 +1189,12 @@ export const logAdminTrackingIdCopied = async ({ db, actor, job }) => {
   });
 };
 
-export const buildBulkCopySuccessfulText = ({ jobs, config }) => {
+export const buildBulkCopySuccessfulText = ({ jobs }) => {
   const lines = [];
   for (const job of jobs) {
-    const input = decryptBulkJobInput(job, config);
-    const oldTrackingId = decryptBulkJobResultField(
-      job,
-      "oldTrackingId",
-      config,
-    );
-    const nin = decryptBulkJobResultField(job, "nin", config);
+    const input = getMaskedBulkJobInput(job);
+    const oldTrackingId = maskedBulkResultField(job, "oldTrackingId");
+    const nin = maskedBulkResultField(job, "nin");
     lines.push(
       [input, oldTrackingId, nin].map((value) => String(value ?? "")).join("\t"),
     );
@@ -1196,7 +1204,6 @@ export const buildBulkCopySuccessfulText = ({ jobs, config }) => {
 
 export const copySuccessfulBulkJobs = async ({
   db,
-  config,
   userId,
   serviceId,
   bulkConfig,
@@ -1218,7 +1225,7 @@ export const copySuccessfulBulkJobs = async ({
     .sort({ createdAt: 1, _id: 1 })
     .limit(500)
     .toArray();
-  const text = buildBulkCopySuccessfulText({ jobs, config });
+  const text = buildBulkCopySuccessfulText({ jobs });
   await logAudit(db, {
     actorId: userId,
     actorRole: "user",
@@ -1232,7 +1239,6 @@ export const copySuccessfulBulkJobs = async ({
 
 export const getBulkJobResultCopy = async ({
   db,
-  config,
   actor,
   job,
   bulkConfig,
@@ -1249,13 +1255,9 @@ export const getBulkJobResultCopy = async ({
       "Only completed jobs have successful results to copy.",
     );
   }
-  const input = decryptBulkJobInput(job, config);
-  const oldTrackingId = decryptBulkJobResultField(
-    job,
-    "oldTrackingId",
-    config,
-  );
-  const nin = decryptBulkJobResultField(job, "nin", config);
+  const input = getMaskedBulkJobInput(job);
+  const oldTrackingId = maskedBulkResultField(job, "oldTrackingId");
+  const nin = maskedBulkResultField(job, "nin");
   await logAudit(db, {
     actorId: actor.id,
     actorRole: actor.role,
@@ -1268,7 +1270,14 @@ export const getBulkJobResultCopy = async ({
       reference: job.reference || null,
     },
   });
-  return { input, oldTrackingId, nin };
+  return {
+    input,
+    oldTrackingId,
+    nin,
+    text: [input, oldTrackingId, nin]
+      .map((value) => String(value ?? ""))
+      .join("\t"),
+  };
 };
 
 export const getBulkJobInputField = (bulkConfig) => {

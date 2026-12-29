@@ -349,7 +349,7 @@ describe("staff queue bulk job handling", () => {
     expect(result.message).toBe("Modification record validated.");
   });
 
-  it("completes an IPE Clearance bulk job with old tracking ID and NIN result fields", async () => {
+  it("completes an IPE Clearance bulk job with required old tracking ID, NIN, and message, and an optional result file", async () => {
     const { post } = setupApi({
       requests: [
         bulkRequest({
@@ -373,38 +373,72 @@ describe("staff queue bulk job handling", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Complete" }));
     await screen.findByRole("dialog");
+    expect(
+      screen.getByRole("heading", { name: "Complete bulk job" }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("heading", {
+        name: "Complete bulk job with official slip",
+      }),
+    ).toBeNull();
+    expect(
+      screen.getByText(
+        /Enter the old tracking ID, NIN, and customer message/,
+      ),
+    ).toBeTruthy();
     expect(screen.getByLabelText("Old tracking ID")).toBeTruthy();
     expect(screen.getByLabelText("Recipient NIN")).toBeTruthy();
+    expect(screen.getByLabelText("Completion message")).toBeTruthy();
+    expect(screen.getByLabelText("Result file")).toBeTruthy();
+    expect(screen.queryByLabelText("Official slip PDF")).toBeNull();
     expect(screen.queryByLabelText("Recipient name")).toBeNull();
     expect(screen.queryByLabelText("Date of birth")).toBeNull();
+    const submit = screen.getByRole("button", { name: "Complete job" });
+    expect(submit.disabled).toBe(false);
 
-    chooseFile(
-      screen.getByLabelText("Official slip PDF"),
-      new File(["%PDF-1.4\n%test slip"], "ipe-slip.pdf", {
-        type: "application/pdf",
-      }),
+    fireEvent.click(submit);
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Enter the old tracking ID.",
     );
+    expect(post).not.toHaveBeenCalled();
+
     fireEvent.change(screen.getByLabelText("Old tracking ID"), {
       target: { value: "OLD-TRK-123456" },
     });
+    fireEvent.click(submit);
+    expect(screen.getByRole("alert").textContent).toContain("Enter the NIN.");
+    expect(post).not.toHaveBeenCalled();
+
     fireEvent.change(screen.getByLabelText("Recipient NIN"), {
       target: { value: "34567890123" },
     });
-    fireEvent.click(
-      screen.getByRole("button", { name: "Complete with official slip" }),
+    fireEvent.click(submit);
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Enter a message for the customer.",
     );
+    expect(post).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText("Completion message"), {
+      target: { value: "IPE clearance completed." },
+    });
+    fireEvent.click(submit);
 
     await waitFor(() => {
       expect(post).toHaveBeenCalledTimes(1);
     });
-    const [endpoint, body] = post.mock.calls[0];
+    const [endpoint, body, options] = post.mock.calls[0];
     expect(endpoint).toBe("/staff/queue/bulk-ipe-1/complete");
+    expect(options).toEqual({ auth: true });
+    expect(body).toBeInstanceOf(FormData);
+    expect(body.get("file")).toBeNull();
     expect(body.get("oldTrackingId")).toBe("OLD-TRK-123456");
     expect(body.get("nin")).toBe("34567890123");
     expect(body.get("name")).toBeNull();
-    expect(JSON.parse(body.get("result")).title).toBe(
-      "IPE Clearance completed",
-    );
+    expect(body.get("dateOfBirth")).toBeNull();
+    expect(JSON.parse(body.get("result"))).toEqual({
+      title: "IPE Clearance completed",
+      message: "IPE clearance completed.",
+    });
   });
 
   it("keeps the non-bulk completion flow as a single manual result call", async () => {

@@ -232,6 +232,14 @@ export default function StaffQueuePage() {
     const definition = getBulkDefinitionForRequest(bulkCompletionRequest);
     const requiresSlip = definition?.requiresSlip !== false;
     const requiresDob = Boolean(definition?.requiresDateOfBirth);
+    const requiresMessage = Boolean(definition?.requiresMessage);
+    const resultFields = definition?.resultFields || [];
+    const isRequiredField = (key) =>
+      resultFields.some(
+        (field) => field.key === key && field.optional === false,
+      );
+    const requiresNin = isRequiredField("nin");
+    const requiresOldTrackingId = isRequiredField("oldTrackingId");
     const file = bulkSlipFile;
     if (requiresSlip && !file) {
       setBulkError("Upload the official slip PDF before completing this job.");
@@ -264,6 +272,18 @@ export default function StaffQueuePage() {
       setBulkError("Enter a valid name (2-80 letters).");
       return;
     }
+    if (requiresOldTrackingId && !oldTrackingId) {
+      setBulkError("Enter the old tracking ID.");
+      return;
+    }
+    if (oldTrackingId && !/^[A-Za-z0-9-]{4,60}$/.test(oldTrackingId)) {
+      setBulkError("Enter a valid old tracking ID.");
+      return;
+    }
+    if (requiresNin && !nin) {
+      setBulkError("Enter the NIN.");
+      return;
+    }
     if (nin && !/^\d{11}$/.test(nin)) {
       setBulkError("Enter a valid 11-digit NIN.");
       return;
@@ -276,8 +296,8 @@ export default function StaffQueuePage() {
       setBulkError("Enter a valid date of birth (YYYY-MM-DD).");
       return;
     }
-    if (oldTrackingId && !/^[A-Za-z0-9-]{4,60}$/.test(oldTrackingId)) {
-      setBulkError("Enter a valid old tracking ID.");
+    if (requiresMessage && !bulkNote.trim()) {
+      setBulkError("Enter a message for the customer.");
       return;
     }
 
@@ -362,6 +382,16 @@ export default function StaffQueuePage() {
   const bulkModalRequiresDob = Boolean(
     bulkModalDefinition?.requiresDateOfBirth,
   );
+  const bulkModalRequiresMessage = Boolean(
+    bulkModalDefinition?.requiresMessage,
+  );
+  const bulkModalIsRequiredField = (key) =>
+    (bulkModalDefinition?.resultFields || []).some(
+      (field) => field.key === key && field.optional === false,
+    );
+  const bulkModalRequiresNin = bulkModalIsRequiredField("nin");
+  const bulkModalRequiresOldTrackingId =
+    bulkModalIsRequiredField("oldTrackingId");
 
   return (
     <div className="flex flex-col gap-5">
@@ -748,7 +778,9 @@ export default function StaffQueuePage() {
               <p className="mt-1 text-sm text-muted">
                 {bulkModalRequiresSlip
                   ? "Upload the official NIMC slip PDF. The app never generates or edits slips. The customer can download this slip after completion."
-                  : "Enter the validation result. Date of birth and message are saved encrypted/masked, and a result file is optional."}
+                  : bulkModalRequiresOldTrackingId
+                    ? "Enter the old tracking ID, NIN, and customer message. Result details are saved encrypted/masked, and a result file is optional."
+                    : "Enter the validation result. Date of birth and message are saved encrypted/masked, and a result file is optional."}
               </p>
               <div className="mt-2 rounded-lg border border-line bg-app px-3 py-2 text-xs">
                 <span className="text-muted">
@@ -822,7 +854,13 @@ export default function StaffQueuePage() {
               )}
               {bulkResultKeys.has("nin") && (
                 <label className="flex flex-col gap-1 text-sm font-medium text-muted">
-                  NIN (optional)
+                  {bulkModalRequiresNin ? (
+                    <>
+                      NIN <span className="text-rose-400">*</span>
+                    </>
+                  ) : (
+                    "NIN (optional)"
+                  )}
                   <input
                     aria-label="Recipient NIN"
                     type="text"
@@ -857,7 +895,13 @@ export default function StaffQueuePage() {
               )}
               {bulkResultKeys.has("oldTrackingId") && (
                 <label className="flex flex-col gap-1 text-sm font-medium text-muted">
-                  Old tracking ID (optional)
+                  {bulkModalRequiresOldTrackingId ? (
+                    <>
+                      Old tracking ID <span className="text-rose-400">*</span>
+                    </>
+                  ) : (
+                    "Old tracking ID (optional)"
+                  )}
                   <input
                     aria-label="Old tracking ID"
                     type="text"
@@ -873,7 +917,14 @@ export default function StaffQueuePage() {
             </div>
 
             <label className="flex flex-col gap-1 text-sm font-medium text-muted">
-              Message for the customer (optional)
+              {bulkModalRequiresMessage ? (
+                <>
+                  Message for the customer{" "}
+                  <span className="text-rose-400">*</span>
+                </>
+              ) : (
+                "Message for the customer (optional)"
+              )}
               <input
                 aria-label="Completion message"
                 type="text"
@@ -884,7 +935,9 @@ export default function StaffQueuePage() {
                 placeholder={
                   bulkModalRequiresSlip
                     ? "Official slip uploaded."
-                    : "Validation completed."
+                    : bulkModalRequiresMessage
+                      ? "IPE clearance completed."
+                      : "Validation completed."
                 }
                 className="h-10 rounded-lg border border-line bg-app px-3 text-sm text-ink"
               />

@@ -128,31 +128,6 @@ const EMAIL_FIELD = {
   required: true,
 };
 
-const DELIVERY_EMAIL_FIELD = {
-  name: "deliveryEmail",
-  label: "Delivery email",
-  type: "email",
-  placeholder: "you@example.com",
-  autoComplete: "off",
-  sensitive: true,
-  validation: "email",
-  required: false,
-  requiredGroup: "deliveryContact",
-};
-
-const DELIVERY_PHONE_FIELD = {
-  name: "deliveryPhone",
-  label: "Delivery phone",
-  type: "tel",
-  placeholder: "08012345678",
-  inputMode: "numeric",
-  autoComplete: "off",
-  sensitive: true,
-  validation: "phone",
-  required: false,
-  requiredGroup: "deliveryContact",
-};
-
 const EXAM_NUMBER_FIELD = {
   name: "examNumber",
   label: "Exam number",
@@ -563,7 +538,7 @@ const serviceDefinitions = [
     costPrice: 3500,
     turnaroundText: "Within 24 hours",
     sidebarGroup: "Buy PIN",
-    inputs: [DELIVERY_EMAIL_FIELD, DELIVERY_PHONE_FIELD],
+    inputs: [],
     adminChecklist: PIN_CHECKLIST,
     failureReasons: PIN_FAILURE_REASONS,
     requiredRole: "all",
@@ -598,7 +573,7 @@ const serviceDefinitions = [
     costPrice: 5000,
     turnaroundText: "Within 24 hours",
     sidebarGroup: "Buy PIN",
-    inputs: [DELIVERY_EMAIL_FIELD, DELIVERY_PHONE_FIELD],
+    inputs: [],
     adminChecklist: PIN_CHECKLIST,
     failureReasons: PIN_FAILURE_REASONS,
     requiredRole: "all",
@@ -635,7 +610,7 @@ const serviceDefinitions = [
     costPrice: 3000,
     turnaroundText: "Within 24 hours",
     sidebarGroup: "Buy PIN",
-    inputs: [DELIVERY_EMAIL_FIELD, DELIVERY_PHONE_FIELD],
+    inputs: [],
     adminChecklist: PIN_CHECKLIST,
     failureReasons: PIN_FAILURE_REASONS,
     requiredRole: "all",
@@ -670,7 +645,7 @@ const serviceDefinitions = [
     costPrice: 4500,
     turnaroundText: "Within 24 hours",
     sidebarGroup: "Buy PIN",
-    inputs: [DELIVERY_EMAIL_FIELD, DELIVERY_PHONE_FIELD],
+    inputs: [],
     adminChecklist: PIN_CHECKLIST,
     failureReasons: PIN_FAILURE_REASONS,
     requiredRole: "all",

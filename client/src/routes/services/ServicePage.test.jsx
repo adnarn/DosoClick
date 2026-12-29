@@ -557,25 +557,33 @@ describe("Generic ServicePage form", () => {
 });
 
 describe("Stock PIN services", () => {
-  const fillBuyerInputs = () => {
-    fireEvent.change(screen.getByLabelText("Delivery email"), {
-      target: { value: "buyer@example.test" },
-    });
-    fireEvent.change(screen.getByLabelText("Delivery phone"), {
-      target: { value: "08012345678" },
-    });
-  };
-
   const confirmPurchase = async () => {
-    fireEvent.click(
-      screen.getByRole("button", { name: "Continue to payment" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Buy PIN" }));
     const dialog = await screen.findByRole("dialog");
     fireEvent.click(
       within(dialog).getByRole("button", { name: "Pay & continue" }),
     );
     return dialog;
   };
+
+  it("shows price, wallet balance and the PIN hint without delivery inputs", async () => {
+    const service = getServiceById("waec-checker-pin");
+    renderService("waec-checker-pin");
+    await screen.findByText("No service requests yet.");
+
+    const buyButton = screen.getByRole("button", { name: "Buy PIN" });
+    expect(buyButton.previousElementSibling?.textContent).toBe(
+      "Your PIN appears below after payment",
+    );
+    expect(buyButton.previousElementSibling?.tagName).toBe("P");
+    expect(screen.queryByLabelText("Delivery email")).toBeNull();
+    expect(screen.queryByLabelText("Delivery phone")).toBeNull();
+    expect(screen.getByText("Service price")).toBeTruthy();
+    expect(screen.getByText(formatNaira(service.priceMock))).toBeTruthy();
+    await waitFor(() => {
+      expect(screen.getByText(formatNaira(DEMO_WALLET.balance))).toBeTruthy();
+    });
+  });
 
   it("delivers a WAEC stock PIN instantly with reveal and copy controls and keeps it in history", async () => {
     const service = getServiceById("waec-checker-pin");
@@ -592,7 +600,6 @@ describe("Stock PIN services", () => {
     try {
       renderService("waec-checker-pin");
       await screen.findByText("No service requests yet.");
-      fillBuyerInputs();
       await confirmPurchase();
 
       await waitFor(() => {
@@ -688,7 +695,6 @@ describe("Stock PIN services", () => {
     try {
       renderService("neco-token");
       await screen.findByText("No service requests yet.");
-      fillBuyerInputs();
       await confirmPurchase();
 
       await waitFor(() => {
@@ -729,7 +735,6 @@ describe("Stock PIN services", () => {
     setMockPinStockCount("waec-checker-pin", 0);
     renderService("waec-checker-pin");
     await screen.findByText("No service requests yet.");
-    fillBuyerInputs();
     await confirmPurchase();
 
     const alert = await screen.findByRole("alert");
@@ -768,10 +773,7 @@ describe("Stock PIN services", () => {
           amount: 3500,
           balance: 46500,
           reference: "SRV-PIN-0001",
-          maskedInputs: {
-            email: "b***@example.test",
-            phone: "08*******78",
-          },
+          maskedInputs: {},
           result: {
             type: "pin",
             title: "PIN ready",
@@ -782,7 +784,6 @@ describe("Stock PIN services", () => {
     });
 
     renderService("waec-checker-pin", api);
-    fillBuyerInputs();
 
     await confirmPurchase();
     const timeoutAlert = await screen.findByRole("alert");
@@ -818,5 +819,41 @@ describe("Stock PIN services", () => {
       path.startsWith("/requests/"),
     ).length;
     expect(revealCallsAfter).toBe(revealCallsBefore);
+  });
+
+  it("keeps legacy delivery details visible on a replayed stock PIN result", async () => {
+    const api = makeApi({
+      post: vi.fn().mockResolvedValue({
+        success: true,
+        requestId: "req-pin-legacy",
+        serviceId: "waec-checker-pin",
+        serviceName: "Checker PIN",
+        status: "completed",
+        amount: 3500,
+        balance: 46500,
+        reference: "SRV-PIN-LEGACY",
+        maskedInputs: {
+          deliveryEmail: "bu***@example.test",
+          deliveryPhone: "08*******78",
+        },
+        result: {
+          type: "pin",
+          title: "PIN ready",
+          pin: "LEGACY-PIN-123",
+          serial: "LEGACY-SERIAL-456",
+        },
+      }),
+    });
+
+    renderService("waec-checker-pin", api);
+    await confirmPurchase();
+
+    expect(
+      await screen.findByRole("heading", { name: "Your PIN is ready" }),
+    ).toBeTruthy();
+    expect(screen.getByText("Delivery Email")).toBeTruthy();
+    expect(screen.getByText("bu***@example.test")).toBeTruthy();
+    expect(screen.getByText("Delivery Phone")).toBeTruthy();
+    expect(screen.getByText("08*******78")).toBeTruthy();
   });
 });

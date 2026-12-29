@@ -187,8 +187,6 @@ describe("service catalogue config", () => {
       "nysc-services",
     ];
     const validValues = {
-      deliveryEmail: "delivery@example.test",
-      deliveryPhone: "08012345678",
       examNumber: "12345678",
       examYear: "2025",
       regNumber: "1234567890AB",
@@ -230,10 +228,30 @@ describe("service catalogue config", () => {
           invalidValues[field.validation] ?? "!",
         ]),
       );
-      expect(
-        Object.keys(validateServiceInputs(service.inputs, invalidInputs)).length,
-        serviceId,
-      ).toBeGreaterThan(0);
+      const invalidErrors = validateServiceInputs(
+        service.inputs,
+        invalidInputs,
+      );
+      if (service.inputs.length === 0) {
+        expect(invalidErrors, serviceId).toEqual({});
+      } else {
+        expect(Object.keys(invalidErrors).length, serviceId).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  it("sells stock PIN services without delivery input fields", () => {
+    const stockIds = [
+      "waec-checker-pin",
+      "waec-verification-pin",
+      "neco-token",
+      "neco-everify-pin",
+    ];
+    for (const serviceId of stockIds) {
+      const service = getServiceById(serviceId);
+      expect(service, serviceId).toBeTruthy();
+      expect(service.fulfilment, serviceId).toBe("stock");
+      expect(service.inputs, serviceId).toEqual([]);
     }
   });
 

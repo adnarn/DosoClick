@@ -78,8 +78,6 @@ const VALID_INPUT_VALUES = {
   modNumber: "MOD12345",
   network: "MTN",
   bundle: "1GB",
-  deliveryEmail: "delivery@example.com",
-  deliveryPhone: "08012345678",
   email: "user@example.com",
   identifier: "NYSC12345",
   password: "Password123!",
@@ -109,8 +107,6 @@ const INVALID_INPUT_VALUES = {
   bvn: "123",
   phone: "123",
   email: "not-an-email",
-  deliveryEmail: "not-an-email",
-  deliveryPhone: "123",
   examNumber: "!",
   registrationNumber: "!",
   regNumber: "!",
@@ -208,10 +204,11 @@ const seedStockItem = async ({ serviceId, pin, serial }) =>
   });
 
 describe("services endpoint", () => {
-  it("keeps sensitive delivery inputs out of service lists and receipts", async () => {
+  it("ignores legacy delivery fields sent on a new stock PIN purchase", async () => {
     const user = await createAndLogin(ctx, ctx.request, { emailVerified: true });
     await fundWalletDirect(ctx, user.user._id, 5000);
     const deliveryEmail = "delivery-sentinel@example.test";
+    const deliveryPhone = "08012345678";
     await seedStockItem({
       serviceId: "waec-checker-pin",
       pin: `MASK-PIN-${Date.now()}`,
@@ -222,16 +219,23 @@ describe("services endpoint", () => {
       .post("/api/services/waec-checker-pin")
       .set(user.authHeader)
       .set("Idempotency-Key", `masked-service-${Date.now()}`)
-      .send({ inputs: { deliveryEmail } });
+      .send({ inputs: { deliveryEmail, deliveryPhone } });
 
     expect(submitted.status).toBe(200);
+    expect(submitted.body.maskedInputs).toEqual({});
+    const stored = await ctx.db
+      .collection("service_requests")
+      .findOne({ _id: new ObjectId(submitted.body.requestId) });
+    expect(stored.maskedInputs).toEqual({});
     expect(JSON.stringify(submitted.body)).not.toContain(deliveryEmail);
+    expect(JSON.stringify(submitted.body)).not.toContain(deliveryPhone);
 
-    const list = await ctx.request
-      .get("/api/services/waec-checker-pin/requests")
+    const history = await ctx.request
+      .get("/api/services/history")
       .set(user.authHeader);
-    expect(list.status).toBe(200);
-    expect(JSON.stringify(list.body)).not.toContain(deliveryEmail);
+    expect(history.status).toBe(200);
+    expect(JSON.stringify(history.body)).not.toContain(deliveryEmail);
+    expect(JSON.stringify(history.body)).not.toContain(deliveryPhone);
 
     const receipt = await ctx.request
       .get(`/api/requests/${submitted.body.requestId}/receipt`)
@@ -241,6 +245,101 @@ describe("services endpoint", () => {
       ? receipt.body.toString("utf8")
       : String(receipt.body);
     expect(receiptText).not.toContain(deliveryEmail);
+    expect(receiptText).not.toContain(deliveryPhone);
+  });
+
+  it("still displays stored legacy delivery details across lists, admin/staff views and receipts", async () => {
+    const owner = await createAndLogin(ctx, ctx.request, { emailVerified: true });
+    const admin = await createAndLogin(ctx, ctx.request, {
+      role: "admin",
+      emailVerified: true,
+    });
+    const staff = await createAndLogin(ctx, ctx.request, {
+      role: "staff",
+      emailVerified: true,
+    });
+    const rawEmail = "delivery-sentinel@example.test";
+    const rawPhone = "08012345678";
+    const maskedEmail = "de***@example.test";
+    const maskedPhone = "08*******78";
+    const requestId = new ObjectId();
+    const now = new Date();
+    await ctx.db.collection("service_requests").insertOne({
+      _id: requestId,
+      userId: owner.user._id,
+      serviceId: "waec-checker-pin",
+      resultType: "pin",
+      serviceName: "Checker PIN",
+      category: "waec",
+      amount: 3500,
+      currency: "NGN",
+      reference: `SRV-${requestId.toHexString().toUpperCase()}`,
+      status: "pending",
+      idempotencyKey: `legacy-delivery-${Date.now()}-${Math.random()}`,
+      maskedInputs: {
+        deliveryEmail: { encrypted: false, masked: maskedEmail },
+        deliveryPhone: { encrypted: false, masked: maskedPhone },
+      },
+      sensitiveHashes: {},
+      providerKey: "waec.pin",
+      fulfilment: "manual",
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const pinList = await ctx.request
+      .get("/api/services/waec-checker-pin/requests")
+      .set(owner.authHeader);
+    const history = await ctx.request
+      .get("/api/services/history")
+      .set(owner.authHeader);
+    const adminList = await ctx.request
+      .get("/api/admin/requests")
+      .set(admin.authHeader);
+    const adminDetail = await ctx.request
+      .get(`/api/admin/requests/${requestId.toHexString()}`)
+      .set(admin.authHeader);
+    const staffQueue = await ctx.request
+      .get("/api/staff/queue?status=pending")
+      .set(staff.authHeader);
+    const receipt = await ctx.request
+      .get(`/api/requests/${requestId.toHexString()}/receipt`)
+      .set(owner.authHeader);
+
+    for (const response of [
+      pinList,
+      history,
+      adminList,
+      adminDetail,
+      staffQueue,
+    ]) {
+      expect(response.status).toBe(200);
+      const text = JSON.stringify(response.body);
+      expect(text).toContain(maskedEmail);
+      expect(text).toContain(maskedPhone);
+      expect(text).not.toContain(rawEmail);
+      expect(text).not.toContain(rawPhone);
+    }
+    expect(pinList.body.requests[0].maskedInputs).toEqual({
+      deliveryEmail: maskedEmail,
+      deliveryPhone: maskedPhone,
+    });
+    expect(history.body.entries[0].maskedInputs).toEqual({
+      deliveryEmail: maskedEmail,
+      deliveryPhone: maskedPhone,
+    });
+    expect(adminDetail.body.request.maskedInputs).toEqual({
+      deliveryEmail: maskedEmail,
+      deliveryPhone: maskedPhone,
+    });
+    expect(receipt.status).toBe(200);
+    const receiptText = Buffer.isBuffer(receipt.body)
+      ? receipt.body.toString("utf8")
+      : String(receipt.body);
+    expect(receiptText).toContain(`deliveryEmail: ${maskedEmail}`);
+    expect(receiptText).toContain(`deliveryPhone: ${maskedPhone}`);
+    expect(receiptText).not.toContain(rawEmail);
+    expect(receiptText).not.toContain(rawPhone);
   });
 
   it("encrypts and fully redacts password fields using the separate three-day retention", async () => {
@@ -1346,13 +1445,13 @@ describe("services endpoint", () => {
 
   it("validates every requested service schema and keeps both catalogues aligned", () => {
     const expectedInputNames = {
-      "waec-checker-pin": ["deliveryEmail", "deliveryPhone"],
+      "waec-checker-pin": [],
       "waec-result-check": ["examNumber", "examYear", "examType"],
-      "waec-verification-pin": ["deliveryEmail", "deliveryPhone"],
+      "waec-verification-pin": [],
       "waec-verification": ["examNumber", "examYear", "examType"],
-      "neco-token": ["deliveryEmail", "deliveryPhone"],
+      "neco-token": [],
       "neco-result-check": ["regNumber", "examYear", "examType"],
-      "neco-everify-pin": ["deliveryEmail", "deliveryPhone"],
+      "neco-everify-pin": [],
       "nbais-result-check": ["examNumber", "examYear"],
       "jamb-original-result": ["regNumber", "phone", "email"],
       "jamb-olevel-upload": ["regNumber", "phone", "verificationCode"],
@@ -1422,7 +1521,11 @@ describe("services endpoint", () => {
         serverService.inputs,
         buildInvalidInputs(serverService),
       );
-      expect(Object.keys(invalid.errors).length, serviceId).toBeGreaterThan(0);
+      if (serverService.inputs.length === 0) {
+        expect(invalid.errors, serviceId).toEqual({});
+      } else {
+        expect(Object.keys(invalid.errors).length, serviceId).toBeGreaterThan(0);
+      }
     }
 
     for (const serviceId of ["waec-result-check", "waec-verification"]) {

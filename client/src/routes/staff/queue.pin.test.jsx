@@ -34,7 +34,10 @@ describe("staff PIN completion", () => {
       status: "processing",
       amount: 3500,
       currency: "NGN",
-      maskedInputs: { deliveryEmail: "de**********st" },
+      maskedInputs: {
+        deliveryEmail: "de**********st",
+        deliveryPhone: "08*******78",
+      },
       claimedBy: "staff-1",
     };
     const get = vi.fn(async (path) => {
@@ -57,7 +60,12 @@ describe("staff PIN completion", () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(await screen.findByRole("button", { name: "Complete" }));
+    expect(
+      await screen.findByText(
+        "deliveryEmail: de**********st · deliveryPhone: 08*******78",
+      ),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Complete" }));
     expect(await screen.findByRole("dialog")).toBeTruthy();
     expect(screen.getByLabelText("Serial")).toBeTruthy();
     expect(screen.getByLabelText("PIN").getAttribute("type")).toBe("password");

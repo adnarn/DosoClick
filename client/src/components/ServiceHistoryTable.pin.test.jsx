@@ -21,7 +21,10 @@ describe("PIN service history", () => {
               reference: "PIN-REF-1",
               serviceName: "Checker PIN",
               status: "completed",
-              maskedInputs: { deliveryEmail: "de**********st" },
+              maskedInputs: {
+                deliveryEmail: "de**********st",
+                deliveryPhone: "08*******78",
+              },
               message: "PIN ready",
               price: 3500,
               hasResult: true,
@@ -40,6 +43,11 @@ describe("PIN service history", () => {
     render(<ServiceHistoryTable serviceId="waec-checker-pin" />);
 
     expect(await screen.findByText("PIN ready")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Delivery Email: de**********st · Delivery Phone: 08*******78",
+      ),
+    ).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Reveal PIN" }));
     expect(await screen.findByText("OWNER-PIN-TEST")).toBeTruthy();
     expect(screen.getByText("OWNER-SERIAL")).toBeTruthy();

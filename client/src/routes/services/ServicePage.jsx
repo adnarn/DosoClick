@@ -44,6 +44,12 @@ const getInitialValues = (inputs = []) =>
     return accumulator;
   }, {});
 
+const formatInputLabel = (value) =>
+  String(value)
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/[_-]/g, " ")
+    .replace(/^./, (letter) => letter.toUpperCase());
+
 const optionValue = (option) =>
   typeof option === "string" ? option : option?.value;
 const optionLabel = (option) =>
@@ -812,22 +818,26 @@ const ServicePage = ({ service }) => {
                     <div className="rounded-xl border border-line bg-app p-3">
                       <dt className="text-xs text-muted">Submitted</dt>
                       <dd className="mt-1 space-y-1">
-                        {inputs
-                          .filter(
-                            (field) =>
-                              result.maskedInputs[field.name] !== undefined,
-                          )
-                          .map((field) => (
-                            <span
-                              key={field.name}
-                              className="flex justify-between gap-3 text-xs"
-                            >
-                              <span className="text-muted">{field.label}</span>
-                              <span className="break-all font-medium text-ink">
-                                {result.maskedInputs[field.name]}
+                        {Object.entries(result.maskedInputs).map(
+                          ([name, value]) => {
+                            const field = inputs.find(
+                              (entry) => entry.name === name,
+                            );
+                            return (
+                              <span
+                                key={name}
+                                className="flex justify-between gap-3 text-xs"
+                              >
+                                <span className="text-muted">
+                                  {field?.label || formatInputLabel(name)}
+                                </span>
+                                <span className="break-all font-medium text-ink">
+                                  {String(value)}
+                                </span>
                               </span>
-                            </span>
-                          ))}
+                            );
+                          },
+                        )}
                       </dd>
                     </div>
                   )}
@@ -897,13 +907,19 @@ const ServicePage = ({ service }) => {
               >
                 {inputs.map(renderField)}
 
+                {stockService && (
+                  <p className="text-sm text-muted">
+                    Your PIN appears below after payment
+                  </p>
+                )}
+
                 <button
                   type="submit"
                   disabled={submitting}
                   className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-accent px-5 text-sm font-semibold text-white transition-colors hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   {submitting && <Loader2 className="size-4 animate-spin" />}
-                  Continue to payment
+                  {stockService ? "Buy PIN" : "Continue to payment"}
                 </button>
               </form>
             </section>

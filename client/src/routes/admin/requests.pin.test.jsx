@@ -30,7 +30,10 @@ const makePinRequest = (status) => ({
   userName: "Test User",
   userEmail: "owner@example.test",
   status,
-  maskedInputs: { deliveryEmail: "de**********st" },
+  maskedInputs: {
+    deliveryEmail: "de**********st",
+    deliveryPhone: "08*******78",
+  },
   price: 3500,
   assignedTo: { id: "staff-1", name: "Staff Member", email: "staff@example.test" },
   message: status === "completed" ? "PIN ready" : null,
@@ -115,6 +118,11 @@ describe("admin PIN request details", () => {
     const { get } = renderPage(makePinRequest("completed"));
     await openDetails();
 
+    expect(
+      screen.getByText(
+        "deliveryEmail: de**********st · deliveryPhone: 08*******78",
+      ),
+    ).toBeTruthy();
     expect(
       screen.getByText("Warning: each PIN works five times on one candidate."),
     ).toBeTruthy();

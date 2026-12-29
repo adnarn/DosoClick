@@ -384,12 +384,8 @@ describe("PIN stock fulfilment", () => {
     let reveal;
     let emailOutput = "";
     try {
-      first = await buyService(buyer, "waec-checker-pin", key, {
-        deliveryEmail: buyer.email,
-      });
-      replay = await buyService(buyer, "waec-checker-pin", key, {
-        deliveryEmail: buyer.email,
-      });
+      first = await buyService(buyer, "waec-checker-pin", key, {});
+      replay = await buyService(buyer, "waec-checker-pin", key, {});
       reveal = await ctx.request
         .get(`/api/requests/${first.body.requestId}/pin`)
         .set(buyer.authHeader);
@@ -429,6 +425,7 @@ describe("PIN stock fulfilment", () => {
       status: "completed",
       fulfilment: "stock",
       resultType: "pin",
+      maskedInputs: {},
     });
     expect(requestDoc.result.pin.encrypted).toBe(true);
     expect(requestDoc.result.serial.encrypted).toBe(true);
@@ -523,7 +520,7 @@ describe("PIN stock fulfilment", () => {
       otherBuyer,
       "waec-checker-pin",
       outOfStockKey,
-      { deliveryEmail: otherBuyer.email },
+      {},
     );
     expect(outOfStock.status).toBe(409);
     expect(outOfStock.body.error.code).toBe("OUT_OF_STOCK");
@@ -560,7 +557,7 @@ describe("PIN stock fulfilment", () => {
       buyer,
       "neco-token",
       `neco-${Date.now()}`,
-      { deliveryPhone: "08012345678" },
+      {},
     );
     expect(purchased.status).toBe(200);
     expect(purchased.body.status).toBe("completed");
@@ -612,7 +609,7 @@ describe("PIN stock fulfilment", () => {
           buyer,
           "waec-verification-pin",
           `parallel-${suffix}-${index}`,
-          { deliveryEmail: buyer.email },
+          {},
         ),
       ),
     );
@@ -722,13 +719,13 @@ describe("PIN stock fulfilment", () => {
       buyer1,
       "waec-checker-pin",
       `replace-a-${Date.now()}`,
-      { deliveryEmail: buyer1.email },
+      {},
     );
     const boughtB = await buyService(
       buyer2,
       "waec-checker-pin",
       `refund-b-${Date.now()}`,
-      { deliveryEmail: buyer2.email },
+      {},
     );
     expect(boughtA.status).toBe(200);
     expect(boughtA.body.result).toMatchObject({ pin: pinA, serial: serialA });
@@ -950,9 +947,12 @@ describe("PIN stock fulfilment", () => {
     ).toBe(0);
 
     const buyer = await createBuyer(20000, "lowstock");
-    const buy1 = await buyService(buyer, "neco-everify-pin", `low-1-${Date.now()}`, {
-      deliveryEmail: buyer.email,
-    });
+    const buy1 = await buyService(
+      buyer,
+      "neco-everify-pin",
+      `low-1-${Date.now()}`,
+      {},
+    );
     expect(buy1.status).toBe(200);
 
     let lowNotifications = await ctx.db
@@ -973,9 +973,12 @@ describe("PIN stock fulfilment", () => {
     }
     const notificationId = lowNotifications[0]._id.toString();
 
-    const buy2 = await buyService(buyer, "neco-everify-pin", `low-2-${Date.now()}`, {
-      deliveryEmail: buyer.email,
-    });
+    const buy2 = await buyService(
+      buyer,
+      "neco-everify-pin",
+      `low-2-${Date.now()}`,
+      {},
+    );
     expect(buy2.status).toBe(200);
     lowNotifications = await ctx.db
       .collection("notifications")

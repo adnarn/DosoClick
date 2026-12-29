@@ -3,6 +3,7 @@ import { NavLink, useLocation } from "react-router-dom";
 import {
   ChevronDown,
   FileText,
+  KeyRound,
   LayoutDashboard,
   List,
   LogOut,
@@ -172,6 +173,7 @@ export const Sidebar = forwardRef(({ collapsed, onNavigate }, ref) => {
           { to: "/admin", label: "Overview", icon: LayoutDashboard, end: true },
           { to: "/admin/requests", label: "Requests", icon: List },
           { to: "/admin/bulk-jobs", label: "Bulk Jobs", icon: List },
+          { to: "/admin/pin-stock", label: "PIN Stock", icon: KeyRound },
           { to: "/admin/forms", label: "Forms", icon: FileText },
           { to: "/admin/users", label: "Users", icon: Users },
           { to: "/admin/staff", label: "Staff", icon: User },

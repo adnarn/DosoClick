@@ -6,10 +6,12 @@
 
 import {
   NIMC_DISABLED_REASON,
+  STOCK_SERVICE_IDS,
   getBulkServiceDefinition,
   getServiceById,
   isNimcService,
   isServiceAvailable,
+  isStockService,
   services,
 } from "@/config/services";
 import { validateServiceInputs, hasValidationErrors } from "@/config/serviceValidation";
@@ -95,6 +97,346 @@ let mockWalletAccount = null;
 let mockHistory = [];
 let mockNotifications = INITIAL_DEMO_NOTIFICATIONS.map((item) => ({ ...item }));
 const mockIdempotency = new Map();
+
+const MOCK_PIN_STOCK_LOW_THRESHOLD = 2;
+const MOCK_STOCK_SERIAL_REQUIRED = new Set([
+  "waec-checker-pin",
+  "waec-verification-pin",
+]);
+let mockPinStock = [];
+let mockPinStockSequence = 0;
+
+const mockStockServiceName = (serviceId) =>
+  getServiceById(serviceId)?.name || serviceId;
+
+const createMockStockItem = (serviceId, overrides = {}) => {
+  mockPinStockSequence += 1;
+  const sequence = String(mockPinStockSequence).padStart(4, "0");
+  const now = new Date().toISOString();
+  const service = getServiceById(serviceId);
+  const isWaec = MOCK_STOCK_SERIAL_REQUIRED.has(serviceId);
+  return {
+    id: `mock-stock-${sequence}`,
+    serviceId,
+    serviceName: service?.name || serviceId,
+    pin: isWaec
+      ? `WCHK-DEMO-${sequence}`
+      : `${serviceId.startsWith("neco-everify") ? "NECO-EV" : "NECO-TK"}-DEMO-${sequence}`,
+    serial: isWaec ? `WSER-DEMO-${sequence}` : null,
+    status: "available",
+    batch: "demo-batch",
+    costPrice: Number(service?.priceMock) || 0,
+    requestId: null,
+    soldAt: null,
+    disabledAt: null,
+    disabledReason: null,
+    replacedAt: null,
+    replacedByItemId: null,
+    replacementForItemId: null,
+    refundedAt: null,
+    refundReference: null,
+    faultyReason: null,
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  };
+};
+
+const serializeMockStockItem = (item) => {
+  if (!item) return null;
+  return {
+    id: item.id,
+    serviceId: item.serviceId,
+    serviceName: item.serviceName || mockStockServiceName(item.serviceId),
+    status: item.status,
+    batch: item.batch ?? null,
+    costPrice: item.costPrice ?? null,
+    hasSerial: Boolean(item.serial),
+    pinMasked: item.pin ? maskDemoIdentifier(item.pin) : null,
+    serialMasked: item.serial ? maskDemoIdentifier(item.serial) : null,
+    requestId: item.requestId || null,
+    soldAt: item.soldAt || null,
+    disabledAt: item.disabledAt || null,
+    replacedAt: item.replacedAt || null,
+    replacedByItemId: item.replacedByItemId || null,
+    replacementForItemId: item.replacementForItemId || null,
+    refundedAt: item.refundedAt || null,
+    refundReference: item.refundReference || null,
+    faultyReason: item.faultyReason || null,
+    createdAt: item.createdAt,
+    updatedAt: item.updatedAt || item.createdAt,
+  };
+};
+
+const seedMockPinStock = () => {
+  mockPinStock = [];
+  mockPinStockSequence = 0;
+  for (const serviceId of STOCK_SERVICE_IDS) {
+    for (let index = 0; index < 3; index += 1) {
+      mockPinStock.push(createMockStockItem(serviceId));
+    }
+  }
+};
+
+const buildMockPinStockCounts = () => {
+  const counts = {};
+  for (const serviceId of STOCK_SERVICE_IDS) {
+    const items = mockPinStock.filter((item) => item.serviceId === serviceId);
+    const available = items.filter((item) => item.status === "available").length;
+    counts[serviceId] = {
+      available,
+      sold: items.filter((item) => item.status === "sold").length,
+      disabled: items.filter((item) => item.status === "disabled").length,
+      total: items.length,
+      lowStockThreshold: MOCK_PIN_STOCK_LOW_THRESHOLD,
+      lowStock: available <= MOCK_PIN_STOCK_LOW_THRESHOLD,
+    };
+  }
+  return counts;
+};
+
+export const setMockPinStockCount = (serviceId, count) => {
+  if (!isStockService(serviceId)) return;
+  const numeric = Math.max(0, Math.floor(Number(count) || 0));
+  mockPinStock = mockPinStock.filter(
+    (item) => !(item.serviceId === serviceId && item.status === "available"),
+  );
+  for (let index = 0; index < numeric; index += 1) {
+    mockPinStock.push(createMockStockItem(serviceId));
+  }
+};
+
+const parseMockCsvText = (csv) => {
+  const rows = [];
+  let row = [];
+  let cell = "";
+  let inQuotes = false;
+  const text = String(csv ?? "").replace(/^\uFEFF/, "");
+  for (let index = 0; index < text.length; index += 1) {
+    const character = text[index];
+    if (inQuotes) {
+      if (character === '"') {
+        if (text[index + 1] === '"') {
+          cell += '"';
+          index += 1;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        cell += character;
+      }
+    } else if (character === '"') {
+      inQuotes = true;
+    } else if (character === ",") {
+      row.push(cell);
+      cell = "";
+    } else if (character === "\n" || character === "\r") {
+      if (character === "\r" && text[index + 1] === "\n") index += 1;
+      row.push(cell);
+      cell = "";
+      if (row.some((value) => value.trim() !== "")) rows.push(row);
+      row = [];
+    } else {
+      cell += character;
+    }
+  }
+  row.push(cell);
+  if (row.some((value) => value.trim() !== "")) rows.push(row);
+  return rows.map((cells) => cells.map((value) => value.trim()));
+};
+
+const MOCK_CSV_HEADER_ALIASES = {
+  serviceid: "serviceId",
+  service: "serviceId",
+  pin: "pin",
+  token: "pin",
+  serial: "serial",
+  serialnumber: "serial",
+  batch: "batch",
+  costprice: "costPrice",
+  cost: "costPrice",
+};
+
+const analyzeMockPinStockCsv = (payload = {}) => {
+  const rows = parseMockCsvText(payload.csv);
+  if (rows.length < 1) {
+    throw new ApiError({
+      status: 400,
+      code: "VALIDATION_ERROR",
+      message: "CSV is empty.",
+    });
+  }
+  const header = rows[0].map((cell) =>
+    String(cell).toLowerCase().replace(/[\s_-]/g, ""),
+  );
+  const dataRows = rows.slice(1);
+  if (dataRows.length < 1) {
+    throw new ApiError({
+      status: 400,
+      code: "VALIDATION_ERROR",
+      message: "CSV has no data rows.",
+    });
+  }
+  const indexes = {};
+  header.forEach((name, index) => {
+    const key = MOCK_CSV_HEADER_ALIASES[name];
+    if (key && indexes[key] === undefined) indexes[key] = index;
+  });
+  if (indexes.pin === undefined) {
+    throw new ApiError({
+      status: 400,
+      code: "VALIDATION_ERROR",
+      message: "CSV must include a pin or token column.",
+    });
+  }
+
+  const cell = (cells, index) =>
+    index === undefined ? "" : String(cells[index] ?? "").trim();
+  const valid = [];
+  const invalid = [];
+  const duplicate = [];
+  const seen = new Set();
+  const defaultServiceId = String(payload.serviceId || "").trim();
+  const defaultBatch = String(payload.batch || "").trim();
+  const defaultCostPrice = payload.costPrice;
+
+  dataRows.forEach((cells, index) => {
+    const row = index + 2;
+    const serviceId = cell(cells, indexes.serviceId) || defaultServiceId || null;
+    const pin = cell(cells, indexes.pin);
+    const serial = cell(cells, indexes.serial);
+    const batch = cell(cells, indexes.batch) || defaultBatch || null;
+    const rawCost = cell(cells, indexes.costPrice);
+    const costPrice = rawCost === "" ? defaultCostPrice : Number(rawCost);
+    const pinMasked = pin ? maskDemoIdentifier(pin) : null;
+    const serialMasked = serial ? maskDemoIdentifier(serial) : null;
+
+    const fail = (reason) =>
+      invalid.push({
+        row,
+        serviceId: serviceId && isStockService(serviceId) ? serviceId : "unknown",
+        pinMasked,
+        serialMasked,
+        reason,
+      });
+
+    if (!serviceId || !isStockService(serviceId)) {
+      fail("This service does not use PIN stock fulfilment.");
+      return;
+    }
+    if (!pin) {
+      fail("PIN is required.");
+      return;
+    }
+    if (MOCK_STOCK_SERIAL_REQUIRED.has(serviceId) && !serial) {
+      fail("Serial is required for this service.");
+      return;
+    }
+    if (
+      costPrice !== undefined &&
+      costPrice !== null &&
+      costPrice !== "" &&
+      (!Number.isFinite(Number(costPrice)) || Number(costPrice) < 0)
+    ) {
+      fail("Cost price must be a valid non-negative number.");
+      return;
+    }
+    const dedupeKey = `${serviceId}:${pin}`;
+    if (seen.has(dedupeKey)) {
+      duplicate.push({
+        row,
+        serviceId,
+        pinMasked,
+        serialMasked,
+        reason: "Duplicate row in CSV.",
+      });
+      return;
+    }
+    seen.add(dedupeKey);
+
+    if (
+      mockPinStock.some(
+        (item) => item.serviceId === serviceId && item.pin === pin,
+      )
+    ) {
+      duplicate.push({
+        row,
+        serviceId,
+        pinMasked,
+        serialMasked,
+        reason: "PIN already exists in stock.",
+      });
+      return;
+    }
+
+    valid.push({
+      row,
+      serviceId,
+      pin,
+      serial: serial || null,
+      serialMasked,
+      batch: batch || null,
+      costPrice:
+        costPrice === undefined || costPrice === null || costPrice === ""
+          ? Number(getServiceById(serviceId)?.priceMock) || 0
+          : Number(costPrice),
+      pinMasked,
+    });
+  });
+
+  return { valid, invalid, duplicate };
+};
+
+const serializeMockCsvRow = (row) => ({
+  row: row.row,
+  serviceId: row.serviceId || null,
+  pinMasked: row.pinMasked ?? null,
+  serialMasked: row.serialMasked ?? null,
+  ...(row.batch ? { batch: row.batch } : {}),
+  ...(row.costPrice !== undefined ? { costPrice: row.costPrice } : {}),
+  ...(row.reason ? { reason: row.reason } : {}),
+});
+
+const serializeMockCsvAnalysis = ({ valid, invalid, duplicate }) => {
+  const byService = {};
+  for (const serviceId of STOCK_SERVICE_IDS) {
+    byService[serviceId] = { valid: 0, invalid: 0, duplicate: 0, total: 0 };
+  }
+  const bucketFor = (serviceId) => {
+    const key = serviceId && typeof serviceId === "string" ? serviceId : "unknown";
+    if (!byService[key]) {
+      byService[key] = { valid: 0, invalid: 0, duplicate: 0, total: 0 };
+    }
+    return byService[key];
+  };
+  valid.forEach((row) => {
+    const bucket = bucketFor(row.serviceId);
+    bucket.valid += 1;
+    bucket.total += 1;
+  });
+  invalid.forEach((row) => {
+    const bucket = bucketFor(row.serviceId);
+    bucket.invalid += 1;
+    bucket.total += 1;
+  });
+  duplicate.forEach((row) => {
+    const bucket = bucketFor(row.serviceId);
+    bucket.duplicate += 1;
+    bucket.total += 1;
+  });
+  return {
+    valid: valid.map(serializeMockCsvRow),
+    invalid: invalid.map(serializeMockCsvRow),
+    duplicate: duplicate.map(serializeMockCsvRow),
+    summary: {
+      total: valid.length + invalid.length + duplicate.length,
+      valid: valid.length,
+      invalid: invalid.length,
+      duplicate: duplicate.length,
+      byService,
+    },
+  };
+};
 
 // NIMC services stay locked in mock mode unless a demo explicitly enables the
 // exact service ids, mirroring the server's ENABLED_NIMC_SERVICES list.
@@ -820,6 +1162,7 @@ export const resetMockState = () => {
   mockEnabledNimcServices = [];
   mockBulkSubmissions.clear();
   mockBulkSlipFee = 0;
+  seedMockPinStock();
   seedMockBulkJobs();
   mockForms = [
     {
@@ -1621,8 +1964,37 @@ export async function mockRequest(endpoint, options = {}) {
   if (path === "/services/history" && method === "GET") {
     return {
       success: true,
-      entries: mockHistory.map((item) => ({ ...item })),
+      entries: mockHistory.map(({ result, ...item }) => ({
+        ...item,
+        hasResult: Boolean(result || item.fileReference),
+      })),
     };
+  }
+
+  const requestPinMatch = path.match(/^\/requests\/([^/]+)\/pin$/);
+  if (requestPinMatch && method === "GET") {
+    const identifier = decodeURIComponent(requestPinMatch[1]);
+    const entry = mockHistory.find(
+      (item) => item.id === identifier || item.reference === identifier,
+    );
+    if (
+      !entry ||
+      entry.status !== "completed" ||
+      entry.result?.type !== "pin" ||
+      typeof entry.result?.pin !== "string" ||
+      !entry.result.pin
+    ) {
+      throw new ApiError({
+        status: 404,
+        code: "PIN_RESULT_NOT_FOUND",
+        message: "PIN result not found.",
+      });
+    }
+    const payload = { success: true, pin: entry.result.pin };
+    if (typeof entry.result.serial === "string" && entry.result.serial) {
+      payload.serial = entry.result.serial;
+    }
+    return payload;
   }
 
   const serviceRequestsMatch = path.match(/^\/services\/([^/]+)\/requests$/);
@@ -1745,6 +2117,22 @@ export async function mockRequest(endpoint, options = {}) {
     }
 
     const amount = Number(service.priceMock) || 0;
+    const stockService = isStockService(service.id);
+    let reservedStockItem = null;
+    if (stockService) {
+      reservedStockItem =
+        mockPinStock.find(
+          (item) => item.serviceId === service.id && item.status === "available",
+        ) || null;
+      if (!reservedStockItem) {
+        throw new ApiError({
+          status: 409,
+          code: "OUT_OF_STOCK",
+          message: "This PIN is currently out of stock. No charge was made.",
+        });
+      }
+    }
+
     if (amount > mockWalletBalance) {
       throw new ApiError({
         status: 402,
@@ -1757,32 +2145,60 @@ export async function mockRequest(endpoint, options = {}) {
     mockWalletBalance -= amount;
     const balanceAfter = mockWalletBalance;
     const maskedInputs = maskFields(service.inputs, inputs);
-    const manual = service.fulfilment === "manual";
-    const providerResult = manual
-      ? null
-      : await executeProviderOperation(service.providerKey, inputs, {
-          mockMode: true,
-        });
     const now = new Date().toISOString();
     const requestId = `mock-req-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const reference = `SRV-${requestId.replace(/^mock-req-/, "MOCK-").toUpperCase()}`;
+    const manual = !stockService && service.fulfilment === "manual";
+    let providerResult = null;
+    let stockResult = null;
+
+    if (stockService && reservedStockItem) {
+      reservedStockItem.status = "sold";
+      reservedStockItem.requestId = requestId;
+      reservedStockItem.soldAt = now;
+      reservedStockItem.updatedAt = now;
+      stockResult = {
+        type: "pin",
+        title: "PIN ready",
+        pin: reservedStockItem.pin,
+        ...(reservedStockItem.serial
+          ? { serial: reservedStockItem.serial }
+          : {}),
+      };
+    } else if (!manual) {
+      providerResult = await executeProviderOperation(
+        service.providerKey,
+        inputs,
+        { mockMode: true },
+      );
+    }
+
+    const result = stockService ? stockResult : providerResult;
+    const status = stockService
+      ? "completed"
+      : manual
+        ? "pending"
+        : "completed";
+    const message = stockService
+      ? "PIN ready"
+      : manual
+        ? "Request submitted and awaiting staff/admin fulfilment."
+        : providerResult?.message || "Request completed.";
 
     const response = {
       success: true,
       requestId,
       serviceId: service.id,
       serviceName: service.name,
-      status: manual ? "pending" : "completed",
+      status,
       amount,
       currency: "NGN",
       balance: balanceAfter,
       reference,
       providerReference: providerResult?.reference || null,
       maskedInputs,
-      result: providerResult,
-      message: manual
-        ? "Request submitted and awaiting staff/admin fulfilment."
-        : providerResult?.message || "Request completed.",
+      result,
+      message,
     };
 
     mockHistory = [
@@ -1801,10 +2217,10 @@ export async function mockRequest(endpoint, options = {}) {
         mock: true,
         createdAt: now,
         updatedAt: now,
-        completedAt: manual ? null : now,
+        completedAt: status === "completed" ? now : null,
         refundedAt: null,
         message: response.message,
-        result: providerResult,
+        result,
       },
       ...mockHistory,
     ];
@@ -2429,6 +2845,342 @@ export async function mockRequest(endpoint, options = {}) {
     return {
       success: true,
       message: "Mock mode: changes are not saved to a backend.",
+    };
+  }
+
+  if (path === "/admin/pin-stock/counts" && method === "GET") {
+    return {
+      success: true,
+      counts: buildMockPinStockCounts(),
+      lowStockThreshold: MOCK_PIN_STOCK_LOW_THRESHOLD,
+    };
+  }
+
+  if (path === "/admin/pin-stock" && method === "GET") {
+    const query = new URLSearchParams(String(endpoint).split("?")[1] || "");
+    const serviceId = query.get("serviceId") || "";
+    const status = query.get("status") || "";
+    const batch = query.get("batch") || "";
+    const page = Math.max(1, Number.parseInt(query.get("page"), 10) || 1);
+    const limit = Math.min(
+      100,
+      Math.max(1, Number.parseInt(query.get("limit"), 10) || 50),
+    );
+    const filtered = mockPinStock.filter((item) => {
+      if (serviceId && item.serviceId !== serviceId) return false;
+      if (status && item.status !== status) return false;
+      if (batch && item.batch !== batch) return false;
+      return true;
+    });
+    const total = filtered.length;
+    const start = (page - 1) * limit;
+    const items = filtered.slice(start, start + limit);
+    return {
+      success: true,
+      items: items.map(serializeMockStockItem),
+      counts: buildMockPinStockCounts(),
+      lowStockThreshold: MOCK_PIN_STOCK_LOW_THRESHOLD,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.ceil(total / limit),
+      },
+    };
+  }
+
+  if (path === "/admin/pin-stock/csv/preview" && method === "POST") {
+    const payload = parseRequestBody(options.body);
+    return {
+      success: true,
+      ...serializeMockCsvAnalysis(analyzeMockPinStockCsv(payload)),
+    };
+  }
+
+  if (path === "/admin/pin-stock/csv/import" && method === "POST") {
+    const payload = parseRequestBody(options.body);
+    const analysis = analyzeMockPinStockCsv(payload);
+    for (const row of analysis.valid) {
+      mockPinStock.unshift(
+        createMockStockItem(row.serviceId, {
+          pin: row.pin,
+          serial: row.serial,
+          batch: row.batch || "import",
+          costPrice: row.costPrice,
+        }),
+      );
+    }
+    return {
+      success: true,
+      insertedCount: analysis.valid.length,
+      ...serializeMockCsvAnalysis(analysis),
+    };
+  }
+
+  if (path === "/admin/pin-stock" && method === "POST") {
+    const payload = parseRequestBody(options.body);
+    const serviceId = String(payload.serviceId || payload.service || "").trim();
+    if (!isStockService(serviceId)) {
+      throw new ApiError({
+        status: 400,
+        code: "PIN_STOCK_NOT_SUPPORTED",
+        message: "This service does not use PIN stock fulfilment.",
+      });
+    }
+    const pin = String(payload.pin ?? payload.token ?? "").trim();
+    const serial = String(payload.serial ?? "").trim();
+    if (!pin) {
+      throw new ApiError({
+        status: 400,
+        code: "VALIDATION_ERROR",
+        message: "PIN is required.",
+      });
+    }
+    if (MOCK_STOCK_SERIAL_REQUIRED.has(serviceId) && !serial) {
+      throw new ApiError({
+        status: 400,
+        code: "VALIDATION_ERROR",
+        message: "Serial is required for this service.",
+      });
+    }
+    if (
+      mockPinStock.some(
+        (item) => item.serviceId === serviceId && item.pin === pin,
+      )
+    ) {
+      throw new ApiError({
+        status: 409,
+        code: "PIN_ALREADY_EXISTS",
+        message: "This PIN already exists in stock.",
+      });
+    }
+    const costPrice =
+      payload.costPrice !== undefined && payload.costPrice !== ""
+        ? Number(payload.costPrice)
+        : Number(getServiceById(serviceId)?.priceMock) || 0;
+    const item = createMockStockItem(serviceId, {
+      pin,
+      serial: serial || null,
+      batch: String(payload.batch ?? "").trim() || "manual",
+      costPrice: Number.isFinite(costPrice) ? costPrice : 0,
+    });
+    mockPinStock.unshift(item);
+    return { success: true, item: serializeMockStockItem(item) };
+  }
+
+  const disableStockMatch = path.match(
+    /^\/admin\/pin-stock\/([^/]+)\/disable$/,
+  );
+  if (disableStockMatch && method === "POST") {
+    const item = mockPinStock.find(
+      (entry) => entry.id === decodeURIComponent(disableStockMatch[1]),
+    );
+    if (!item) {
+      throw new ApiError({
+        status: 404,
+        code: "PIN_STOCK_ITEM_NOT_FOUND",
+        message: "PIN stock item not found.",
+      });
+    }
+    if (item.status !== "available") {
+      throw new ApiError({
+        status: 409,
+        code: "PIN_STOCK_NOT_AVAILABLE",
+        message: "Only unsold PINs can be disabled.",
+      });
+    }
+    const now = new Date().toISOString();
+    item.status = "disabled";
+    item.disabledAt = now;
+    item.updatedAt = now;
+    return { success: true, item: serializeMockStockItem(item) };
+  }
+
+  const replaceStockMatch = path.match(
+    /^\/admin\/pin-stock\/([^/]+)\/replace$/,
+  );
+  if (replaceStockMatch && method === "POST") {
+    const payload = parseRequestBody(options.body);
+    const reason = String(payload.reason ?? "").trim();
+    if (!reason) {
+      throw new ApiError({
+        status: 400,
+        code: "VALIDATION_ERROR",
+        message: "A reason is required.",
+      });
+    }
+    const item = mockPinStock.find(
+      (entry) => entry.id === decodeURIComponent(replaceStockMatch[1]),
+    );
+    if (!item) {
+      throw new ApiError({
+        status: 404,
+        code: "PIN_STOCK_ITEM_NOT_FOUND",
+        message: "PIN stock item not found.",
+      });
+    }
+    if (item.status !== "sold") {
+      throw new ApiError({
+        status: 409,
+        code: "PIN_NOT_SOLD",
+        message: "Only a sold PIN can be replaced or refunded.",
+      });
+    }
+    if (item.replacedAt) {
+      throw new ApiError({
+        status: 409,
+        code: "PIN_ALREADY_REPLACED",
+        message: "This faulty PIN has already been replaced.",
+      });
+    }
+    if (item.refundedAt) {
+      throw new ApiError({
+        status: 409,
+        code: "PIN_ALREADY_REFUNDED",
+        message: "A refunded PIN cannot be replaced.",
+      });
+    }
+    const replacement = mockPinStock.find(
+      (entry) =>
+        entry.serviceId === item.serviceId &&
+        entry.status === "available" &&
+        entry.id !== item.id,
+    );
+    if (!replacement) {
+      throw new ApiError({
+        status: 409,
+        code: "OUT_OF_STOCK",
+        message: "No replacement PIN is available in stock for this service.",
+      });
+    }
+    const now = new Date().toISOString();
+    item.replacedAt = now;
+    item.replacedByItemId = replacement.id;
+    item.faultyReason = reason;
+    item.updatedAt = now;
+    replacement.status = "sold";
+    replacement.requestId = item.requestId;
+    replacement.soldAt = now;
+    replacement.updatedAt = now;
+    mockHistory = mockHistory.map((entry) =>
+      entry.id === item.requestId
+        ? {
+            ...entry,
+            status: "completed",
+            message: "PIN ready",
+            result: {
+              type: "pin",
+              title: "PIN ready",
+              pin: replacement.pin,
+              ...(replacement.serial
+                ? { serial: replacement.serial }
+                : {}),
+            },
+            pinReplacedAt: now,
+            updatedAt: now,
+          }
+        : entry,
+    );
+    return {
+      success: true,
+      item: serializeMockStockItem(item),
+      replacement: serializeMockStockItem(replacement),
+      requestId: item.requestId,
+    };
+  }
+
+  const refundStockMatch = path.match(/^\/admin\/pin-stock\/([^/]+)\/refund$/);
+  if (refundStockMatch && method === "POST") {
+    const payload = parseRequestBody(options.body);
+    const reason = String(payload.reason ?? "").trim();
+    if (!reason) {
+      throw new ApiError({
+        status: 400,
+        code: "VALIDATION_ERROR",
+        message: "A reason is required.",
+      });
+    }
+    const item = mockPinStock.find(
+      (entry) => entry.id === decodeURIComponent(refundStockMatch[1]),
+    );
+    if (!item) {
+      throw new ApiError({
+        status: 404,
+        code: "PIN_STOCK_ITEM_NOT_FOUND",
+        message: "PIN stock item not found.",
+      });
+    }
+    if (item.status !== "sold") {
+      throw new ApiError({
+        status: 409,
+        code: "PIN_NOT_SOLD",
+        message: "Only a sold PIN can be replaced or refunded.",
+      });
+    }
+    if (item.replacedAt) {
+      throw new ApiError({
+        status: 409,
+        code: "PIN_ALREADY_REPLACED",
+        message: "A replaced PIN cannot be refunded.",
+      });
+    }
+    if (item.refundedAt) {
+      return {
+        success: true,
+        requestId: item.requestId,
+        refundReference: item.refundReference,
+        balanceAfter: mockWalletBalance,
+        item: serializeMockStockItem(item),
+        replay: true,
+      };
+    }
+    const requestEntry = mockHistory.find(
+      (entry) => entry.id === item.requestId,
+    );
+    if (!requestEntry || requestEntry.status !== "completed") {
+      throw new ApiError({
+        status: 409,
+        code: "PIN_REQUEST_NOT_COMPLETED",
+        message: "Only a completed PIN request can be refunded.",
+      });
+    }
+    const now = new Date().toISOString();
+    const refundReference = `REFUND-MOCK-${String(item.requestId || item.id).toUpperCase()}`;
+    const refundAmount = Number(requestEntry.amount) || 0;
+    const balanceBefore = mockWalletBalance;
+    mockWalletBalance += refundAmount;
+    item.refundedAt = now;
+    item.refundReference = refundReference;
+    item.faultyReason = reason;
+    item.updatedAt = now;
+    requestEntry.status = "refunded";
+    requestEntry.refundReference = refundReference;
+    requestEntry.refundedAt = now;
+    requestEntry.updatedAt = now;
+    mockTransactions = [
+      {
+        id: `mock-tx-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        type: "credit",
+        reason: "refund",
+        title: `Refund — ${requestEntry.serviceName || item.serviceName}`,
+        amount: refundAmount,
+        currency: "NGN",
+        balanceBefore,
+        balanceAfter: mockWalletBalance,
+        status: "completed",
+        reference: refundReference,
+        serviceRequestId: item.requestId,
+        createdAt: now,
+      },
+      ...mockTransactions,
+    ];
+    return {
+      success: true,
+      requestId: item.requestId,
+      refundReference,
+      balanceAfter: mockWalletBalance,
+      item: serializeMockStockItem(item),
+      replay: false,
     };
   }
 

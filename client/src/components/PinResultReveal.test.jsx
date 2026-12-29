@@ -77,4 +77,50 @@ describe("PinResultReveal", () => {
     expect(screen.queryByText("TEST-PIN-VALUE")).toBeNull();
     expect(screen.getByRole("button", { name: "Reveal PIN" })).toBeTruthy();
   });
+
+  it("reveals and copies a NECO PIN without a serial", async () => {
+    state.get.mockResolvedValue({ pin: "NECO-PIN-ONLY" });
+    render(<PinResultReveal requestId="request-neco" />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Reveal PIN" }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(screen.getByText("NECO-PIN-ONLY")).toBeTruthy();
+    expect(screen.queryByText("Serial:")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy PIN details" }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(clipboard.writeText).toHaveBeenCalledWith("PIN: NECO-PIN-ONLY");
+  });
+
+  it("uses an already delivered PIN immediately without another API call", async () => {
+    render(
+      <PinResultReveal
+        requestId="request-ready"
+        pin="READY-PIN-VALUE"
+        serial="READY-SERIAL"
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Reveal PIN" }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(state.get).not.toHaveBeenCalled();
+    expect(screen.getByText("READY-PIN-VALUE")).toBeTruthy();
+    expect(screen.getByText("READY-SERIAL")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy PIN details" }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(clipboard.writeText).toHaveBeenCalledWith(
+      "Serial: READY-SERIAL\nPIN: READY-PIN-VALUE",
+    );
+  });
 });

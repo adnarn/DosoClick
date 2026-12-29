@@ -6,7 +6,11 @@ import { useApi } from "@/contexts/ApiContext";
 
 const REVEAL_DURATION_MS = 60_000;
 
-const PinResultReveal = ({ requestId }) => {
+const PinResultReveal = ({
+  requestId = null,
+  pin: initialPin = null,
+  serial: initialSerial = null,
+}) => {
   const { get } = useApi();
   const [values, setValues] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -26,7 +30,7 @@ const PinResultReveal = ({ requestId }) => {
         window.clearTimeout(timeoutRef.current);
       }
     };
-  }, [requestId]);
+  }, [initialPin, initialSerial, requestId]);
 
   const reveal = async () => {
     if (values) {
@@ -37,15 +41,31 @@ const PinResultReveal = ({ requestId }) => {
 
     setLoading(true);
     try {
-      const response = await get(`/requests/${encodeURIComponent(requestId)}/pin`);
-      if (
-        typeof response?.pin !== "string" ||
-        typeof response?.serial !== "string"
-      ) {
+      let response;
+      if (typeof initialPin === "string" && initialPin) {
+        response = {
+          pin: initialPin,
+          ...(typeof initialSerial === "string" && initialSerial
+            ? { serial: initialSerial }
+            : {}),
+        };
+      } else {
+        if (!requestId) {
+          throw new Error("The PIN result is unavailable.");
+        }
+        response = await get(
+          `/requests/${encodeURIComponent(requestId)}/pin`,
+        );
+      }
+      if (typeof response?.pin !== "string" || !response.pin) {
         throw new Error("The PIN result is unavailable.");
       }
 
-      setValues({ pin: response.pin, serial: response.serial });
+      const serialValue =
+        typeof response?.serial === "string" && response.serial
+          ? response.serial
+          : null;
+      setValues({ pin: response.pin, serial: serialValue });
       clearHideTimeout();
       timeoutRef.current = window.setTimeout(() => {
         timeoutRef.current = null;
@@ -63,9 +83,10 @@ const PinResultReveal = ({ requestId }) => {
       if (!navigator.clipboard?.writeText) {
         throw new Error("Clipboard access is unavailable.");
       }
-      await navigator.clipboard.writeText(
-        `Serial: ${values.serial}\nPIN: ${values.pin}`,
-      );
+      const text = values.serial
+        ? `Serial: ${values.serial}\nPIN: ${values.pin}`
+        : `PIN: ${values.pin}`;
+      await navigator.clipboard.writeText(text);
       toast.success("PIN details copied.");
     } catch (error) {
       toast.error(error?.message || "Failed to copy PIN details.");
@@ -98,10 +119,12 @@ const PinResultReveal = ({ requestId }) => {
       </div>
       {values && (
         <dl className="grid gap-1 text-xs text-ink">
-          <div>
-            <dt className="inline text-muted">Serial: </dt>
-            <dd className="inline break-all">{values.serial}</dd>
-          </div>
+          {values.serial && (
+            <div>
+              <dt className="inline text-muted">Serial: </dt>
+              <dd className="inline break-all">{values.serial}</dd>
+            </div>
+          )}
           <div>
             <dt className="inline text-muted">PIN: </dt>
             <dd className="inline break-all">{values.pin}</dd>
@@ -113,7 +136,9 @@ const PinResultReveal = ({ requestId }) => {
 };
 
 PinResultReveal.propTypes = {
-  requestId: PropTypes.string.isRequired,
+  requestId: PropTypes.string,
+  pin: PropTypes.string,
+  serial: PropTypes.string,
 };
 
 export default PinResultReveal;

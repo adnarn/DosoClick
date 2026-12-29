@@ -23,6 +23,7 @@ import {
   mockRequest,
   resetMockState,
   setMockEnabledNimcServices,
+  setMockPinStockCount,
 } from "@/utils/mockApi";
 import { formatNaira } from "@/utils/formatNaira";
 
@@ -552,5 +553,270 @@ describe("Generic ServicePage form", () => {
 
     expect(await screen.findByText("Network is required.")).toBeTruthy();
     expect(screen.getByText("Data bundle is required.")).toBeTruthy();
+  });
+});
+
+describe("Stock PIN services", () => {
+  const fillBuyerInputs = () => {
+    fireEvent.change(screen.getByLabelText("Delivery email"), {
+      target: { value: "buyer@example.test" },
+    });
+    fireEvent.change(screen.getByLabelText("Delivery phone"), {
+      target: { value: "08012345678" },
+    });
+  };
+
+  const confirmPurchase = async () => {
+    fireEvent.click(
+      screen.getByRole("button", { name: "Continue to payment" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Pay & continue" }),
+    );
+    return dialog;
+  };
+
+  it("delivers a WAEC stock PIN instantly with reveal and copy controls and keeps it in history", async () => {
+    const service = getServiceById("waec-checker-pin");
+    const clipboard = { writeText: vi.fn().mockResolvedValue(undefined) };
+    const originalClipboard = Object.getOwnPropertyDescriptor(
+      navigator,
+      "clipboard",
+    );
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: clipboard,
+    });
+
+    try {
+      renderService("waec-checker-pin");
+      await screen.findByText("No service requests yet.");
+      fillBuyerInputs();
+      await confirmPurchase();
+
+      await waitFor(() => {
+        expect(
+          screen.getByRole("heading", { name: "Your PIN is ready" }),
+        ).toBeTruthy();
+      });
+      expect(screen.queryByText(/awaiting staff\/admin/i)).toBeNull();
+      expect(
+        screen.queryByText(/Pending - awaiting staff\/admin fulfilment/i),
+      ).toBeNull();
+
+      const wallet = await mockRequest("/wallet");
+      expect(wallet.balance).toBe(DEMO_WALLET.balance - service.priceMock);
+
+      const list = await mockRequest(
+        "/services/waec-checker-pin/requests?page=1&limit=10",
+      );
+      expect(list.requests).toHaveLength(1);
+      expect(list.requests[0].status).toBe("completed");
+      expect(list.requests[0].hasResult).toBe(true);
+      expect(list.requests[0].message).toBe("PIN ready");
+      const reference = list.requests[0].reference;
+
+      const revealResponse = await mockRequest(
+        `/requests/${reference}/pin`,
+      );
+      expect(revealResponse.pin).toMatch(/^WCHK-DEMO-/);
+      expect(revealResponse.serial).toMatch(/^WSER-DEMO-/);
+
+      const resultSection = screen
+        .getByRole("heading", { name: "Your PIN is ready" })
+        .closest("section");
+      fireEvent.click(
+        within(resultSection).getByRole("button", { name: "Reveal PIN" }),
+      );
+      expect(
+        await within(resultSection).findByText(revealResponse.pin),
+      ).toBeTruthy();
+      expect(
+        within(resultSection).getByText(revealResponse.serial),
+      ).toBeTruthy();
+      fireEvent.click(
+        within(resultSection).getByRole("button", {
+          name: "Copy PIN details",
+        }),
+      );
+      await waitFor(() => {
+        expect(clipboard.writeText).toHaveBeenCalledWith(
+          `Serial: ${revealResponse.serial}\nPIN: ${revealResponse.pin}`,
+        );
+      });
+
+      const table = await screen.findByRole("table");
+      const requestRow = within(table)
+        .getAllByRole("row")
+        .find((row) => row.textContent.includes(reference));
+      expect(requestRow).toBeTruthy();
+      expect(requestRow.textContent).toContain("Completed");
+      expect(requestRow.textContent).toContain("PIN ready");
+
+      fireEvent.click(
+        within(requestRow).getByRole("button", { name: "Reveal PIN" }),
+      );
+      expect(
+        await within(requestRow).findByText(revealResponse.pin),
+      ).toBeTruthy();
+
+      const history = await mockRequest("/services/history");
+      expect(history.entries[0].serviceId).toBe("waec-checker-pin");
+      expect(JSON.stringify(history)).not.toContain(revealResponse.pin);
+      expect(JSON.stringify(history)).not.toContain(revealResponse.serial);
+    } finally {
+      if (originalClipboard) {
+        Object.defineProperty(navigator, "clipboard", originalClipboard);
+      } else {
+        delete navigator.clipboard;
+      }
+    }
+  });
+
+  it("reveals and copies a NECO token without a serial", async () => {
+    const clipboard = { writeText: vi.fn().mockResolvedValue(undefined) };
+    const originalClipboard = Object.getOwnPropertyDescriptor(
+      navigator,
+      "clipboard",
+    );
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: clipboard,
+    });
+
+    try {
+      renderService("neco-token");
+      await screen.findByText("No service requests yet.");
+      fillBuyerInputs();
+      await confirmPurchase();
+
+      await waitFor(() => {
+        expect(
+          screen.getByRole("heading", { name: "Your PIN is ready" }),
+        ).toBeTruthy();
+      });
+      const resultSection = screen
+        .getByRole("heading", { name: "Your PIN is ready" })
+        .closest("section");
+      fireEvent.click(
+        within(resultSection).getByRole("button", { name: "Reveal PIN" }),
+      );
+      const pinValue = await within(resultSection).findByText(
+        /^NECO-TK-DEMO-/,
+      );
+      expect(within(resultSection).queryByText("Serial:")).toBeNull();
+      fireEvent.click(
+        within(resultSection).getByRole("button", {
+          name: "Copy PIN details",
+        }),
+      );
+      await waitFor(() => {
+        expect(clipboard.writeText).toHaveBeenCalledWith(
+          `PIN: ${pinValue.textContent}`,
+        );
+      });
+    } finally {
+      if (originalClipboard) {
+        Object.defineProperty(navigator, "clipboard", originalClipboard);
+      } else {
+        delete navigator.clipboard;
+      }
+    }
+  });
+
+  it("shows Out of stock with no charge and no history when stock is empty", async () => {
+    setMockPinStockCount("waec-checker-pin", 0);
+    renderService("waec-checker-pin");
+    await screen.findByText("No service requests yet.");
+    fillBuyerInputs();
+    await confirmPurchase();
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Out of stock");
+    expect(alert.textContent).toMatch(/no charge was made/i);
+    expect(screen.queryByText(/awaiting staff\/admin/i)).toBeNull();
+    expect(
+      screen.queryByRole("heading", { name: "Your PIN is ready" }),
+    ).toBeNull();
+
+    const wallet = await mockRequest("/wallet");
+    expect(wallet.balance).toBe(DEMO_WALLET.balance);
+    const transactions = await mockRequest("/wallet/transactions");
+    expect(transactions.transactions).toHaveLength(3);
+    const requests = await mockRequest(
+      "/services/waec-checker-pin/requests?page=1&limit=10",
+    );
+    expect(requests.requests).toHaveLength(0);
+    const history = await mockRequest("/services/history");
+    expect(history.entries).toHaveLength(0);
+  });
+
+  it("reveals the PIN returned inline on a successful retry without another API call", async () => {
+    const abortError = new Error("The operation was aborted.");
+    abortError.name = "AbortError";
+    const api = makeApi({
+      post: vi
+        .fn()
+        .mockRejectedValueOnce(abortError)
+        .mockResolvedValueOnce({
+          success: true,
+          requestId: "req-pin-1",
+          serviceId: "waec-checker-pin",
+          serviceName: "Checker PIN",
+          status: "completed",
+          amount: 3500,
+          balance: 46500,
+          reference: "SRV-PIN-0001",
+          maskedInputs: {
+            email: "b***@example.test",
+            phone: "08*******78",
+          },
+          result: {
+            type: "pin",
+            title: "PIN ready",
+            pin: "WAEC-RAW-PIN-123",
+            serial: "WAEC-RAW-SERIAL-456",
+          },
+        }),
+    });
+
+    renderService("waec-checker-pin", api);
+    fillBuyerInputs();
+
+    await confirmPurchase();
+    const timeoutAlert = await screen.findByRole("alert");
+    expect(timeoutAlert.textContent).toContain("Request timed out");
+    const firstKey = api.post.mock.calls[0][2].idempotencyKey;
+    expect(firstKey).toBeTruthy();
+
+    await confirmPurchase();
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { name: "Your PIN is ready" }),
+      ).toBeTruthy();
+    });
+    expect(api.post).toHaveBeenCalledTimes(2);
+    expect(api.post.mock.calls[1][2].idempotencyKey).toBe(firstKey);
+
+    const revealCallsBefore = api.get.mock.calls.filter(([path]) =>
+      path.startsWith("/requests/"),
+    ).length;
+    const resultSection = screen
+      .getByRole("heading", { name: "Your PIN is ready" })
+      .closest("section");
+    fireEvent.click(
+      within(resultSection).getByRole("button", { name: "Reveal PIN" }),
+    );
+    expect(
+      await within(resultSection).findByText("WAEC-RAW-PIN-123"),
+    ).toBeTruthy();
+    expect(
+      within(resultSection).getByText("WAEC-RAW-SERIAL-456"),
+    ).toBeTruthy();
+    const revealCallsAfter = api.get.mock.calls.filter(([path]) =>
+      path.startsWith("/requests/"),
+    ).length;
+    expect(revealCallsAfter).toBe(revealCallsBefore);
   });
 });

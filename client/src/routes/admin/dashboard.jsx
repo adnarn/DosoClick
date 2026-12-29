@@ -9,11 +9,13 @@ import ManagedUsersSection from "@/components/ManagedUsersSection";
 export { default as AdminRequestsPage } from "./requests";
 export { default as AdminFormsPage } from "./forms";
 export { default as AdminBulkJobsPage } from "./bulkJobs";
+export { default as AdminPinStockPage } from "./pinStock";
 
 const ADMIN_SECTIONS = [
   { to: "/admin", label: "Overview", end: true },
   { to: "/admin/requests", label: "Requests" },
   { to: "/admin/bulk-jobs", label: "Bulk Jobs" },
+  { to: "/admin/pin-stock", label: "PIN Stock" },
   { to: "/admin/forms", label: "Forms" },
   { to: "/admin/users", label: "Users" },
   { to: "/admin/staff", label: "Staff" },

@@ -366,6 +366,7 @@ describe("Sidebar", () => {
       "Overview",
       "Requests",
       "Bulk Jobs",
+      "PIN Stock",
       "Forms",
       "Users",
       "Staff",

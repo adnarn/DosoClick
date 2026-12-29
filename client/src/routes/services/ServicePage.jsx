@@ -17,6 +17,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { useApi } from "@/contexts/ApiContext";
 import ServiceHistoryTable from "@/components/ServiceHistoryTable";
 import ConfirmModal from "@/components/ConfirmModal";
+import PinResultReveal from "@/components/PinResultReveal";
 import { WALLET_UPDATED_EVENT } from "@/components/WalletBalance";
 import {
   canAccessService,
@@ -24,6 +25,7 @@ import {
   getDisabledReason,
   isNimcService,
   isServiceAvailable,
+  isStockService,
 } from "@/config/services";
 import { useServiceAvailability } from "@/config/serviceAvailability";
 import {
@@ -134,6 +136,16 @@ const extractServerError = (error, fallbackPrice) => {
     };
   }
 
+  if (code === "OUT_OF_STOCK") {
+    return {
+      kind: "out_of_stock",
+      title: "Out of stock",
+      message:
+        error?.message ||
+        "This PIN is currently out of stock. No charge was made to your wallet.",
+    };
+  }
+
   if (status === 409 || code === "REQUEST_IN_PROGRESS") {
     return {
       kind: "conflict",
@@ -180,7 +192,8 @@ const isDefinitiveOutcome = (parsed) =>
   parsed?.kind === "nimc_licence" ||
   parsed?.kind === "forbidden" ||
   parsed?.kind === "validation" ||
-  parsed?.kind === "refunded";
+  parsed?.kind === "refunded" ||
+  parsed?.kind === "out_of_stock";
 
 const ServicePage = ({ service }) => {
   const { currentUser } = useAuth();
@@ -190,6 +203,7 @@ const ServicePage = ({ service }) => {
   const inputs = useMemo(() => service?.inputs || [], [service?.inputs]);
   const available = isServiceAvailable(service, availability);
   const allowed = canAccessService(service, currentUser);
+  const stockService = isStockService(service?.id);
 
   const [values, setValues] = useState(() => getInitialValues(inputs));
   const [errors, setErrors] = useState({});
@@ -479,22 +493,30 @@ const ServicePage = ({ service }) => {
 
       const payload = response?.result || {};
       const resultStatus = response?.status || payload?.status || "";
+      const stockPinReady =
+        stockService &&
+        (payload?.type === "pin" ||
+          typeof payload?.pin === "string");
       setResult({
         ...payload,
         requestId: response?.requestId || payload?.requestId || null,
         serviceName: response?.serviceName || service.name,
         amount:
           response?.amount !== undefined ? Number(response.amount) : displayPrice,
-        status:
-          resultStatus ||
-          (String(payload?.status || "").toLowerCase() === "pending"
-            ? "pending"
-            : "completed"),
+        status: stockPinReady
+          ? "completed"
+          : resultStatus ||
+            (String(payload?.status || "").toLowerCase() === "pending"
+              ? "pending"
+              : "completed"),
         reference: response?.reference || payload?.reference || null,
         maskedInputs: response?.maskedInputs || {},
-        message: response?.message || payload?.message || null,
+        message: stockPinReady
+          ? "Your PIN has been delivered. Reveal it below and keep it safe."
+          : response?.message || payload?.message || null,
         mock: Boolean(payload?.mock),
         idempotentReplay: Boolean(response?.idempotentReplay),
+        ...(stockPinReady ? { title: "Your PIN is ready" } : {}),
       });
 
       setValues(getInitialValues(inputs));
@@ -645,6 +667,21 @@ const ServicePage = ({ service }) => {
       );
     }
 
+    if (submitError.kind === "out_of_stock") {
+      return (
+        <div
+          role="alert"
+          className="mb-5 flex items-start gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-200"
+        >
+          <AlertTriangle className="mt-0.5 size-5 flex-shrink-0 text-amber-400" />
+          <div className="space-y-1">
+            <p className="font-semibold text-ink">Out of stock</p>
+            <p>{submitError.message}</p>
+          </div>
+        </div>
+      );
+    }
+
     return (
       <div
         role="alert"
@@ -670,7 +707,18 @@ const ServicePage = ({ service }) => {
   };
 
   const isPendingResult =
-    result !== null && String(result.status || "").toLowerCase() === "pending";
+    result !== null &&
+    !stockService &&
+    String(result.status || "").toLowerCase() === "pending";
+  const isStockPinResult =
+    result !== null &&
+    stockService &&
+    (result.type === "pin" || typeof result.pin === "string");
+  const resultStatusLabel = isPendingResult
+    ? "Pending - awaiting staff/admin fulfilment"
+    : String(result?.status || "completed")
+        .replace(/_/g, " ")
+        .replace(/^./, (letter) => letter.toUpperCase());
 
   return (
     <div className="flex flex-col gap-5">
@@ -750,12 +798,7 @@ const ServicePage = ({ service }) => {
                 <div className="rounded-xl border border-line bg-app p-3">
                   <dt className="text-xs text-muted">Status</dt>
                   <dd className="mt-0.5 font-medium capitalize text-ink">
-                    {isPendingResult
-                      ? "Pending - awaiting staff/admin fulfilment"
-                      : String(result.status || "completed").replace(
-                        /_/g,
-                        " ",
-                      )}
+                    {resultStatusLabel}
                   </dd>
                 </div>
                 <div className="rounded-xl border border-line bg-app p-3">
@@ -808,6 +851,21 @@ const ServicePage = ({ service }) => {
                       </div>
                     ))}
                   </dl>
+                </div>
+              )}
+
+              {isStockPinResult && (
+                <div className="mt-4 rounded-xl border border-line bg-app p-4">
+                  <p className="mb-2 text-[11px] font-semibold uppercase tracking-[0.16em] text-muted">
+                    Your PIN
+                  </p>
+                  <PinResultReveal
+                    requestId={result.requestId || result.reference || null}
+                    pin={typeof result.pin === "string" ? result.pin : null}
+                    serial={
+                      typeof result.serial === "string" ? result.serial : null
+                    }
+                  />
                 </div>
               )}
 

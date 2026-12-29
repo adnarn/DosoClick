@@ -41,6 +41,7 @@ const rawEnvSchema = z.object({
   RESEND_API_KEY: z.string().optional(),
   EMAIL_FROM: z.string().optional(),
   APP_URL: z.string().optional(),
+  BRAND_NAME: z.string().optional(),
   FUNDING_FEE_NAIRA: z.coerce.number().int().min(0).default(0),
   // Comma-separated list of NIMC service ids made available by the server.
   // Unlisted NIMC services stay locked for every client.
@@ -223,6 +224,7 @@ export const loadConfig = (env = process.env) => {
     emailProvider,
     emailFrom,
     appUrl,
+    brandName: data.BRAND_NAME?.trim() || "DosaClick",
     resendApiKey,
     email: {
       provider: emailProvider,

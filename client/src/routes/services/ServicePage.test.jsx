@@ -629,10 +629,21 @@ describe("Stock PIN services", () => {
       );
       expect(revealResponse.pin).toMatch(/^WCHK-DEMO-/);
       expect(revealResponse.serial).toMatch(/^WSER-DEMO-/);
+      const cardBlob = await mockRequest(`/requests/${reference}/pin-card`, {
+        responseType: "blob",
+      });
+      expect(cardBlob.type).toBe("application/pdf");
+      expect(cardBlob.size).toBeGreaterThan(0);
 
       const resultSection = screen
         .getByRole("heading", { name: "Your PIN is ready" })
         .closest("section");
+      expect(
+        within(resultSection).getByRole("button", { name: "View card" }),
+      ).toBeTruthy();
+      expect(
+        within(resultSection).getByRole("button", { name: "Download PDF" }),
+      ).toBeTruthy();
       fireEvent.click(
         within(resultSection).getByRole("button", { name: "Reveal PIN" }),
       );
@@ -660,6 +671,12 @@ describe("Stock PIN services", () => {
       expect(requestRow).toBeTruthy();
       expect(requestRow.textContent).toContain("Completed");
       expect(requestRow.textContent).toContain("PIN ready");
+      expect(
+        within(requestRow).getByRole("button", { name: "View card" }),
+      ).toBeTruthy();
+      expect(
+        within(requestRow).getByRole("button", { name: "Download PDF" }),
+      ).toBeTruthy();
 
       fireEvent.click(
         within(requestRow).getByRole("button", { name: "Reveal PIN" }),

@@ -104,15 +104,19 @@ export const createApiClient = ({
     return refreshPromise;
   };
 
-  const request = async (path, options = {}) => {
+  const buildRequest = async (
+    path,
+    options = {},
+    { accept = "application/json" } = {},
+  ) => {
     const {
       method = "GET",
       body,
       headers: rawHeaders,
       auth = true,
       idempotencyKey,
-      retried = false,
       credentials = "include",
+      retried = false,
       ...rest
     } = options;
 
@@ -123,7 +127,7 @@ export const createApiClient = ({
     const headers = normalizeHeaders(rawHeaders);
 
     if (!hasHeader(headers, "Accept")) {
-      headers.Accept = "application/json";
+      headers.Accept = accept;
     }
     if (!hasHeader(headers, "X-Requested-With")) {
       headers["X-Requested-With"] = "XMLHttpRequest";
@@ -170,8 +174,6 @@ export const createApiClient = ({
       });
     }
 
-    const data = await parseJson(response);
-
     if (response.status === 401 && auth && !retried) {
       const pathName = endpoint.split("?")[0];
       const canRefresh = !NO_REFRESH_PATHS.has(pathName);
@@ -186,19 +188,40 @@ export const createApiClient = ({
           }
           throw refreshError;
         }
-        return request(endpoint, { ...options, retried: true });
+        return buildRequest(
+          endpoint,
+          { ...options, retried: true },
+          { accept },
+        );
       }
     }
 
+    return { endpoint, response };
+  };
+
+  const request = async (path, options = {}) => {
+    const { endpoint, response } = await buildRequest(path, options);
+    const data = await parseJson(response);
     if (!response.ok) {
       throw toRequestError(response, data);
     }
-
     return data;
+  };
+
+  const requestBlob = async (path, options = {}) => {
+    const { response } = await buildRequest(path, options, {
+      accept: "application/pdf, */*",
+    });
+    if (!response.ok) {
+      const data = await parseJson(response);
+      throw toRequestError(response, data);
+    }
+    return response.blob();
   };
 
   return {
     request,
+    requestBlob,
     refreshTokens,
     get: (path, options = {}) => request(path, { ...options, method: "GET" }),
     post: (path, body, options = {}) =>

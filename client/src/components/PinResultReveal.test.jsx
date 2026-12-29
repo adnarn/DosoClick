@@ -5,12 +5,13 @@ import PinResultReveal from "./PinResultReveal";
 
 const state = vi.hoisted(() => ({
   get: vi.fn(),
+  getBlob: vi.fn(),
   success: vi.fn(),
   error: vi.fn(),
 }));
 
 vi.mock("@/contexts/ApiContext", () => ({
-  useApi: () => ({ get: state.get }),
+  useApi: () => ({ get: state.get, getBlob: state.getBlob }),
 }));
 
 vi.mock("react-toastify", () => ({
@@ -26,6 +27,11 @@ let clipboard;
 beforeEach(() => {
   vi.useFakeTimers();
   state.get.mockResolvedValue({ pin: "TEST-PIN-VALUE", serial: "TEST-SERIAL" });
+  state.getBlob.mockResolvedValue(
+    new Blob(["%PDF-1.4 mock pin card"], { type: "application/pdf" }),
+  );
+  state.success.mockReset();
+  state.error.mockReset();
   clipboard = { writeText: vi.fn().mockResolvedValue(undefined) };
   originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
   Object.defineProperty(navigator, "clipboard", {
@@ -95,6 +101,84 @@ describe("PinResultReveal", () => {
       await Promise.resolve();
     });
     expect(clipboard.writeText).toHaveBeenCalledWith("PIN: NECO-PIN-ONLY");
+  });
+
+  it("previews and downloads the generated PIN card beside Reveal PIN", async () => {
+    const originalCreateObjectURL = URL.createObjectURL;
+    const originalRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => "blob:pin-card-preview");
+    URL.revokeObjectURL = vi.fn();
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+
+    try {
+      render(<PinResultReveal requestId="request-card" />);
+
+      expect(screen.getByRole("button", { name: "Reveal PIN" })).toBeTruthy();
+      const viewButton = screen.getByRole("button", { name: "View card" });
+      const downloadButton = screen.getByRole("button", {
+        name: "Download PDF",
+      });
+
+      fireEvent.click(viewButton);
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(state.getBlob).toHaveBeenCalledWith(
+        "/requests/request-card/pin-card",
+      );
+      expect(
+        screen.getByRole("dialog", { name: "PIN card preview" }),
+      ).toBeTruthy();
+      expect(screen.getByTitle("PIN card").getAttribute("src")).toBe(
+        "blob:pin-card-preview",
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "Close" }));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(URL.revokeObjectURL).toHaveBeenCalledWith(
+        "blob:pin-card-preview",
+      );
+
+      fireEvent.click(downloadButton);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(state.getBlob).toHaveBeenCalledTimes(2);
+      expect(clickSpy).toHaveBeenCalledTimes(1);
+      expect(clickSpy.mock.instances[0].download).toBe(
+        "pin-card-request-card.pdf",
+      );
+      expect(state.success).toHaveBeenCalledWith("PIN card downloaded.");
+    } finally {
+      URL.createObjectURL = originalCreateObjectURL;
+      URL.revokeObjectURL = originalRevokeObjectURL;
+    }
+  });
+
+  it("shows a clear message and no card when the card is refused", async () => {
+    state.getBlob.mockRejectedValueOnce(
+      new Error(
+        "This request was refunded, so a PIN card is no longer available.",
+      ),
+    );
+    render(<PinResultReveal requestId="request-refunded" />);
+
+    fireEvent.click(screen.getByRole("button", { name: "View card" }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(screen.getByRole("alert")).toHaveProperty(
+      "textContent",
+      "This request was refunded, so a PIN card is no longer available.",
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(state.error).toHaveBeenCalledWith(
+      "This request was refunded, so a PIN card is no longer available.",
+    );
   });
 
   it("uses an already delivered PIN immediately without another API call", async () => {

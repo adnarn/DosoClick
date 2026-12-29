@@ -103,6 +103,112 @@ const MOCK_STOCK_SERIAL_REQUIRED = new Set([
   "waec-checker-pin",
   "waec-verification-pin",
 ]);
+const MOCK_PIN_CARD_PRODUCTS = {
+  "waec-checker-pin": {
+    productName: "WAEC Result Checker PIN",
+    credentialLabel: "PIN",
+    steps: [
+      "Open the official WAEC results portal.",
+      "Enter the Serial number and PIN exactly as shown on this card.",
+      "Select the examination year and type, then enter the candidate's examination number.",
+      "Submit the form to view the result.",
+      "Each PIN works up to five times on one candidate.",
+    ],
+  },
+  "waec-verification-pin": {
+    productName: "WAEC Verification PIN",
+    credentialLabel: "PIN",
+    steps: [
+      "Open the official WAEC results portal.",
+      "Enter the Serial number and PIN exactly as shown on this card.",
+      "Select the examination year and type, then enter the candidate's examination number.",
+      "Submit the form to view the result.",
+    ],
+  },
+  "neco-token": {
+    productName: "NECO Result Token",
+    credentialLabel: "Token",
+    steps: [
+      "Open the official NECO results portal.",
+      "Enter the Token exactly as shown on this card.",
+      "Select the examination details and enter the candidate's registration number.",
+      "Submit the form to view the result.",
+    ],
+  },
+  "neco-everify-pin": {
+    productName: "NECO e-Verify PIN",
+    credentialLabel: "PIN",
+    steps: [
+      "Open the official NECO e-Verify portal.",
+      "Enter the PIN or token exactly as shown on this card.",
+      "Follow the prompts and enter the candidate's examination details.",
+      "Submit the form to verify the result.",
+    ],
+  },
+};
+const MOCK_BRAND_NAME = "DosaClick";
+
+const escapeMockPdfText = (value) =>
+  String(value ?? "")
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(/[^\x20-\x7e]/g, "?")
+    .replace(/\s{2,}/g, " ")
+    .trim()
+    .replace(/[\\()]/g, "\\$&");
+
+const buildMockPinCardPdf = ({
+  product,
+  pin,
+  serial,
+  reference,
+  date,
+}) => {
+  const lines = [
+    MOCK_BRAND_NAME,
+    "PIN CARD",
+    product.productName,
+    ...(serial ? [`SERIAL: ${serial}`] : []),
+    `${String(product.credentialLabel).toUpperCase()}: ${pin}`,
+    "",
+    "How to use this card",
+    ...product.steps.map((step, index) => `${index + 1}. ${step}`),
+    "",
+    `Reference: ${reference}`,
+    `Date: ${String(date || "").slice(0, 10)}`,
+    "",
+    `Issued by the relevant examination body. ${MOCK_BRAND_NAME} is a distributor and is not responsible for examinations or results. Keep this card private.`,
+  ];
+  const content = [
+    "BT",
+    "/F1 12 Tf",
+    "50 760 Td",
+    "18 TL",
+    ...lines.flatMap((line) => [
+      `(${escapeMockPdfText(line)}) Tj T*`,
+    ]),
+    "ET",
+  ].join("\n");
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+    `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+  ];
+  let pdf = "%PDF-1.4\n";
+  const offsets = [0];
+  objects.forEach((object, index) => {
+    offsets.push(pdf.length);
+    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
+  });
+  const xrefOffset = pdf.length;
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  offsets.slice(1).forEach((offset) => {
+    pdf += `${String(offset).padStart(10, "0")} 00000 n \n`;
+  });
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+  return pdf;
+};
 let mockPinStock = [];
 let mockPinStockSequence = 0;
 
@@ -1995,6 +2101,73 @@ export async function mockRequest(endpoint, options = {}) {
       payload.serial = entry.result.serial;
     }
     return payload;
+  }
+
+  const requestPinCardMatch = path.match(/^\/requests\/([^/]+)\/pin-card$/);
+  if (requestPinCardMatch && method === "GET") {
+    const identifier = decodeURIComponent(requestPinCardMatch[1]);
+    const entry = mockHistory.find(
+      (item) => item.id === identifier || item.reference === identifier,
+    );
+    if (!entry) {
+      throw new ApiError({
+        status: 404,
+        code: "REQUEST_NOT_FOUND",
+        message: "Service request not found.",
+      });
+    }
+    if (entry.status === "refunded" || entry.refundedAt) {
+      throw new ApiError({
+        status: 409,
+        code: "PIN_CARD_REFUNDED",
+        message:
+          "This request was refunded, so a PIN card is no longer available.",
+      });
+    }
+    if (entry.status !== "completed") {
+      throw new ApiError({
+        status: 409,
+        code: "PIN_CARD_NOT_COMPLETED",
+        message:
+          "A PIN card is only available after the request is completed.",
+      });
+    }
+    const product = MOCK_PIN_CARD_PRODUCTS[entry.serviceId];
+    if (
+      !product ||
+      entry.result?.type !== "pin" ||
+      typeof entry.result?.pin !== "string" ||
+      !entry.result.pin
+    ) {
+      throw new ApiError({
+        status: 404,
+        code: "PIN_CARD_NOT_AVAILABLE",
+        message: "A PIN card is not available for this request.",
+      });
+    }
+    if (
+      entry.result?.redacted ||
+      entry.result?.pin === "[REDACTED]" ||
+      entry.result?.serial === "[REDACTED]"
+    ) {
+      throw new ApiError({
+        status: 410,
+        code: "PIN_CARD_REDACTED",
+        message:
+          "PIN details were redacted by the retention policy and can no longer be included on a card.",
+      });
+    }
+    const pdf = buildMockPinCardPdf({
+      product,
+      pin: entry.result.pin,
+      serial:
+        typeof entry.result.serial === "string" && entry.result.serial
+          ? entry.result.serial
+          : null,
+      reference: entry.reference || entry.id,
+      date: entry.completedAt || entry.createdAt || new Date().toISOString(),
+    });
+    return new Blob([pdf], { type: "application/pdf" });
   }
 
   const serviceRequestsMatch = path.match(/^\/services\/([^/]+)\/requests$/);

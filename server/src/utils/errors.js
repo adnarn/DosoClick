@@ -26,6 +26,9 @@ export const notFound = (code, message) =>
 export const conflict = (code, message, details) =>
   new AppError(409, code, message, details);
 
+export const gone = (code, message, details) =>
+  new AppError(410, code, message, details);
+
 export const unprocessable = (code, message, details) =>
   new AppError(422, code, message, details);
 

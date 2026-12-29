@@ -1,14 +1,15 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import ServiceHistoryTable from "./ServiceHistoryTable";
 
 const state = vi.hoisted(() => ({
   get: vi.fn(),
+  getBlob: vi.fn(),
 }));
 
 vi.mock("@/contexts/ApiContext", () => ({
-  useApi: () => ({ get: state.get }),
+  useApi: () => ({ get: state.get, getBlob: state.getBlob }),
 }));
 
 describe("PIN service history", () => {
@@ -39,17 +40,48 @@ describe("PIN service history", () => {
       }
       throw new Error(`Unexpected API path: ${path}`);
     });
+    state.getBlob.mockImplementation(async (path) => {
+      if (path === "/requests/PIN-REF-1/pin-card") {
+        return new Blob(["%PDF-1.4 mock"], { type: "application/pdf" });
+      }
+      throw new Error(`Unexpected API path: ${path}`);
+    });
 
-    render(<ServiceHistoryTable serviceId="waec-checker-pin" />);
+    const originalCreateObjectURL = URL.createObjectURL;
+    const originalRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn(() => "blob:history-pin-card");
+    URL.revokeObjectURL = vi.fn();
+    try {
+      render(<ServiceHistoryTable serviceId="waec-checker-pin" />);
 
-    expect(await screen.findByText("PIN ready")).toBeTruthy();
+      expect(await screen.findByText("PIN ready")).toBeTruthy();
     expect(
       screen.getByText(
         "Delivery Email: de**********st · Delivery Phone: 08*******78",
       ),
     ).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Reveal PIN" }));
-    expect(await screen.findByText("OWNER-PIN-TEST")).toBeTruthy();
-    expect(screen.getByText("OWNER-SERIAL")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Reveal PIN" }));
+      expect(await screen.findByText("OWNER-PIN-TEST")).toBeTruthy();
+      expect(screen.getByText("OWNER-SERIAL")).toBeTruthy();
+
+      expect(
+        screen.getByRole("button", { name: "View card" }),
+      ).toBeTruthy();
+      expect(
+        screen.getByRole("button", { name: "Download PDF" }),
+      ).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "View card" }));
+      expect(
+        await screen.findByRole("dialog", { name: "PIN card preview" }),
+      ).toBeTruthy();
+      await waitFor(() => {
+        expect(state.getBlob).toHaveBeenCalledWith(
+          "/requests/PIN-REF-1/pin-card",
+        );
+      });
+    } finally {
+      URL.createObjectURL = originalCreateObjectURL;
+      URL.revokeObjectURL = originalRevokeObjectURL;
+    }
   });
 });

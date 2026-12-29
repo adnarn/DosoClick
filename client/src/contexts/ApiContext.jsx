@@ -69,6 +69,40 @@ export const ApiProvider = ({ children }) => {
       fetchData(endpoint, { ...options, method: "GET" }),
     [fetchData],
   );
+  const getBlob = useCallback(
+    async (endpoint, options = {}) => {
+      setLoading(true);
+      setError(null);
+      try {
+        if (mockMode) {
+          return await mockRequest(endpoint, {
+            ...options,
+            method: "GET",
+            responseType: "blob",
+          });
+        }
+        if (!apiBaseUrl) {
+          throw new ApiError({
+            status: 0,
+            code: "API_NOT_CONFIGURED",
+            message:
+              "API is not configured. Set VITE_API_URL in client/.env or enable mock mode with VITE_USE_MOCK=true.",
+          });
+        }
+        return await apiClient.requestBlob(endpoint, {
+          ...options,
+          method: "GET",
+        });
+      } catch (err) {
+        if (err?.name === "AbortError") throw err;
+        setError(err?.message || "Request failed.");
+        throw err;
+      } finally {
+        setLoading(false);
+      }
+    },
+    [apiBaseUrl, apiClient, mockMode],
+  );
   const post = useCallback(
     (endpoint, body, options = {}) =>
       fetchData(endpoint, { ...options, method: "POST", body }),
@@ -113,13 +147,14 @@ export const ApiProvider = ({ children }) => {
       apiConfigured: Boolean(apiBaseUrl),
       apiBaseUrl,
       get,
+      getBlob,
       post,
       put,
       patch,
       del,
       refreshTokens,
     }),
-    [apiBaseUrl, del, error, get, loading, mockMode, patch, post, put, refreshTokens],
+    [apiBaseUrl, del, error, get, getBlob, loading, mockMode, patch, post, put, refreshTokens],
   );
 
   return <ApiContext.Provider value={value}>{children}</ApiContext.Provider>;

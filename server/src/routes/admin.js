@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { z } from "zod";
+import multer from "multer";
 
 import { asyncHandler } from "../middleware/asyncHandler.js";
 import { createAuthenticate, requireRole } from "../middleware/auth.js";
@@ -53,6 +54,15 @@ import {
   setSlipFeeForService,
 } from "../services/bulkJobs.js";
 import { hashSensitiveValue } from "../utils/hash.js";
+import {
+  addSinglePinStockItem,
+  disablePinStockItem,
+  importPinStockCsv,
+  listPinStock,
+  previewPinStockCsv,
+  refundFaultyPinStockItem,
+  replaceFaultyPinStockItem,
+} from "../services/pinStock.js";
 
 const emailSchema = z
   .string()
@@ -194,6 +204,67 @@ const adminSlipFeeSchema = z
     (value) => value.fee !== undefined || value.slipFee !== undefined,
     { message: "Slip fee is required." },
   );
+
+const pinStockListQuerySchema = z
+  .object({
+    serviceId: z.string().trim().max(100).optional(),
+    status: z.enum(["available", "sold", "disabled"]).optional(),
+    batch: z.string().trim().max(100).optional(),
+    page: z.coerce.number().int().min(1).max(1_000_000).default(1),
+    limit: z.coerce.number().int().min(1).max(100).default(50),
+  })
+  .strict();
+
+const pinStockAddSchema = z
+  .object({
+    serviceId: z.string().trim().max(100).optional(),
+    service: z.string().trim().max(100).optional(),
+    pin: z.string().max(500).optional(),
+    token: z.string().max(500).optional(),
+    serial: z.string().max(200).optional(),
+    batch: z.string().max(100).optional(),
+    costPrice: z.coerce.number().min(0).max(1_000_000_000).optional(),
+  })
+  .strict();
+
+const pinStockReasonSchema = z
+  .object({
+    reason: z.string().trim().min(1, "Reason is required.").max(500),
+  })
+  .strict();
+
+const pinStockCsvUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 2 * 1024 * 1024, files: 1 },
+});
+
+const extractPinStockCsvInput = (req) => {
+  const body = req.body || {};
+  const file = Array.isArray(req.files)
+    ? req.files[0]
+    : req.file;
+  const csv =
+    file?.buffer?.toString("utf8") ??
+    (typeof body.csv === "string" ? body.csv : "");
+  const serviceId =
+    String(body.serviceId ?? body.service ?? "").trim() || undefined;
+  const batch = String(body.batch ?? "").trim() || undefined;
+  const rawCost = body.costPrice ?? body.cost ?? "";
+  const costText = String(rawCost).trim();
+  let costPrice;
+  if (costText !== "") {
+    const parsedCost = Number(costText);
+    if (
+      !Number.isFinite(parsedCost) ||
+      parsedCost < 0 ||
+      parsedCost > 1_000_000_000
+    ) {
+      throw badRequest("VALIDATION_ERROR", "Cost price is invalid.");
+    }
+    costPrice = parsedCost;
+  }
+  return { csv, serviceId, batch, costPrice };
+};
 
 const refundRequestSchema = z
   .object({
@@ -1536,6 +1607,162 @@ export const createAdminRouter = (deps) => {
     "/bulk-jobs/:id/copy-input",
     adminInputAccessLimiter,
     adminCopyInputHandler,
+  );
+
+  // ---- PIN stock management ----
+
+  router.get(
+    "/pin-stock",
+    asyncHandler(async (req, res) => {
+      const parsed = pinStockListQuerySchema.safeParse({
+        serviceId: req.query.serviceId,
+        status: req.query.status,
+        batch: req.query.batch,
+        page: req.query.page,
+        limit: req.query.limit,
+      });
+      if (!parsed.success) {
+        throw badRequest("VALIDATION_ERROR", "Invalid query parameters.");
+      }
+      const result = await listPinStock({
+        db,
+        config,
+        serviceId: parsed.data.serviceId || undefined,
+        status: parsed.data.status || undefined,
+        batch: parsed.data.batch || undefined,
+        page: parsed.data.page,
+        limit: parsed.data.limit,
+      });
+      res.status(200).json({ success: true, ...result });
+    }),
+  );
+
+  router.get(
+    "/pin-stock/counts",
+    asyncHandler(async (req, res) => {
+      const result = await listPinStock({ db, config, page: 1, limit: 1 });
+      res.status(200).json({
+        success: true,
+        counts: result.counts,
+        lowStockThreshold: result.lowStockThreshold,
+      });
+    }),
+  );
+
+  router.get(
+    "/pin-stock/csv/preview",
+    asyncHandler(async (req, res) => {
+      const input = extractPinStockCsvInput(req);
+      const preview = await previewPinStockCsv({ db, config, ...input });
+      res.status(200).json({ success: true, ...preview });
+    }),
+  );
+
+  router.post(
+    "/pin-stock/csv/preview",
+    pinStockCsvUpload.any(),
+    asyncHandler(async (req, res) => {
+      const input = extractPinStockCsvInput(req);
+      const preview = await previewPinStockCsv({ db, config, ...input });
+      res.status(200).json({ success: true, ...preview });
+    }),
+  );
+
+  const pinStockCsvImportHandler = asyncHandler(async (req, res) => {
+    const input = extractPinStockCsvInput(req);
+    const result = await importPinStockCsv({
+      db,
+      config,
+      actor: req.user,
+      ...input,
+    });
+    res.status(201).json({ success: true, ...result });
+  });
+
+  router.post(
+    "/pin-stock/csv/import",
+    pinStockCsvUpload.any(),
+    pinStockCsvImportHandler,
+  );
+  router.post(
+    "/pin-stock/import",
+    pinStockCsvUpload.any(),
+    pinStockCsvImportHandler,
+  );
+
+  router.post(
+    "/pin-stock",
+    validateBody(pinStockAddSchema),
+    asyncHandler(async (req, res) => {
+      const serviceId = req.body.serviceId || req.body.service;
+      if (!serviceId) {
+        throw badRequest("VALIDATION_ERROR", "Service is required.");
+      }
+      const item = await addSinglePinStockItem({
+        db,
+        config,
+        actor: req.user,
+        serviceId,
+        pin: req.body.pin ?? req.body.token,
+        serial: req.body.serial,
+        batch: req.body.batch,
+        costPrice: req.body.costPrice,
+      });
+      res.status(201).json({ success: true, item });
+    }),
+  );
+
+  router.post(
+    "/pin-stock/:id/disable",
+    asyncHandler(async (req, res) => {
+      const item = await disablePinStockItem({
+        db,
+        config,
+        actor: req.user,
+        itemId: req.params.id,
+      });
+      res.status(200).json({ success: true, item });
+    }),
+  );
+
+  router.post(
+    "/pin-stock/:id/replace",
+    validateBody(pinStockReasonSchema),
+    asyncHandler(async (req, res) => {
+      const result = await replaceFaultyPinStockItem({
+        db,
+        client,
+        config,
+        actor: req.user,
+        itemId: req.params.id,
+        reason: req.body.reason,
+      });
+      res.status(200).json({ success: true, ...result });
+    }),
+  );
+
+  router.post(
+    "/pin-stock/:id/refund",
+    validateBody(pinStockReasonSchema),
+    asyncHandler(async (req, res) => {
+      const result = await refundFaultyPinStockItem({
+        db,
+        client,
+        config,
+        logger,
+        actor: req.user,
+        itemId: req.params.id,
+        reason: req.body.reason,
+      });
+      res.status(200).json({
+        success: true,
+        requestId: result.requestId,
+        refundReference: result.refundReference,
+        balanceAfter: result.balanceAfter,
+        item: result.item,
+        idempotentReplay: Boolean(result.replay),
+      });
+    }),
   );
 
   // ---- Set service price, enabled flag, and bulk slip fee ----

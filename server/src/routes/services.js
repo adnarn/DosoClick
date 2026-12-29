@@ -19,6 +19,7 @@ import {
   getBulkServiceConfig,
   serializeBulkServiceConfig,
 } from "../services/bulkJobs.js";
+import { revealStockPinResult } from "../services/pinStock.js";
 
 const IDEMPOTENCY_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
 const serviceRequestsQuerySchema = z
@@ -328,9 +329,16 @@ export const createServicesRouter = (deps) => {
           .json(buildPendingResponse(result.request, result.replay));
       }
       if (result.outcome === "completed") {
+        const pinResult =
+          result.request?.resultType === "pin" &&
+          result.request?.fulfilment === "stock"
+            ? revealStockPinResult(result.request, config)
+            : null;
         return res
           .status(200)
-          .json(buildCompletedResponse(result.request, result.replay));
+          .json(
+            buildCompletedResponse(result.request, result.replay, pinResult),
+          );
       }
       return res
         .status(502)

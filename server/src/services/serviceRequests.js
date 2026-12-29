@@ -7,8 +7,14 @@ import {
 import {
   getServiceFulfilment,
   isAutoService,
+  isStockService,
 } from "../../../shared/serviceFulfilment.mjs";
 import { executeProviderOperation } from "../providers/index.js";
+import {
+  buildPinStockRequestResult,
+  notifyLowStock,
+  reserveStockItem,
+} from "./pinStock.js";
 import {
   AppError,
   badRequest,
@@ -292,7 +298,11 @@ export const buildPendingResponse = (request, replay = false) => ({
   ...(replay ? { idempotentReplay: true } : {}),
 });
 
-export const buildCompletedResponse = (request, replay = false) => ({
+export const buildCompletedResponse = (
+  request,
+  replay = false,
+  pinResult = null,
+) => ({
   success: true,
   requestId: toObjectIdString(request._id),
   serviceId: request.serviceId,
@@ -306,7 +316,7 @@ export const buildCompletedResponse = (request, replay = false) => ({
   maskedInputs: displayServiceInputs(request.maskedInputs || {}),
   result:
     request.resultType === "pin"
-      ? { type: "pin", title: "PIN ready" }
+      ? { type: "pin", title: "PIN ready", ...(pinResult || {}) }
       : request.result || null,
   ...(replay ? { idempotentReplay: true } : {}),
 });
@@ -573,6 +583,181 @@ export const refundFailedRequest = async ({
   }
 };
 
+const executeStockServiceRequest = async ({
+  db,
+  client,
+  config,
+  logger,
+  emailAdapter,
+  user,
+  userId,
+  service,
+  amount,
+  currency,
+  maskedInputs,
+  sensitiveHashes,
+  requestId,
+  reference,
+  appUrl,
+  idempotencyKey,
+  now,
+}) => {
+  // Replays must return the original PIN even after stock has sold out, so
+  // resolve an existing idempotent request before checking availability.
+  const existingRequest = await db
+    .collection("service_requests")
+    .findOne({ userId, idempotencyKey });
+  if (existingRequest) {
+    return handleExistingRequest({
+      db,
+      userId,
+      idempotencyKey,
+      logger,
+    });
+  }
+
+  let reservation;
+  try {
+    reservation = await runInTransaction(client, async (session) => {
+      // Reserve exactly one available stock item first. If none is available
+      // the transaction aborts before any wallet debit is attempted.
+      const stockItem = await reserveStockItem({
+        db,
+        session,
+        serviceId: service.id,
+        requestId,
+        now,
+      });
+      if (!stockItem) {
+        throw conflict(
+          "OUT_OF_STOCK",
+          "This PIN is currently out of stock. No charge was made.",
+        );
+      }
+
+      const debit = await debitWallet({
+        db,
+        session,
+        userId,
+        amount,
+        currency,
+        idempotencyKey,
+        reference: `DEBIT-${requestId.toHexString()}`,
+        serviceRequestId: requestId,
+        metadata: { serviceId: service.id },
+        now,
+      });
+
+      const requestDoc = {
+        _id: requestId,
+        userId,
+        serviceId: service.id,
+        resultType: "pin",
+        serviceName: service.name,
+        category: service.category,
+        amount,
+        currency,
+        reference,
+        status: "completed",
+        idempotencyKey,
+        maskedInputs,
+        sensitiveHashes,
+        providerKey: service.providerKey,
+        fulfilment: "stock",
+        result: buildPinStockRequestResult({ item: stockItem }),
+        stockItemId: stockItem._id,
+        debitTransactionId: debit.transaction._id,
+        balanceAfterDebit: debit.balanceAfter,
+        createdAt: now,
+        completedAt: now,
+        updatedAt: now,
+      };
+
+      await db
+        .collection("service_requests")
+        .insertOne(requestDoc, { session });
+
+      await logAudit(
+        db,
+        {
+          actorId: userId,
+          actorRole: user.role,
+          action: "service.completed",
+          resourceType: "service_request",
+          resourceId: requestId,
+          serviceId: service.id,
+          amount,
+          currency,
+          status: "completed",
+          metadata: {
+            fulfilment: "stock",
+            stockItemId: toObjectIdString(stockItem._id),
+            debitTransactionId: toObjectIdString(debit.transaction._id),
+            reference,
+            idempotencyKey,
+          },
+        },
+        session,
+      );
+
+      const available = await db
+        .collection("pin_stock")
+        .countDocuments(
+          { serviceId: service.id, status: "available" },
+          { session },
+        );
+      await notifyLowStock({
+        db,
+        session,
+        config,
+        serviceId: service.id,
+        serviceName: service.name,
+        availableCount: available,
+        now,
+      });
+
+      return { requestDoc, debit, stockItem };
+    });
+  } catch (error) {
+    if (isDuplicateKeyError(error) || error?.code === "OUT_OF_STOCK") {
+      const raced = await db
+        .collection("service_requests")
+        .findOne({ userId, idempotencyKey });
+      if (raced) {
+        return handleExistingRequest({
+          db,
+          userId,
+          idempotencyKey,
+          logger,
+        });
+      }
+    }
+    throw error;
+  }
+
+  if (emailAdapter && user.email) {
+    await sendEmailSafely({
+      emailAdapter,
+      logger,
+      type: "request_completed",
+      to: user.email,
+      message: buildRequestCompletedEmail({
+        name: user.name,
+        serviceName: service.name,
+        reference,
+        appUrl,
+      }),
+      metadata: { requestId: requestId.toHexString() },
+    });
+  }
+
+  return {
+    outcome: "completed",
+    replay: false,
+    request: reservation.requestDoc,
+  };
+};
+
 export const executeServiceRequest = async ({
   db,
   client,
@@ -628,6 +813,28 @@ export const executeServiceRequest = async ({
   const reference = createServiceRequestReference(requestId);
   const appUrl = config.email?.appUrl || config.appUrl || "http://localhost:3000";
   const now = new Date();
+
+  if (isStockService(service.id)) {
+    return executeStockServiceRequest({
+      db,
+      client,
+      config,
+      logger,
+      emailAdapter,
+      user,
+      userId,
+      service,
+      amount,
+      currency,
+      maskedInputs,
+      sensitiveHashes,
+      requestId,
+      reference,
+      appUrl,
+      idempotencyKey,
+      now,
+    });
+  }
 
   let reservation;
   try {

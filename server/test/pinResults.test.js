@@ -37,12 +37,39 @@ describe("PIN results", () => {
     expect(serviceList.status).toBe(200);
     expect(JSON.stringify(serviceList.body)).not.toContain("costPrice");
 
-    const submitted = await ctx.request
-      .post("/api/services/waec-checker-pin")
-      .set(owner.authHeader)
-      .set("Idempotency-Key", `pin-result-${Date.now()}`)
-      .send({ inputs: { deliveryEmail: "pin-owner@example.test" } });
-    expect(submitted.status).toBe(200);
+    // Stock-fulfilled PIN services now sell from pin_stock. Seed a legacy
+    // pending PIN request directly to verify manual completion still works.
+    const pendingRequestId = new ObjectId();
+    const pendingNow = new Date();
+    const pendingReference = `SRV-${pendingRequestId.toHexString().toUpperCase()}`;
+    await ctx.db.collection("service_requests").insertOne({
+      _id: pendingRequestId,
+      userId: owner.user._id,
+      serviceId: "waec-checker-pin",
+      resultType: "pin",
+      serviceName: "Checker PIN",
+      category: "waec",
+      amount: 3500,
+      currency: "NGN",
+      reference: pendingReference,
+      status: "pending",
+      idempotencyKey: `pin-result-${Date.now()}`,
+      maskedInputs: {
+        deliveryEmail: { encrypted: false, masked: "pi***@example.test" },
+      },
+      sensitiveHashes: {},
+      providerKey: "waec.pin",
+      fulfilment: "manual",
+      createdAt: pendingNow,
+      updatedAt: pendingNow,
+    });
+    const submitted = {
+      status: 200,
+      body: {
+        result: null,
+        requestId: pendingRequestId.toHexString(),
+      },
+    };
     expect(submitted.body.result).toBeNull();
     const requestId = submitted.body.requestId;
 

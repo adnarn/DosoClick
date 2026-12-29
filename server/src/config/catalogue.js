@@ -1,11 +1,19 @@
 import {
   AUTO_SERVICE_IDS,
+  STOCK_SERVICE_IDS,
   getServiceFulfilment,
   isAutoService,
+  isStockService,
 } from "../../../shared/serviceFulfilment.mjs";
 import { getBulkServiceDefinition } from "../../../shared/bulkServices.mjs";
 
-export { AUTO_SERVICE_IDS, getServiceFulfilment, isAutoService };
+export {
+  AUTO_SERVICE_IDS,
+  STOCK_SERVICE_IDS,
+  getServiceFulfilment,
+  isAutoService,
+  isStockService,
+};
 
 export const ROLES = ["user", "staff", "admin"];
 export const ALL_ROLES = ROLES;
@@ -376,9 +384,9 @@ const service = (definition) => {
     ...definition,
     costPrice,
     price: costPrice,
-    // Inverted default: manual unless the id is in AUTO_SERVICE_IDS.
+    // Derived from the shared fulfilment lists: auto, stock, or manual.
     fulfilment: getServiceFulfilment(definition.id),
-    manual: !isAutoService(definition.id),
+    manual: !isAutoService(definition.id) && !isStockService(definition.id),
   };
 };
 

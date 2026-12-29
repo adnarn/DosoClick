@@ -24,6 +24,7 @@ import {
 } from "../email/templates.js";
 import { createRequestNotification } from "../services/notifications.js";
 import { getServiceRequestReference } from "../services/serviceRequests.js";
+import { getStockServiceConfig } from "../services/pinStock.js";
 import { toObjectId, toObjectIdString } from "../utils/ids.js";
 import {
   decryptServiceInputs,
@@ -208,7 +209,7 @@ const standardCompletionResultSchema = z
 
 const pinCompletionResultSchema = z
   .object({
-    serial: z.string().trim().min(1, "Serial is required.").max(200),
+    serial: z.string().trim().max(200).optional(),
     pin: z.string().trim().min(1, "PIN is required.").max(500),
   })
   .strict();
@@ -1063,14 +1064,29 @@ export const createStaffRouter = (deps) => {
         ) {
           throw badRequest(
             "INVALID_PIN_RESULT",
-            "A PIN result requires only a serial and PIN.",
+            "A PIN result requires a PIN (and serial for WAEC services).",
           );
+        }
+        const stockConfig = getStockServiceConfig(currentRequest.serviceId);
+        const requiresSerial = stockConfig
+          ? stockConfig.requiresSerial
+          : String(currentRequest.serviceId || "").startsWith("waec-");
+        const serial = parsedPinResult.data.serial?.trim() || null;
+        const pin = parsedPinResult.data.pin.trim();
+        if (requiresSerial && !serial) {
+          throw badRequest(
+            "INVALID_PIN_RESULT",
+            "A PIN result requires a serial and PIN for this service.",
+          );
+        }
+        if (!pin || (serial && /[\r\n\t]/.test(serial)) || /[\r\n\t]/.test(pin)) {
+          throw badRequest("INVALID_PIN_RESULT", "The PIN result is invalid.");
         }
         safeResult = {
           type: "pin",
           title: "PIN ready",
-          pin: encryptedResultField(parsedPinResult.data.pin),
-          serial: encryptedResultField(parsedPinResult.data.serial),
+          pin: encryptedResultField(pin),
+          ...(serial ? { serial: encryptedResultField(serial) } : {}),
         };
       } else {
         const parsedStandardResult =

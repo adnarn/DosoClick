@@ -27,6 +27,7 @@ const rawEnvSchema = z.object({
   SENSITIVE_INPUT_RETENTION_DAYS: z.coerce.number().int().min(1).default(3),
   UPLOAD_RETENTION_DAYS: z.coerce.number().int().min(1).default(30),
   PIN_RETENTION_DAYS: z.coerce.number().int().min(1).default(90),
+  PIN_STOCK_LOW_THRESHOLD: z.coerce.number().int().min(0).default(5),
   IDENTIFIER_HASH_SECRET: secret("IDENTIFIER_HASH_SECRET"),
   FIELD_ENCRYPTION_KEY: z.string().optional(),
   MONNIFY_API_KEY: z.string().optional(),
@@ -210,6 +211,7 @@ export const loadConfig = (env = process.env) => {
     sensitiveInputRetentionDays: data.SENSITIVE_INPUT_RETENTION_DAYS,
     uploadRetentionDays: data.UPLOAD_RETENTION_DAYS,
     pinRetentionDays: data.PIN_RETENTION_DAYS,
+    pinStockLowThreshold: data.PIN_STOCK_LOW_THRESHOLD,
     identifierHashSecret: data.IDENTIFIER_HASH_SECRET,
     fieldEncryptionKey: data.FIELD_ENCRYPTION_KEY,
     monnify: {

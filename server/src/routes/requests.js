@@ -64,27 +64,29 @@ export const createRequestsRouter = ({ db, config }) => {
         throw notFound("PIN_RESULT_NOT_FOUND", "PIN result not found.");
       }
 
+      const isRevealable = (field) =>
+        Boolean(
+          field &&
+            field.encrypted &&
+            !field.redacted &&
+            field.iv &&
+            field.data &&
+            field.authTag,
+        );
       const pin = request.result?.pin;
       const serial = request.result?.serial;
-      if (
-        !pin?.encrypted ||
-        !serial?.encrypted ||
-        pin.redacted ||
-        serial.redacted ||
-        !pin.iv ||
-        !pin.data ||
-        !pin.authTag ||
-        !serial.iv ||
-        !serial.data ||
-        !serial.authTag
-      ) {
+      // WAEC requires a serial, NECO serial is optional. If a stored serial
+      // exists it must still be revealable alongside the PIN.
+      if (!isRevealable(pin) || (serial && !isRevealable(serial))) {
         throw notFound("PIN_RESULT_EXPIRED", "PIN result is no longer available.");
       }
 
       res.status(200).json({
         success: true,
         pin: decryptValue(pin, config.fieldEncryptionKey),
-        serial: decryptValue(serial, config.fieldEncryptionKey),
+        ...(serial
+          ? { serial: decryptValue(serial, config.fieldEncryptionKey) }
+          : {}),
       });
     }),
   );

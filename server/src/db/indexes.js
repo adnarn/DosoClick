@@ -86,6 +86,18 @@ export const ensureIndexes = async (db) => {
       { userId: 1, idempotencyKey: 1 },
       { unique: true, name: "unique_bulk_submission_idempotency" },
     ),
+    db.collection("pin_stock").createIndex(
+      { keyedHash: 1 },
+      { unique: true, name: "unique_pin_stock_keyed_hash" },
+    ),
+    db.collection("pin_stock").createIndex(
+      { serviceId: 1, status: 1, createdAt: 1 },
+      { name: "pin_stock_service_status_created" },
+    ),
+    db.collection("pin_stock").createIndex(
+      { requestId: 1 },
+      { name: "pin_stock_request" },
+    ),
     db.collection("bulk_submissions").createIndex(
       { userId: 1, createdAt: -1 },
       { name: "bulk_submissions_user_created" },

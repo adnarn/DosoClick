@@ -27,16 +27,20 @@ import {
 
 import {
   AUTO_SERVICE_IDS,
+  STOCK_SERVICE_IDS,
   getServiceFulfilment,
   isAutoService,
+  isStockService,
 } from "../../../shared/serviceFulfilment.mjs";
 import { getBulkServiceDefinition } from "../../../shared/bulkServices.mjs";
 
 export {
   AUTO_SERVICE_IDS,
+  STOCK_SERVICE_IDS,
   getBulkServiceDefinition,
   getServiceFulfilment,
   isAutoService,
+  isStockService,
 };
 
 /**
@@ -998,13 +1002,12 @@ const serviceDefinitions = [
   },
 ];
 
-// Derive fulfilment from the shared allowlist: auto only for AUTO_SERVICE_IDS,
-// manual for every other service.
+// Derive fulfilment from the shared lists: auto, stock, or manual.
 export const services = serviceDefinitions.map((service) => ({
   ...service,
   priceMock: service.costPrice,
   fulfilment: getServiceFulfilment(service.id),
-  manual: !isAutoService(service.id),
+  manual: !isAutoService(service.id) && !isStockService(service.id),
 }));
 
 const SERVICE_BY_ID = new Map(services.map((service) => [service.id, service]));

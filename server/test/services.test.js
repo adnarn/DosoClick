@@ -1,13 +1,19 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { ObjectId } from "mongodb";
 
-import { AUTO_SERVICE_IDS, defaultCatalogue } from "../src/config/catalogue.js";
+import {
+  AUTO_SERVICE_IDS,
+  STOCK_SERVICE_IDS,
+  defaultCatalogue,
+} from "../src/config/catalogue.js";
 import { loadConfig } from "../src/config/env.js";
 import { validateServiceInputs } from "../src/config/serviceValidation.js";
 import {
   AUTO_SERVICE_IDS as CLIENT_AUTO_SERVICE_IDS,
+  STOCK_SERVICE_IDS as CLIENT_STOCK_SERVICE_IDS,
   services as clientCatalogueServices,
 } from "../../client/src/config/services.js";
+import { addSinglePinStockItem } from "../src/services/pinStock.js";
 import {
   PROVIDER_METHODS,
   createProviderAdapter,
@@ -190,11 +196,27 @@ const makeServiceRequestDoc = ({
   ...overrides,
 });
 
+const seedStockItem = async ({ serviceId, pin, serial }) =>
+  addSinglePinStockItem({
+    db: ctx.db,
+    config: ctx.config,
+    actor: { id: new ObjectId(), role: "admin" },
+    serviceId,
+    pin,
+    serial,
+    batch: "test-batch",
+  });
+
 describe("services endpoint", () => {
   it("keeps sensitive delivery inputs out of service lists and receipts", async () => {
     const user = await createAndLogin(ctx, ctx.request, { emailVerified: true });
     await fundWalletDirect(ctx, user.user._id, 5000);
     const deliveryEmail = "delivery-sentinel@example.test";
+    await seedStockItem({
+      serviceId: "waec-checker-pin",
+      pin: `MASK-PIN-${Date.now()}`,
+      serial: `MASK-SERIAL-${Date.now()}`,
+    });
 
     const submitted = await ctx.request
       .post("/api/services/waec-checker-pin")
@@ -1103,7 +1125,7 @@ describe("services endpoint", () => {
 
   it("keeps every non-allowlisted catalogue service manual/pending with one debit and no adapter call, and only allowlisted services call the adapter", async () => {
     const user = await createAndLogin(ctx, ctx.request, { role: "admin", emailVerified: true });
-    await fundWalletDirect(ctx, user.user._id, 100000);
+    await fundWalletDirect(ctx, user.user._id, 300000);
     const providerAdapter = makeSpyAdapter();
     const built = buildApp(ctx, {
       env: {
@@ -1114,8 +1136,20 @@ describe("services endpoint", () => {
     });
 
     for (const service of defaultCatalogue.services) {
+      if (!STOCK_SERVICE_IDS.includes(service.id)) continue;
+      await seedStockItem({
+        serviceId: service.id,
+        pin: `PIN-${service.id}-${Date.now()}`,
+        ...(service.id.startsWith("waec-")
+          ? { serial: `SERIAL-${service.id}-${Date.now()}` }
+          : {}),
+      });
+    }
+
+    for (const service of defaultCatalogue.services) {
       const key = `catalogue-split-${service.id}-${Date.now()}`;
       const isAuto = AUTO_SERVICE_IDS.includes(service.id);
+      const isStock = STOCK_SERVICE_IDS.includes(service.id);
       const callsBefore = totalAdapterCalls(providerAdapter);
       const response = await built.request
         .post(`/api/services/${service.id}`)
@@ -1155,7 +1189,7 @@ describe("services endpoint", () => {
         continue;
       }
 
-      const expectedStatus = isAuto ? "completed" : "pending";
+      const expectedStatus = isAuto || isStock ? "completed" : "pending";
       expect(response.status, service.id).toBe(200);
       expect(response.body.status, service.id).toBe(expectedStatus);
 
@@ -1165,7 +1199,7 @@ describe("services endpoint", () => {
       expect(stored, service.id).toBeTruthy();
       expect(stored.status, service.id).toBe(expectedStatus);
       expect(stored.fulfilment, service.id).toBe(
-        isAuto ? "auto" : "manual",
+        isAuto ? "auto" : isStock ? "stock" : "manual",
       );
       expect(stored.reference, service.id).toBe(
         `SRV-${stored._id.toHexString().toUpperCase()}`,
@@ -1183,11 +1217,20 @@ describe("services endpoint", () => {
         expect(callsAfter, service.id).toBeGreaterThan(callsBefore);
       } else {
         expect(callsAfter, service.id).toBe(callsBefore);
-        expect(stored.result, service.id).toBeUndefined();
-        expect(response.body.result, service.id).toBeNull();
-        expect(response.body.message, service.id).toBe(
-          "Request submitted and awaiting staff/admin fulfilment.",
-        );
+        if (isStock) {
+          expect(response.body.result, service.id).toMatchObject({
+            type: "pin",
+            title: "PIN ready",
+            pin: expect.any(String),
+          });
+          expect(stored.result.pin.encrypted, service.id).toBe(true);
+        } else {
+          expect(stored.result, service.id).toBeUndefined();
+          expect(response.body.result, service.id).toBeNull();
+          expect(response.body.message, service.id).toBe(
+            "Request submitted and awaiting staff/admin fulfilment.",
+          );
+        }
       }
     }
   });
@@ -1255,6 +1298,15 @@ describe("services endpoint", () => {
     expect([...CLIENT_AUTO_SERVICE_IDS].sort()).toEqual(
       [...AUTO_SERVICE_IDS].sort(),
     );
+    expect([...STOCK_SERVICE_IDS].sort()).toEqual([
+      "neco-everify-pin",
+      "neco-token",
+      "waec-checker-pin",
+      "waec-verification-pin",
+    ]);
+    expect([...CLIENT_STOCK_SERVICE_IDS].sort()).toEqual(
+      [...STOCK_SERVICE_IDS].sort(),
+    );
 
     const serverIds = defaultCatalogue.services.map((service) => service.id).sort();
     const clientIds = clientCatalogueServices.map((service) => service.id).sort();
@@ -1280,7 +1332,9 @@ describe("services endpoint", () => {
       }
       const expected = AUTO_SERVICE_IDS.includes(serverService.id)
         ? "auto"
-        : "manual";
+        : STOCK_SERVICE_IDS.includes(serverService.id)
+          ? "stock"
+          : "manual";
       expect(serverService.fulfilment, serverService.id).toBe(expected);
       expect(clientService.fulfilment, serverService.id).toBe(expected);
       expect(serverService.manual, serverService.id).toBe(expected === "manual");
@@ -1343,7 +1397,9 @@ describe("services endpoint", () => {
       expect(contract(clientService), serviceId).toEqual(
         contract(serverService),
       );
-      expect(serverService.fulfilment, serviceId).toBe("manual");
+      expect(serverService.fulfilment, serviceId).toBe(
+        STOCK_SERVICE_IDS.includes(serviceId) ? "stock" : "manual",
+      );
       expect(serverService.sidebarGroup, serviceId).toMatch(/^(Buy PIN|We do it)$/);
       expect(serverService.adminChecklist.length, serviceId).toBeGreaterThanOrEqual(3);
       expect(serverService.adminChecklist.length, serviceId).toBeLessThanOrEqual(6);

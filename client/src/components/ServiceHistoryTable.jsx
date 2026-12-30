@@ -287,6 +287,7 @@ const ServiceHistoryTable = ({ serviceId, refreshKey = 0 }) => {
                     typeof request.maskedInputs === "object"
                       ? Object.entries(request.maskedInputs)
                       : [];
+                  const requestQuantity = Number(request.quantity) || 1;
                   return (
                     <tr key={`${request.reference || "request"}-${index}`}>
                       <td className="whitespace-nowrap px-4 py-4 text-muted">
@@ -310,7 +311,9 @@ const ServiceHistoryTable = ({ serviceId, refreshKey = 0 }) => {
                             : "No input details"}
                         </p>
                         <p className="mt-1 text-xs text-muted">
-                          {formatNaira(request.price)}
+                          {requestQuantity > 1
+                            ? `${requestQuantity} PINs · ${formatNaira(request.price)}`
+                            : formatNaira(request.price)}
                           {request.refundReference
                             ? ` · Refund: ${request.refundReference}`
                             : ""}
@@ -337,7 +340,10 @@ const ServiceHistoryTable = ({ serviceId, refreshKey = 0 }) => {
                         request.status === "completed" &&
                         request.hasResult &&
                         request.reference ? (
-                          <PinResultReveal requestId={request.reference} />
+                          <PinResultReveal
+                            requestId={request.reference}
+                            quantity={requestQuantity}
+                          />
                         ) : (
                           <span aria-label="No actions available">—</span>
                         )}

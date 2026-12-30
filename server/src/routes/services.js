@@ -61,6 +61,8 @@ const serializeUserServiceRequest = (doc) => ({
   message: requestMessage(doc),
   refundReference: doc.refundReference || null,
   price: doc.amount,
+  quantity:
+    doc.quantity || (Array.isArray(doc.result?.pins) ? doc.result.pins.length : 1),
   createdAt: doc.createdAt,
   updatedAt: doc.updatedAt,
   hasResult: Boolean(doc.result || doc.fileReference),
@@ -213,6 +215,7 @@ export const createServicesRouter = (deps) => {
             fileReference: 1,
             refundReference: 1,
             amount: 1,
+            quantity: 1,
             createdAt: 1,
             updatedAt: 1,
           })
@@ -321,6 +324,7 @@ export const createServicesRouter = (deps) => {
         service,
         inputs,
         idempotencyKey,
+        quantity: req.body?.quantity,
       });
 
       if (result.outcome === "pending") {

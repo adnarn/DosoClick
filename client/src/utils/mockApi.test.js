@@ -482,6 +482,114 @@ describe("mock dashboard data", () => {
     );
   });
 
+  it("supports atomic multi-PIN purchases and partial item refunds in mock mode", async () => {
+    resetMockState();
+    const purchased = await mockRequest("/services/waec-checker-pin", {
+      method: "POST",
+      idempotencyKey: "mock-multi-pin-key",
+      body: { inputs: {}, quantity: 2 },
+    });
+    expect(purchased).toMatchObject({
+      success: true,
+      amount: 7000,
+      quantity: 2,
+      balance: DEMO_WALLET.balance - 7000,
+      result: { type: "pin", title: "PIN ready", quantity: 2 },
+    });
+    expect(purchased.result.pins).toHaveLength(2);
+
+    const replay = await mockRequest("/services/waec-checker-pin", {
+      method: "POST",
+      idempotencyKey: "mock-multi-pin-key",
+      body: { inputs: {}, quantity: 2 },
+    });
+    expect(replay.idempotentReplay).toBe(true);
+    expect(replay.balance).toBe(purchased.balance);
+
+    const reveal = await mockRequest(`/requests/${purchased.requestId}/pin`);
+    expect(reveal.pins).toHaveLength(2);
+
+    const list = await mockRequest(
+      "/services/waec-checker-pin/requests?page=1&limit=10",
+    );
+    expect(list.requests).toHaveLength(1);
+    expect(list.requests[0]).toMatchObject({ quantity: 2, price: 7000 });
+
+    const sold = await mockRequest(
+      "/admin/pin-stock?serviceId=waec-checker-pin&status=sold",
+    );
+    expect(sold.items).toHaveLength(2);
+    const [firstItem, secondItem] = sold.items;
+
+    const partial = await mockRequest(
+      `/admin/pin-stock/${firstItem.id}/refund`,
+      {
+        method: "POST",
+        body: { reason: "Faulty first PIN" },
+      },
+    );
+    expect(partial).toMatchObject({
+      success: true,
+      balanceAfter: DEMO_WALLET.balance - 3500,
+      idempotentReplay: false,
+    });
+    const partialReplay = await mockRequest(
+      `/admin/pin-stock/${firstItem.id}/refund`,
+      {
+        method: "POST",
+        body: { reason: "Faulty first PIN" },
+      },
+    );
+    expect(partialReplay).toMatchObject({
+      balanceAfter: DEMO_WALLET.balance - 3500,
+      idempotentReplay: true,
+    });
+
+    const remaining = await mockRequest(`/requests/${purchased.requestId}/pin`);
+    expect(remaining.pins).toEqual([
+      {
+        pin: purchased.result.pins[1].pin,
+        serial: purchased.result.pins[1].serial,
+      },
+    ]);
+    const partialRequests = await mockRequest(
+      "/services/waec-checker-pin/requests?page=1&limit=10",
+    );
+    expect(partialRequests.requests[0].status).toBe("completed");
+    expect(partialRequests.requests[0].quantity).toBe(2);
+
+    const finalRefund = await mockRequest(
+      `/admin/pin-stock/${secondItem.id}/refund`,
+      {
+        method: "POST",
+        body: { reason: "Faulty second PIN" },
+      },
+    );
+    expect(finalRefund).toMatchObject({
+      success: true,
+      balanceAfter: DEMO_WALLET.balance,
+      idempotentReplay: false,
+    });
+    const hidden = await mockRequest(
+      `/requests/${purchased.requestId}/pin`,
+    ).catch((error) => error);
+    expect(hidden.status).toBe(404);
+    const card = await mockRequest(
+      `/requests/${purchased.requestId}/pin-card`,
+    ).catch((error) => error);
+    expect(card.status).toBe(409);
+    expect(card.code).toBe("PIN_CARD_REFUNDED");
+
+    const credits = await mockRequest("/wallet/transactions");
+    const refunds = credits.transactions.filter(
+      (entry) => entry.type === "credit" && entry.reason === "refund",
+    );
+    expect(refunds).toHaveLength(2);
+    expect(
+      refunds.reduce((sum, entry) => sum + entry.amount, 0),
+    ).toBe(7000);
+  });
+
   it("uses only obviously fake reserved-account data in mock mode", async () => {
     resetMockState();
     const empty = await mockRequest("/wallet/account");

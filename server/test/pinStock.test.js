@@ -32,12 +32,15 @@ const resetStock = async () => {
 const addStock = (payload) =>
   ctx.request.post("/api/admin/pin-stock").set(admin.authHeader).send(payload);
 
-const buyService = (buyer, serviceId, key, inputs) =>
+const buyService = (buyer, serviceId, key, inputs, quantity) =>
   ctx.request
     .post(`/api/services/${serviceId}`)
     .set(buyer.authHeader)
     .set("Idempotency-Key", key)
-    .send({ inputs });
+    .send({
+      inputs,
+      ...(quantity === undefined ? {} : { quantity }),
+    });
 
 const createBuyer = async (balance = 10000, label = "buyer") => {
   buyerSequence += 1;
@@ -1141,6 +1144,511 @@ describe("PIN stock fulfilment", () => {
       .set(necoBuyer.authHeader);
     expect(necoReveal.status).toBe(200);
     expect(necoReveal.body).toEqual({ success: true, pin: manualNecoPin });
+  }, 30000);
+
+  it("sells multiple PINs atomically for every stock service with pricing, reveal, replay and history parity", async () => {
+    await resetStock();
+    const buyer = await createBuyer(200000, "multi");
+    const services = [
+      {
+        id: "waec-checker-pin",
+        unitPrice: 3500,
+        requiresSerial: true,
+      },
+      {
+        id: "waec-verification-pin",
+        unitPrice: 5000,
+        requiresSerial: true,
+      },
+      {
+        id: "neco-token",
+        unitPrice: 3000,
+        requiresSerial: false,
+      },
+      {
+        id: "neco-everify-pin",
+        unitPrice: 4500,
+        requiresSerial: false,
+      },
+    ];
+
+    let cumulativeSpent = 0;
+    for (const [serviceIndex, item] of services.entries()) {
+      const seeded = [];
+      for (let index = 0; index < 2; index += 1) {
+        const pin = secret(`MULTI-${serviceIndex}-PIN-${index}`);
+        const serial = item.requiresSerial
+          ? secret(`MULTI-${serviceIndex}-SERIAL-${index}`)
+          : undefined;
+        const added = await addStock({
+          serviceId: item.id,
+          pin,
+          ...(serial ? { serial } : {}),
+        });
+        expect(added.status, `${item.id} stock`).toBe(201);
+        seeded.push({
+          pin,
+          ...(serial ? { serial } : {}),
+          stockId: added.body.item.id,
+        });
+      }
+
+      const key = `multi-${item.id}-${Date.now()}`;
+      const purchased = await buyService(buyer, item.id, key, {}, 2);
+      expect(purchased.status, item.id).toBe(200);
+      const expectedAmount = item.unitPrice * 2;
+      cumulativeSpent += expectedAmount;
+      expect(purchased.body).toMatchObject({
+        success: true,
+        status: "completed",
+        serviceId: item.id,
+        amount: expectedAmount,
+        quantity: 2,
+        balance: 200000 - cumulativeSpent,
+        result: {
+          type: "pin",
+          title: "PIN ready",
+          quantity: 2,
+        },
+      });
+      expect(purchased.body.result.pins).toHaveLength(2);
+      const byPin = new Map(
+        purchased.body.result.pins.map((entry) => [entry.pin, entry]),
+      );
+      expect(new Set(byPin.keys())).toEqual(
+        new Set(seeded.map((entry) => entry.pin)),
+      );
+      for (const entry of seeded) {
+        expect(byPin.get(entry.pin)).toEqual({
+          pin: entry.pin,
+          ...(entry.serial ? { serial: entry.serial } : {}),
+        });
+      }
+
+      const requestDoc = await ctx.db
+        .collection("service_requests")
+        .findOne({ _id: new ObjectId(purchased.body.requestId) });
+      expect(requestDoc).toMatchObject({
+        status: "completed",
+        serviceId: item.id,
+        amount: expectedAmount,
+        unitPrice: item.unitPrice,
+        quantity: 2,
+        result: {
+          type: "pin",
+          title: "PIN ready",
+          quantity: 2,
+        },
+      });
+      expect(requestDoc.stockItemId).toBeTruthy();
+      expect(requestDoc.stockItemIds).toHaveLength(2);
+      expect(requestDoc.stockItemIds.map(String)).toEqual(
+        expect.arrayContaining(seeded.map((entry) => entry.stockId)),
+      );
+      expect(requestDoc.result.pins).toHaveLength(2);
+      for (const entry of requestDoc.result.pins) {
+        expect(entry.pin.encrypted).toBe(true);
+        expect(typeof entry.stockItemId).toBe("string");
+        if (item.requiresSerial) {
+          expect(entry.serial.encrypted).toBe(true);
+        } else {
+          expect(entry.serial).toBeUndefined();
+        }
+      }
+      const storedText = JSON.stringify(requestDoc);
+      for (const entry of seeded) {
+        expect(storedText).not.toContain(entry.pin);
+        if (entry.serial) expect(storedText).not.toContain(entry.serial);
+      }
+
+      const soldStock = await ctx.db
+        .collection("pin_stock")
+        .find({ requestId: new ObjectId(purchased.body.requestId) })
+        .toArray();
+      expect(soldStock).toHaveLength(2);
+      expect(soldStock.every((entry) => entry.status === "sold")).toBe(true);
+
+      const reveal = await ctx.request
+        .get(`/api/services/${item.id}/requests`)
+        .set(buyer.authHeader);
+      expect(reveal.status).toBe(200);
+      expect(reveal.body.requests[0]).toMatchObject({
+        status: "completed",
+        price: expectedAmount,
+        quantity: 2,
+      });
+      const history = await ctx.request
+        .get("/api/services/history")
+        .set(buyer.authHeader);
+      const historyEntry = history.body.entries.find(
+        (entry) => entry.reference === purchased.body.reference,
+      );
+      expect(historyEntry).toMatchObject({
+        serviceId: item.id,
+        amount: expectedAmount,
+        quantity: 2,
+      });
+
+      const revealed = await ctx.request
+        .get(`/api/requests/${purchased.body.requestId}/pin`)
+        .set(buyer.authHeader);
+      expect(revealed.status, item.id).toBe(200);
+      expect(revealed.body.pins).toHaveLength(2);
+      expect(new Set(revealed.body.pins.map((entry) => entry.pin))).toEqual(
+        new Set(seeded.map((entry) => entry.pin)),
+      );
+
+      const replay = await buyService(buyer, item.id, key, {}, 2);
+      expect(replay.status).toBe(200);
+      expect(replay.body.idempotentReplay).toBe(true);
+      expect(replay.body.requestId).toBe(purchased.body.requestId);
+      expect(replay.body.balance).toBe(purchased.body.balance);
+      expect(replay.body.result).toEqual(purchased.body.result);
+    }
+
+    const transactions = await ctx.db
+      .collection("transactions")
+      .find({ userId: buyer.user._id, type: "debit" })
+      .toArray();
+    expect(transactions).toHaveLength(services.length);
+    expect(
+      transactions.reduce((sum, entry) => sum + entry.amountKobo, 0),
+    ).toBe(cumulativeSpent * 100);
+    expect(transactions.every((entry) => entry.metadata?.quantity === 2)).toBe(
+      true,
+    );
+    expect(
+      (
+        await ctx.db
+          .collection("wallets")
+          .findOne({ userId: buyer.user._id })
+      ).balanceKobo,
+    ).toBe((200000 - cumulativeSpent) * 100);
+    const storedLogs = JSON.stringify(ctx.logs);
+    for (const value of rawSecrets) {
+      expect(storedLogs).not.toContain(value);
+    }
+  }, 60000);
+
+  it("rejects invalid quantities and rolls back stock when a multi-PIN purchase cannot be fulfilled", async () => {
+    await resetStock();
+    const buyer = await createBuyer(50000, "invalid-qty");
+    const invalidQuantities = [0, -1, 1.5, 21, "2.5", "abc", true, ""];
+    for (const [index, quantity] of invalidQuantities.entries()) {
+      const response = await buyService(
+        buyer,
+        "waec-checker-pin",
+        `invalid-qty-${index}-${Date.now()}`,
+        {},
+        quantity,
+      );
+      expect(response.status, String(quantity)).toBe(422);
+      expect(response.body.error.code).toBe("VALIDATION_ERROR");
+      expect(response.body.error.details.fields.quantity).toMatch(
+        /whole number between 1 and 20/i,
+      );
+    }
+    expect(
+      await ctx.db
+        .collection("transactions")
+        .countDocuments({ userId: buyer.user._id, type: "debit" }),
+    ).toBe(0);
+    expect(
+      await ctx.db
+        .collection("service_requests")
+        .countDocuments({ userId: buyer.user._id }),
+    ).toBe(0);
+
+    for (let index = 0; index < 2; index += 1) {
+      const added = await addStock({
+        serviceId: "waec-checker-pin",
+        pin: secret(`ROLLBACK-PIN-${index}`),
+        serial: secret(`ROLLBACK-SERIAL-${index}`),
+      });
+      expect(added.status).toBe(201);
+    }
+
+    const tooMany = await buyService(
+      buyer,
+      "waec-checker-pin",
+      `too-many-${Date.now()}`,
+      {},
+      3,
+    );
+    expect(tooMany.status).toBe(409);
+    expect(tooMany.body.error.code).toBe("OUT_OF_STOCK");
+    expect(tooMany.body.error.message).toMatch(/no charge was made/i);
+    expect(
+      await ctx.db
+        .collection("transactions")
+        .countDocuments({ userId: buyer.user._id, type: "debit" }),
+    ).toBe(0);
+    expect(
+      await ctx.db
+        .collection("service_requests")
+        .countDocuments({ userId: buyer.user._id }),
+    ).toBe(0);
+    expect(
+      await ctx.db.collection("pin_stock").countDocuments({
+        serviceId: "waec-checker-pin",
+        status: "available",
+      }),
+    ).toBe(2);
+
+    const lowBalanceBuyer = await createBuyer(4000, "low-multi");
+    const insufficient = await buyService(
+      lowBalanceBuyer,
+      "waec-checker-pin",
+      `insufficient-multi-${Date.now()}`,
+      {},
+      2,
+    );
+    expect(insufficient.status).toBe(402);
+    expect(insufficient.body.error.code).toBe("INSUFFICIENT_BALANCE");
+    expect(
+      await ctx.db.collection("pin_stock").countDocuments({
+        serviceId: "waec-checker-pin",
+        status: "available",
+      }),
+    ).toBe(2);
+    expect(
+      await ctx.db
+        .collection("service_requests")
+        .countDocuments({ userId: lowBalanceBuyer.user._id }),
+    ).toBe(0);
+    expect(
+      (
+        await ctx.db
+          .collection("wallets")
+          .findOne({ userId: lowBalanceBuyer.user._id })
+      ).balanceKobo,
+    ).toBe(400000);
+  }, 30000);
+
+  it("replaces and refunds individual PINs in a multi-PIN purchase without over-refunding", async () => {
+    await resetStock();
+    const buyer = await createBuyer(20000, "multi-refund");
+    const seeded = [];
+    for (let index = 0; index < 3; index += 1) {
+      const pin = secret(`MULTI-REFUND-PIN-${index}`);
+      const serial = secret(`MULTI-REFUND-SERIAL-${index}`);
+      const added = await addStock({
+        serviceId: "waec-checker-pin",
+        pin,
+        serial,
+      });
+      expect(added.status).toBe(201);
+      seeded.push({ pin, serial, stockId: added.body.item.id });
+    }
+
+    const bought = await buyService(
+      buyer,
+      "waec-checker-pin",
+      `multi-refund-${Date.now()}`,
+      {},
+      2,
+    );
+    expect(bought.status).toBe(200);
+    expect(bought.body.amount).toBe(7000);
+    expect(bought.body.balance).toBe(13000);
+    const requestId = bought.body.requestId;
+    const requestBefore = await ctx.db
+      .collection("service_requests")
+      .findOne({ _id: new ObjectId(requestId) });
+    const [firstItemId, secondItemId] = requestBefore.stockItemIds.map(String);
+    expect(new Set([firstItemId, secondItemId])).toEqual(
+      new Set([seeded[0].stockId, seeded[1].stockId]),
+    );
+
+    const replaced = await ctx.request
+      .post(`/api/admin/pin-stock/${firstItemId}/replace`)
+      .set(admin.authHeader)
+      .send({ reason: "Faulty first PIN" });
+    expect(replaced.status).toBe(200);
+    expect(replaced.body.replacement.id).toBe(seeded[2].stockId);
+    const afterReplace = await ctx.db
+      .collection("service_requests")
+      .findOne({ _id: new ObjectId(requestId) });
+    expect(afterReplace.stockItemId.toString()).toBe(seeded[2].stockId);
+    expect(afterReplace.stockItemIds.map(String)).toEqual([
+      seeded[2].stockId,
+      secondItemId,
+    ]);
+    expect(afterReplace.result.pins).toHaveLength(2);
+    expect(
+      decryptValue(
+        afterReplace.result.pins[0].pin,
+        ctx.config.fieldEncryptionKey,
+      ),
+    ).toBe(seeded[2].pin);
+    expect(
+      decryptValue(
+        afterReplace.result.pins[1].pin,
+        ctx.config.fieldEncryptionKey,
+      ),
+    ).toBe(seeded[1].pin);
+    expect(afterReplace.result.pins[0].stockItemId).toBe(seeded[2].stockId);
+    expect(afterReplace.result.pins[1].stockItemId).toBe(secondItemId);
+
+    const partial = await ctx.request
+      .post(`/api/admin/pin-stock/${secondItemId}/refund`)
+      .set(admin.authHeader)
+      .send({ reason: "Faulty second PIN" });
+    expect(partial.status).toBe(200);
+    expect(partial.body.idempotentReplay).toBe(false);
+    expect(partial.body.refundReference).toBeTruthy();
+    expect(partial.body.balanceAfter).toBe(16500);
+    const afterPartial = await ctx.db
+      .collection("service_requests")
+      .findOne({ _id: new ObjectId(requestId) });
+    expect(afterPartial.status).toBe("completed");
+    expect(afterPartial.refundedAmount).toBe(3500);
+    expect(afterPartial.result.pins[0].refunded).not.toBe(true);
+    expect(afterPartial.result.pins[1]).toMatchObject({
+      refunded: true,
+      refundReference: partial.body.refundReference,
+    });
+
+    const revealPartial = await ctx.request
+      .get(`/api/requests/${requestId}/pin`)
+      .set(buyer.authHeader);
+    expect(revealPartial.status).toBe(200);
+    expect(revealPartial.body).toEqual({
+      success: true,
+      pins: [{ pin: seeded[2].pin, serial: seeded[2].serial }],
+    });
+
+    const partialReplay = await ctx.request
+      .post(`/api/admin/pin-stock/${secondItemId}/refund`)
+      .set(admin.authHeader)
+      .send({ reason: "Faulty second PIN" });
+    expect(partialReplay.status).toBe(200);
+    expect(partialReplay.body.idempotentReplay).toBe(true);
+    expect(partialReplay.body.refundReference).toBe(partial.body.refundReference);
+    expect(partialReplay.body.balanceAfter).toBe(16500);
+
+    const remaining = await ctx.request
+      .post(`/api/admin/pin-stock/${seeded[2].stockId}/refund`)
+      .set(admin.authHeader)
+      .send({ reason: "Replacement also faulty" });
+    expect(remaining.status).toBe(200);
+    expect(remaining.body.idempotentReplay).toBe(false);
+    expect(remaining.body.balanceAfter).toBe(20000);
+    const afterAll = await ctx.db
+      .collection("service_requests")
+      .findOne({ _id: new ObjectId(requestId) });
+    expect(afterAll.status).toBe("refunded");
+    expect(afterAll.refundedAmount).toBe(7000);
+    expect(afterAll.result.pins.every((entry) => entry.refunded)).toBe(true);
+    const revealAll = await ctx.request
+      .get(`/api/requests/${requestId}/pin`)
+      .set(buyer.authHeader);
+    expect(revealAll.status).toBe(404);
+    const cardAll = await ctx.request
+      .get(`/api/requests/${requestId}/pin-card`)
+      .set(buyer.authHeader);
+    expect(cardAll.status).toBe(409);
+    expect(cardAll.body.error.code).toBe("PIN_CARD_REFUNDED");
+    const credits = await ctx.db
+      .collection("transactions")
+      .find({
+        userId: buyer.user._id,
+        type: "credit",
+        reason: "refund",
+      })
+      .toArray();
+    expect(credits).toHaveLength(2);
+    expect(
+      credits.reduce((sum, entry) => sum + entry.amountKobo, 0),
+    ).toBe(700000);
+    expect(
+      (
+        await ctx.db
+          .collection("wallets")
+          .findOne({ userId: buyer.user._id })
+      ).balanceKobo,
+    ).toBe(2000000);
+    expect(
+      await ctx.db.collection("audit_logs").findOne({
+        action: "admin.pin_stock.refunded",
+        "metadata.stockItemId": secondItemId,
+      }),
+    ).toMatchObject({
+      metadata: {
+        partial: true,
+        reason: "Faulty second PIN",
+      },
+    });
+    expect(
+      await ctx.db.collection("audit_logs").findOne({
+        action: "admin.pin_stock.refunded",
+        "metadata.stockItemId": seeded[2].stockId,
+      }),
+    ).toMatchObject({
+      metadata: {
+        partial: false,
+        reason: "Replacement also faulty",
+      },
+    });
+
+    // A whole-request admin refund after a partial item refund only returns
+    // the remaining balance for the request.
+    const extra = [];
+    for (let index = 0; index < 2; index += 1) {
+      const pin = secret(`MULTI-REMAINDER-PIN-${index}`);
+      const serial = secret(`MULTI-REMAINDER-SERIAL-${index}`);
+      const added = await addStock({
+        serviceId: "waec-checker-pin",
+        pin,
+        serial,
+      });
+      expect(added.status).toBe(201);
+      extra.push({ pin, serial, stockId: added.body.item.id });
+    }
+    const buyer2 = await createBuyer(20000, "multi-remainder");
+    const secondBuy = await buyService(
+      buyer2,
+      "waec-checker-pin",
+      `multi-remainder-${Date.now()}`,
+      {},
+      2,
+    );
+    expect(secondBuy.status).toBe(200);
+    expect(secondBuy.body.balance).toBe(13000);
+    const secondRequest = await ctx.db
+      .collection("service_requests")
+      .findOne({ _id: new ObjectId(secondBuy.body.requestId) });
+    const partialSecond = await ctx.request
+      .post(
+        `/api/admin/pin-stock/${secondRequest.stockItemIds[0].toString()}/refund`,
+      )
+      .set(admin.authHeader)
+      .send({ reason: "One bad PIN" });
+    expect(partialSecond.status).toBe(200);
+    expect(partialSecond.body.balanceAfter).toBe(16500);
+    const wholeRefund = await ctx.request
+      .post(`/api/admin/service-requests/${secondBuy.body.requestId}/refund`)
+      .set(admin.authHeader)
+      .send({ reason: "Refund the rest" });
+    expect(wholeRefund.status).toBe(200);
+    expect(wholeRefund.body.balanceAfter).toBe(20000);
+    const secondCredits = await ctx.db
+      .collection("transactions")
+      .find({
+        userId: buyer2.user._id,
+        type: "credit",
+        reason: "refund",
+      })
+      .toArray();
+    expect(secondCredits).toHaveLength(2);
+    expect(
+      secondCredits.reduce((sum, entry) => sum + entry.amountKobo, 0),
+    ).toBe(700000);
+    const secondFinal = await ctx.db
+      .collection("service_requests")
+      .findOne({ _id: new ObjectId(secondBuy.body.requestId) });
+    expect(secondFinal.status).toBe("refunded");
+    expect(secondFinal.refundedAmount).toBe(7000);
   }, 30000);
 
   it("never writes raw PINs or serials into logs, audit, notifications or stored records", async () => {

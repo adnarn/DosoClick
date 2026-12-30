@@ -84,4 +84,51 @@ describe("PIN service history", () => {
       URL.revokeObjectURL = originalRevokeObjectURL;
     }
   });
+
+  it("shows the PIN count and reveals all PINs for a multi-PIN request", async () => {
+    state.get.mockImplementation(async (path) => {
+      if (path.startsWith("/services/waec-checker-pin/requests?")) {
+        return {
+          requests: [
+            {
+              reference: "PIN-REF-MULTI",
+              serviceName: "Checker PIN",
+              status: "completed",
+              maskedInputs: {},
+              message: "PIN ready",
+              price: 10500,
+              quantity: 3,
+              hasResult: true,
+              createdAt: "2026-01-05T09:00:00.000Z",
+            },
+          ],
+          pagination: { page: 1, limit: 10, total: 1, totalPages: 1 },
+        };
+      }
+      if (path === "/requests/PIN-REF-MULTI/pin") {
+        return {
+          success: true,
+          pins: [
+            { pin: "HISTORY-PIN-1", serial: "HISTORY-SERIAL-1" },
+            { pin: "HISTORY-PIN-2", serial: "HISTORY-SERIAL-2" },
+            { pin: "HISTORY-PIN-3", serial: "HISTORY-SERIAL-3" },
+          ],
+        };
+      }
+      throw new Error(`Unexpected API path: ${path}`);
+    });
+
+    render(<ServiceHistoryTable serviceId="waec-checker-pin" />);
+
+    expect(await screen.findByText("PIN ready")).toBeTruthy();
+    const row = screen.getByText("PIN ready").closest("tr");
+    expect(row.textContent).toContain("3 PINs");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Reveal PINs" }),
+    );
+    expect(await screen.findByText("HISTORY-PIN-1")).toBeTruthy();
+    expect(screen.getByText("HISTORY-PIN-2")).toBeTruthy();
+    expect(screen.getByText("HISTORY-PIN-3")).toBeTruthy();
+    expect(screen.getByText("HISTORY-SERIAL-3")).toBeTruthy();
+  });
 });

@@ -88,14 +88,16 @@ const fitMonospaceSize = (doc, text, maxWidth, startSize = 24, minSize = 11) => 
 };
 
 /**
- * Generate a one-page PIN card PDF in memory. The returned Buffer is never
- * written to disk by this module.
+ * Generate an in-memory PIN card PDF. Single PIN requests produce one page;
+ * multi-PIN requests produce one card page per PIN. The returned Buffer is
+ * never written to disk by this module.
  */
 export const createPinCardPdf = ({
   brandName = "DosaClick",
   product,
-  pin,
+  pin = null,
   serial = null,
+  pins = null,
   reference,
   date,
 }) =>
@@ -114,7 +116,10 @@ export const createPinCardPdf = ({
     doc.on("end", () => resolve(Buffer.concat(chunks)));
     doc.on("error", reject);
 
-    try {
+    const cards =
+      Array.isArray(pins) && pins.length > 0 ? pins : [{ pin, serial }];
+
+    const drawCard = (card, cardIndex) => {
       const margin = 42;
       const cardX = margin;
       const cardY = margin;
@@ -147,6 +152,17 @@ export const createPinCardPdf = ({
           width: contentWidth,
           characterSpacing: 1.2,
         });
+      if (cards.length > 1) {
+        doc.text(
+          `Card ${cardIndex + 1} of ${cards.length}`,
+          contentX,
+          y,
+          {
+            width: contentWidth,
+            align: "right",
+          },
+        );
+      }
       y = doc.y + 8;
 
       doc
@@ -191,10 +207,10 @@ export const createPinCardPdf = ({
         y += boxHeight + 12;
       };
 
-      if (serial) {
-        drawValueBox("Serial", serial);
+      if (card.serial) {
+        drawValueBox("Serial", card.serial);
       }
-      drawValueBox(product.credentialLabel, pin);
+      drawValueBox(product.credentialLabel, card.pin);
 
       y += 4;
       doc
@@ -247,7 +263,13 @@ export const createPinCardPdf = ({
           width: contentWidth,
           lineGap: 2,
         });
+    };
 
+    try {
+      cards.forEach((card, index) => {
+        if (index > 0) doc.addPage();
+        drawCard(card, index);
+      });
       doc.end();
     } catch (error) {
       reject(error);

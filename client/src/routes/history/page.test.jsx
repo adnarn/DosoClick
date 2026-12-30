@@ -57,4 +57,47 @@ describe("HistoryPage", () => {
     expect(document.body.textContent).toContain("12*******01");
     expect(document.body.textContent).not.toContain("SHOULD-NOT-RENDER");
   });
+
+  it("displays the PIN quantity for multi-PIN history entries", async () => {
+    const api = {
+      loading: false,
+      error: null,
+      mockMode: false,
+      apiConfigured: true,
+      get: vi.fn().mockResolvedValue({
+        entries: [
+          {
+            id: "req-multi",
+            serviceId: "waec-checker-pin",
+            serviceName: "Checker PIN",
+            category: "waec",
+            amount: 10500,
+            quantity: 3,
+            currency: "NGN",
+            status: "completed",
+            reference: "SRV-PIN-MULTI",
+            maskedInputs: {},
+            createdAt: "2026-01-05T09:00:00.000Z",
+          },
+        ],
+      }),
+      post: vi.fn(),
+      put: vi.fn(),
+      patch: vi.fn(),
+      del: vi.fn(),
+    };
+
+    render(
+      <ApiContext.Provider value={api}>
+        <MemoryRouter>
+          <HistoryPage />
+        </MemoryRouter>
+      </ApiContext.Provider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Checker PIN")).toBeTruthy();
+    });
+    expect(screen.getByText("3 PINs")).toBeTruthy();
+  });
 });

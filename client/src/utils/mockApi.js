@@ -5,6 +5,7 @@
  */
 
 import {
+  MAX_PIN_PURCHASE_QUANTITY,
   NIMC_DISABLED_REASON,
   STOCK_SERVICE_IDS,
   getBulkServiceDefinition,
@@ -12,6 +13,7 @@ import {
   isNimcService,
   isServiceAvailable,
   isStockService,
+  parsePinPurchaseQuantity,
   services,
 } from "@/config/services";
 import { validateServiceInputs, hasValidationErrors } from "@/config/serviceValidation";
@@ -158,43 +160,54 @@ const escapeMockPdfText = (value) =>
 
 const buildMockPinCardPdf = ({
   product,
-  pin,
-  serial,
+  pin = null,
+  serial = null,
+  pins = null,
   reference,
   date,
 }) => {
-  const lines = [
-    MOCK_BRAND_NAME,
-    "PIN CARD",
-    product.productName,
-    ...(serial ? [`SERIAL: ${serial}`] : []),
-    `${String(product.credentialLabel).toUpperCase()}: ${pin}`,
-    "",
-    "How to use this card",
-    ...product.steps.map((step, index) => `${index + 1}. ${step}`),
-    "",
-    `Reference: ${reference}`,
-    `Date: ${String(date || "").slice(0, 10)}`,
-    "",
-    `Issued by the relevant examination body. ${MOCK_BRAND_NAME} is a distributor and is not responsible for examinations or results. Keep this card private.`,
-  ];
-  const content = [
-    "BT",
-    "/F1 12 Tf",
-    "50 760 Td",
-    "18 TL",
-    ...lines.flatMap((line) => [
-      `(${escapeMockPdfText(line)}) Tj T*`,
-    ]),
-    "ET",
-  ].join("\n");
+  const cards =
+    Array.isArray(pins) && pins.length > 0 ? pins : [{ pin, serial }];
+  const pageIds = cards.map((_, index) => 4 + index * 2);
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
-    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+    `<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(" ")}] /Count ${cards.length} >>`,
     "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
-    `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
   ];
+  cards.forEach((card, index) => {
+    const lines = [
+      MOCK_BRAND_NAME,
+      "PIN CARD",
+      ...(cards.length > 1 ? [`CARD ${index + 1} OF ${cards.length}`] : []),
+      product.productName,
+      ...(card.serial ? [`SERIAL: ${card.serial}`] : []),
+      `${String(product.credentialLabel).toUpperCase()}: ${card.pin}`,
+      "",
+      "How to use this card",
+      ...product.steps.map((step, stepIndex) => `${stepIndex + 1}. ${step}`),
+      "",
+      `Reference: ${reference}`,
+      `Date: ${String(date || "").slice(0, 10)}`,
+      "",
+      `Issued by the relevant examination body. ${MOCK_BRAND_NAME} is a distributor and is not responsible for examinations or results. Keep this card private.`,
+    ];
+    const content = [
+      "BT",
+      "/F1 12 Tf",
+      "50 760 Td",
+      "18 TL",
+      ...lines.flatMap((line) => [
+        `(${escapeMockPdfText(line)}) Tj T*`,
+      ]),
+      "ET",
+    ].join("\n");
+    const pageId = 4 + index * 2;
+    const contentId = pageId + 1;
+    objects[pageId - 1] =
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents ${contentId} 0 R >>`;
+    objects[contentId - 1] =
+      `<< /Length ${content.length} >>\nstream\n${content}\nendstream`;
+  });
   let pdf = "%PDF-1.4\n";
   const offsets = [0];
   objects.forEach((object, index) => {
@@ -2072,6 +2085,9 @@ export async function mockRequest(endpoint, options = {}) {
       success: true,
       entries: mockHistory.map(({ result, ...item }) => ({
         ...item,
+        quantity:
+          item.quantity ||
+          (Array.isArray(result?.pins) ? result.pins.length : 1),
         hasResult: Boolean(result || item.fileReference),
       })),
     };
@@ -2083,18 +2099,32 @@ export async function mockRequest(endpoint, options = {}) {
     const entry = mockHistory.find(
       (item) => item.id === identifier || item.reference === identifier,
     );
+    const pins = Array.isArray(entry?.result?.pins)
+      ? entry.result.pins
+          .filter((item) => !item?.refunded)
+          .filter((item) => typeof item?.pin === "string" && item.pin)
+          .map((item) => ({
+            pin: item.pin,
+            ...(typeof item.serial === "string" && item.serial
+              ? { serial: item.serial }
+              : {}),
+          }))
+      : null;
     if (
       !entry ||
       entry.status !== "completed" ||
       entry.result?.type !== "pin" ||
-      typeof entry.result?.pin !== "string" ||
-      !entry.result.pin
+      ((!pins || pins.length === 0) &&
+        (typeof entry.result?.pin !== "string" || !entry.result.pin))
     ) {
       throw new ApiError({
         status: 404,
         code: "PIN_RESULT_NOT_FOUND",
         message: "PIN result not found.",
       });
+    }
+    if (pins && pins.length > 0) {
+      return { success: true, pins };
     }
     const payload = { success: true, pin: entry.result.pin };
     if (typeof entry.result.serial === "string" && entry.result.serial) {
@@ -2133,11 +2163,14 @@ export async function mockRequest(endpoint, options = {}) {
       });
     }
     const product = MOCK_PIN_CARD_PRODUCTS[entry.serviceId];
+    const resultPins = Array.isArray(entry.result?.pins)
+      ? entry.result.pins
+      : null;
+    const singlePin = typeof entry.result?.pin === "string" && entry.result.pin;
     if (
       !product ||
       entry.result?.type !== "pin" ||
-      typeof entry.result?.pin !== "string" ||
-      !entry.result.pin
+      ((!resultPins || resultPins.length === 0) && !singlePin)
     ) {
       throw new ApiError({
         status: 404,
@@ -2145,11 +2178,20 @@ export async function mockRequest(endpoint, options = {}) {
         message: "A PIN card is not available for this request.",
       });
     }
-    if (
-      entry.result?.redacted ||
-      entry.result?.pin === "[REDACTED]" ||
-      entry.result?.serial === "[REDACTED]"
-    ) {
+    const hasRedacted = resultPins
+      ? resultPins.some(
+          (item) =>
+            item?.pin?.redacted ||
+            item?.serial?.redacted ||
+            item?.pin === "[REDACTED]" ||
+            item?.serial === "[REDACTED]",
+        )
+      : entry.result?.redacted ||
+        entry.result?.pin === "[REDACTED]" ||
+        entry.result?.serial === "[REDACTED]" ||
+        entry.result?.pin?.redacted ||
+        entry.result?.serial?.redacted;
+    if (hasRedacted) {
       throw new ApiError({
         status: 410,
         code: "PIN_CARD_REDACTED",
@@ -2157,13 +2199,27 @@ export async function mockRequest(endpoint, options = {}) {
           "PIN details were redacted by the retention policy and can no longer be included on a card.",
       });
     }
+    const activePins = resultPins
+      ? resultPins.filter((item) => item && !item.refunded)
+      : null;
+    if (resultPins && activePins.length === 0) {
+      throw new ApiError({
+        status: 410,
+        code: "PIN_CARD_EXPIRED",
+        message: "PIN details are no longer available for this card.",
+      });
+    }
     const pdf = buildMockPinCardPdf({
       product,
-      pin: entry.result.pin,
-      serial:
-        typeof entry.result.serial === "string" && entry.result.serial
-          ? entry.result.serial
-          : null,
+      ...(activePins
+        ? { pins: activePins }
+        : {
+            pin: entry.result.pin,
+            serial:
+              typeof entry.result.serial === "string" && entry.result.serial
+                ? entry.result.serial
+                : null,
+          }),
       reference: entry.reference || entry.id,
       date: entry.completedAt || entry.createdAt || new Date().toISOString(),
     });
@@ -2214,6 +2270,11 @@ export async function mockRequest(endpoint, options = {}) {
         message: entry.message || null,
         refundReference: entry.refundReference || null,
         price: entry.amount,
+        quantity:
+          entry.quantity ||
+          (Array.isArray(entry.result?.pins)
+            ? entry.result.pins.length
+            : 1),
         createdAt: entry.createdAt,
         updatedAt: entry.updatedAt || entry.createdAt,
         hasResult: Boolean(entry.result || entry.fileReference),
@@ -2289,19 +2350,40 @@ export async function mockRequest(endpoint, options = {}) {
       });
     }
 
-    const amount = Number(service.priceMock) || 0;
     const stockService = isStockService(service.id);
-    let reservedStockItem = null;
+    const quantity = stockService
+      ? parsePinPurchaseQuantity(payload.quantity)
+      : 1;
+    if (!quantity) {
+      throw new ApiError({
+        status: 422,
+        code: "VALIDATION_ERROR",
+        message: "Please check the submitted details.",
+        details: {
+          fields: {
+            quantity: `Quantity must be a whole number between 1 and ${MAX_PIN_PURCHASE_QUANTITY}.`,
+          },
+        },
+      });
+    }
+
+    const unitPrice = Number(service.priceMock) || 0;
+    const amount = unitPrice * quantity;
+    let reservedStockItems = [];
     if (stockService) {
-      reservedStockItem =
-        mockPinStock.find(
+      reservedStockItems = mockPinStock
+        .filter(
           (item) => item.serviceId === service.id && item.status === "available",
-        ) || null;
-      if (!reservedStockItem) {
+        )
+        .slice(0, quantity);
+      if (reservedStockItems.length < quantity) {
         throw new ApiError({
           status: 409,
           code: "OUT_OF_STOCK",
-          message: "This PIN is currently out of stock. No charge was made.",
+          message:
+            quantity > 1
+              ? "Not enough PINs are available: this PIN is currently out of stock in the requested quantity. No charge was made."
+              : "This PIN is currently out of stock. No charge was made.",
         });
       }
     }
@@ -2325,19 +2407,30 @@ export async function mockRequest(endpoint, options = {}) {
     let providerResult = null;
     let stockResult = null;
 
-    if (stockService && reservedStockItem) {
-      reservedStockItem.status = "sold";
-      reservedStockItem.requestId = requestId;
-      reservedStockItem.soldAt = now;
-      reservedStockItem.updatedAt = now;
-      stockResult = {
-        type: "pin",
-        title: "PIN ready",
-        pin: reservedStockItem.pin,
-        ...(reservedStockItem.serial
-          ? { serial: reservedStockItem.serial }
-          : {}),
-      };
+    if (stockService) {
+      reservedStockItems.forEach((item) => {
+        item.status = "sold";
+        item.requestId = requestId;
+        item.soldAt = now;
+        item.updatedAt = now;
+      });
+      const entries = reservedStockItems.map((item) => ({
+        pin: item.pin,
+        ...(item.serial ? { serial: item.serial } : {}),
+      }));
+      stockResult =
+        entries.length === 1
+          ? {
+              type: "pin",
+              title: "PIN ready",
+              ...entries[0],
+            }
+          : {
+              type: "pin",
+              title: "PIN ready",
+              quantity: entries.length,
+              pins: entries,
+            };
     } else if (!manual) {
       providerResult = await executeProviderOperation(
         service.providerKey,
@@ -2365,6 +2458,7 @@ export async function mockRequest(endpoint, options = {}) {
       serviceName: service.name,
       status,
       amount,
+      ...(quantity > 1 ? { quantity } : {}),
       currency: "NGN",
       balance: balanceAfter,
       reference,
@@ -2381,6 +2475,8 @@ export async function mockRequest(endpoint, options = {}) {
         serviceName: service.name,
         category: service.category,
         amount,
+        unitPrice,
+        quantity,
         currency: "NGN",
         status: response.status,
         reference: response.reference,
@@ -2394,6 +2490,9 @@ export async function mockRequest(endpoint, options = {}) {
         refundedAt: null,
         message: response.message,
         result,
+        ...(stockService
+          ? { stockItemIds: reservedStockItems.map((item) => item.id) }
+          : {}),
       },
       ...mockHistory,
     ];
@@ -3014,13 +3113,6 @@ export async function mockRequest(endpoint, options = {}) {
     };
   }
 
-  if (method !== "GET") {
-    return {
-      success: true,
-      message: "Mock mode: changes are not saved to a backend.",
-    };
-  }
-
   if (path === "/admin/pin-stock/counts" && method === "GET") {
     return {
       success: true,
@@ -3235,25 +3327,49 @@ export async function mockRequest(endpoint, options = {}) {
     replacement.requestId = item.requestId;
     replacement.soldAt = now;
     replacement.updatedAt = now;
-    mockHistory = mockHistory.map((entry) =>
-      entry.id === item.requestId
-        ? {
-            ...entry,
-            status: "completed",
-            message: "PIN ready",
-            result: {
-              type: "pin",
-              title: "PIN ready",
-              pin: replacement.pin,
-              ...(replacement.serial
-                ? { serial: replacement.serial }
-                : {}),
-            },
-            pinReplacedAt: now,
-            updatedAt: now,
-          }
-        : entry,
-    );
+    const replacementEntry = {
+      pin: replacement.pin,
+      ...(replacement.serial ? { serial: replacement.serial } : {}),
+    };
+    mockHistory = mockHistory.map((entry) => {
+      if (entry.id !== item.requestId) return entry;
+      let nextResult;
+      if (Array.isArray(entry.result?.pins)) {
+        const itemIds = Array.isArray(entry.stockItemIds)
+          ? entry.stockItemIds
+          : [];
+        const itemIndex = itemIds.indexOf(item.id);
+        const pins =
+          itemIndex >= 0
+            ? entry.result.pins.map((pinEntry, index) =>
+                index === itemIndex ? replacementEntry : pinEntry,
+              )
+            : entry.result.pins.map((pinEntry) =>
+                pinEntry.pin === item.pin ? replacementEntry : pinEntry,
+              );
+        nextResult = { ...entry.result, pins };
+      } else {
+        nextResult = {
+          type: "pin",
+          title: "PIN ready",
+          ...replacementEntry,
+        };
+      }
+      const stockItemIds = Array.isArray(entry.stockItemIds)
+        ? entry.stockItemIds.map((id) =>
+            id === item.id ? replacement.id : id,
+          )
+        : entry.stockItemIds;
+      return {
+        ...entry,
+        ...(stockItemIds ? { stockItemIds } : {}),
+        status: "completed",
+        message: "PIN ready",
+        result: nextResult,
+        pinReplacedAt: now,
+        updatedAt: now,
+      };
+    });
     return {
       success: true,
       item: serializeMockStockItem(item),
@@ -3302,9 +3418,12 @@ export async function mockRequest(endpoint, options = {}) {
         success: true,
         requestId: item.requestId,
         refundReference: item.refundReference,
-        balanceAfter: mockWalletBalance,
+        balanceAfter:
+          item.refundBalanceAfter !== undefined
+            ? item.refundBalanceAfter
+            : mockWalletBalance,
         item: serializeMockStockItem(item),
-        replay: true,
+        idempotentReplay: true,
       };
     }
     const requestEntry = mockHistory.find(
@@ -3318,17 +3437,63 @@ export async function mockRequest(endpoint, options = {}) {
       });
     }
     const now = new Date().toISOString();
-    const refundReference = `REFUND-MOCK-${String(item.requestId || item.id).toUpperCase()}`;
-    const refundAmount = Number(requestEntry.amount) || 0;
+    const resultPins = Array.isArray(requestEntry.result?.pins)
+      ? requestEntry.result.pins
+      : null;
+    const isMultiPin = Boolean(resultPins && resultPins.length > 1);
+    const refundReference = `REFUND-MOCK-${String(
+      requestEntry.id || item.id,
+    ).toUpperCase()}${isMultiPin ? `-${String(item.id).toUpperCase()}` : ""}`;
+    const parsedUnitPrice = Number(requestEntry.unitPrice);
+    const refundAmount =
+      Number.isFinite(parsedUnitPrice) && parsedUnitPrice > 0
+        ? parsedUnitPrice
+        : (Number(requestEntry.amount) || 0) /
+          (isMultiPin ? resultPins.length : 1);
+    const itemIds = Array.isArray(requestEntry.stockItemIds)
+      ? requestEntry.stockItemIds
+      : [];
+    const targetItemIndex = itemIds.indexOf(item.id);
+    const updatedPins = isMultiPin
+      ? resultPins.map((entry, index) => {
+          const matches =
+            targetItemIndex >= 0
+              ? index === targetItemIndex
+              : entry?.pin === item.pin;
+          return matches
+            ? {
+                ...entry,
+                refunded: true,
+                refundedAt: now,
+                refundReference,
+              }
+            : entry;
+        })
+      : null;
+    const allItemsRefunded = Boolean(
+      updatedPins && updatedPins.every((entry) => entry?.refunded),
+    );
     const balanceBefore = mockWalletBalance;
     mockWalletBalance += refundAmount;
     item.refundedAt = now;
     item.refundReference = refundReference;
+    item.refundBalanceAfter = mockWalletBalance;
     item.faultyReason = reason;
     item.updatedAt = now;
-    requestEntry.status = "refunded";
-    requestEntry.refundReference = refundReference;
-    requestEntry.refundedAt = now;
+    if (isMultiPin) {
+      requestEntry.result = { ...requestEntry.result, pins: updatedPins };
+      requestEntry.refundReference = refundReference;
+      requestEntry.refundedAmount =
+        (Number(requestEntry.refundedAmount) || 0) + refundAmount;
+      if (allItemsRefunded) {
+        requestEntry.status = "refunded";
+        requestEntry.refundedAt = now;
+      }
+    } else {
+      requestEntry.status = "refunded";
+      requestEntry.refundReference = refundReference;
+      requestEntry.refundedAt = now;
+    }
     requestEntry.updatedAt = now;
     mockTransactions = [
       {
@@ -3353,7 +3518,7 @@ export async function mockRequest(endpoint, options = {}) {
       refundReference,
       balanceAfter: mockWalletBalance,
       item: serializeMockStockItem(item),
-      replay: false,
+      idempotentReplay: false,
     };
   }
 
@@ -3381,6 +3546,12 @@ export async function mockRequest(endpoint, options = {}) {
     return {
       success: true,
       transactions: mockTransactions.map((item) => ({ ...item })),
+    };
+  }
+  if (method !== "GET") {
+    return {
+      success: true,
+      message: "Mock mode: changes are not saved to a backend.",
     };
   }
   return {};

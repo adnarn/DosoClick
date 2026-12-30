@@ -9,8 +9,10 @@ import { badRequest, conflict, forbidden, gone, notFound } from "../utils/errors
 import { toObjectId } from "../utils/ids.js";
 import { logAudit } from "../services/audit.js";
 import { createServiceRequestReference } from "../services/serviceRequests.js";
-import { revealStockPinResult } from "../services/pinStock.js";
-import { decryptValue } from "../utils/encryption.js";
+import {
+  hasRedactedPinResult,
+  revealStockPinResult,
+} from "../services/pinStock.js";
 
 export const createRequestsRouter = ({ db, config }) => {
   const authenticate = createAuthenticate({ db, config });
@@ -71,29 +73,17 @@ export const createRequestsRouter = ({ db, config }) => {
         throw notFound("PIN_RESULT_NOT_FOUND", "PIN result not found.");
       }
 
-      const isRevealable = (field) =>
-        Boolean(
-          field &&
-            field.encrypted &&
-            !field.redacted &&
-            field.iv &&
-            field.data &&
-            field.authTag,
-        );
-      const pin = request.result?.pin;
-      const serial = request.result?.serial;
       // WAEC requires a serial, NECO serial is optional. If a stored serial
-      // exists it must still be revealable alongside the PIN.
-      if (!isRevealable(pin) || (serial && !isRevealable(serial))) {
+      // exists it must still be revealable alongside the PIN. Multi-PIN
+      // results reveal all active PINs in one response.
+      const revealed = revealStockPinResult(request, config);
+      if (!revealed) {
         throw notFound("PIN_RESULT_EXPIRED", "PIN result is no longer available.");
       }
 
       res.status(200).json({
         success: true,
-        pin: decryptValue(pin, config.fieldEncryptionKey),
-        ...(serial
-          ? { serial: decryptValue(serial, config.fieldEncryptionKey) }
-          : {}),
+        ...revealed,
       });
     }),
   );
@@ -156,10 +146,7 @@ export const createRequestsRouter = ({ db, config }) => {
           "PIN_CARD_NOT_AVAILABLE",
           "A PIN card is not available for this request.",
         );
-      } else if (
-        request.result?.pin?.redacted ||
-        request.result?.serial?.redacted
-      ) {
+      } else if (hasRedactedPinResult(request.result)) {
         failure = gone(
           "PIN_CARD_REDACTED",
           "PIN details were redacted by the retention policy and can no longer be included on a card.",
@@ -186,6 +173,7 @@ export const createRequestsRouter = ({ db, config }) => {
         metadata: {
           authorized,
           outcome: failure ? failure.code : "generated",
+          quantity: revealed?.pins?.length || 1,
         },
       });
 
@@ -194,8 +182,9 @@ export const createRequestsRouter = ({ db, config }) => {
       const pdf = await createPinCardPdf({
         brandName: config.brandName || "DosaClick",
         product,
-        pin: revealed.pin,
-        serial: revealed.serial || null,
+        ...(Array.isArray(revealed.pins)
+          ? { pins: revealed.pins }
+          : { pin: revealed.pin, serial: revealed.serial || null }),
         reference:
           request.reference || createServiceRequestReference(request._id),
         date:

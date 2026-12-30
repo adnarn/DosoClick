@@ -119,6 +119,7 @@ const HistoryPage = () => {
               const masked = entry.maskedInputs || {};
               const maskedPairs = Object.entries(masked);
               const status = String(entry.status || "completed").toLowerCase();
+              const quantity = Number(entry.quantity) || 1;
 
               return (
                 <li
@@ -158,6 +159,11 @@ const HistoryPage = () => {
                     <p className="text-sm font-semibold tabular-nums text-ink">
                       {formatNaira(entry.amount)}
                     </p>
+                    {quantity > 1 && (
+                      <p className="mt-0.5 text-[11px] text-muted">
+                        {quantity} PINs
+                      </p>
+                    )}
                     <span
                       className={cn(
                         "mt-1 inline-flex rounded-full px-2 py-0.5 text-[11px] font-medium capitalize",

@@ -21,6 +21,29 @@ export const STOCK_SERVICE_IDS = Object.freeze([
   "neco-everify-pin",
 ]);
 
+/** Maximum number of stock PINs/tokens a customer can buy in one request. */
+export const MAX_PIN_PURCHASE_QUANTITY = 20;
+
+export const parsePinPurchaseQuantity = (value) => {
+  if (value === undefined || value === null) return 1;
+  let quantity;
+  if (typeof value === "number") {
+    quantity = value;
+  } else if (typeof value === "string" && /^\d+$/.test(value.trim())) {
+    quantity = Number(value.trim());
+  } else {
+    return null;
+  }
+  if (
+    !Number.isInteger(quantity) ||
+    quantity < 1 ||
+    quantity > MAX_PIN_PURCHASE_QUANTITY
+  ) {
+    return null;
+  }
+  return quantity;
+};
+
 export const isAutoService = (serviceId) =>
   AUTO_SERVICE_IDS.includes(serviceId);
 

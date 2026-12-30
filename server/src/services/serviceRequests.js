@@ -5,15 +5,18 @@ import {
   validateServiceInputs,
 } from "../config/serviceValidation.js";
 import {
+  MAX_PIN_PURCHASE_QUANTITY,
   getServiceFulfilment,
   isAutoService,
   isStockService,
+  parsePinPurchaseQuantity,
 } from "../../../shared/serviceFulfilment.mjs";
 import { executeProviderOperation } from "../providers/index.js";
 import {
   buildPinStockRequestResult,
   notifyLowStock,
-  reserveStockItem,
+  redactPinResultFields,
+  reserveStockItems,
 } from "./pinStock.js";
 import {
   AppError,
@@ -135,25 +138,9 @@ export const redactExpiredSensitiveInputs = async (
       new Date(doc.completedAt) <= pinCutoff &&
       nextResult
     ) {
-      let pinResultChanged = false;
-      for (const fieldName of ["pin", "serial"]) {
-        const value = nextResult[fieldName];
-        if (
-          value &&
-          typeof value === "object" &&
-          value.encrypted &&
-          !value.redacted &&
-          (value.iv || value.data || value.authTag)
-        ) {
-          nextResult[fieldName] = {
-            encrypted: true,
-            redacted: true,
-            masked: "[REDACTED]",
-          };
-          pinResultChanged = true;
-        }
-      }
-      if (pinResultChanged) {
+      const redacted = redactPinResultFields(nextResult);
+      if (redacted.changed) {
+        nextResult = redacted.result;
         resultChanged = true;
         update.result = nextResult;
         update.pinResultRedactedAt = now;
@@ -266,6 +253,8 @@ export const listServiceHistory = async (db, userId, { limit = 50 } = {}) => {
     serviceName: doc.serviceName,
     category: doc.category || null,
     amount: doc.amount,
+    quantity:
+      doc.quantity || (Array.isArray(doc.result?.pins) ? doc.result.pins.length : 1),
     currency: doc.currency || "NGN",
     status: doc.status,
     reference: getServiceRequestReference(doc),
@@ -310,13 +299,21 @@ export const buildCompletedResponse = (
   status: request.status,
   amount: request.amount,
   currency: request.currency,
+  ...(request.quantity > 1 ? { quantity: request.quantity } : {}),
   balance: request.balanceAfterDebit,
   reference: getServiceRequestReference(request),
   providerReference: request.providerReference || null,
   maskedInputs: displayServiceInputs(request.maskedInputs || {}),
   result:
     request.resultType === "pin"
-      ? { type: "pin", title: "PIN ready", ...(pinResult || {}) }
+      ? {
+          type: "pin",
+          title: "PIN ready",
+          ...(request.result?.quantity !== undefined
+            ? { quantity: request.result.quantity }
+            : {}),
+          ...(pinResult || {}),
+        }
       : request.result || null,
   ...(replay ? { idempotentReplay: true } : {}),
 });
@@ -483,6 +480,8 @@ export const refundFailedRequest = async ({
                 code: reason ? "ADMIN_REFUND" : "PROVIDER_FAILED",
                 message: reason || "Provider request failed.",
               },
+              refundedAmount:
+                (Number(request.refundedAmount) || 0) + (Number(amount) || 0),
               refundedAt: now,
               updatedAt: now,
             },
@@ -594,6 +593,8 @@ const executeStockServiceRequest = async ({
   service,
   amount,
   currency,
+  quantity,
+  unitPrice,
   maskedInputs,
   sensitiveHashes,
   requestId,
@@ -602,7 +603,7 @@ const executeStockServiceRequest = async ({
   idempotencyKey,
   now,
 }) => {
-  // Replays must return the original PIN even after stock has sold out, so
+  // Replays must return the original PINs even after stock has sold out, so
   // resolve an existing idempotent request before checking availability.
   const existingRequest = await db
     .collection("service_requests")
@@ -619,19 +620,22 @@ const executeStockServiceRequest = async ({
   let reservation;
   try {
     reservation = await runInTransaction(client, async (session) => {
-      // Reserve exactly one available stock item first. If none is available
-      // the transaction aborts before any wallet debit is attempted.
-      const stockItem = await reserveStockItem({
+      // Reserve all requested items first. If any item is unavailable the
+      // transaction aborts before any wallet debit is attempted.
+      const stockItems = await reserveStockItems({
         db,
         session,
         serviceId: service.id,
         requestId,
+        quantity,
         now,
       });
-      if (!stockItem) {
+      if (stockItems.length !== quantity) {
         throw conflict(
           "OUT_OF_STOCK",
-          "This PIN is currently out of stock. No charge was made.",
+          quantity > 1
+            ? "Not enough PINs are available: this PIN is currently out of stock in the requested quantity. No charge was made."
+            : "This PIN is currently out of stock. No charge was made.",
         );
       }
 
@@ -644,10 +648,11 @@ const executeStockServiceRequest = async ({
         idempotencyKey,
         reference: `DEBIT-${requestId.toHexString()}`,
         serviceRequestId: requestId,
-        metadata: { serviceId: service.id },
+        metadata: { serviceId: service.id, quantity },
         now,
       });
 
+      const stockItemIds = stockItems.map((stockItem) => stockItem._id);
       const requestDoc = {
         _id: requestId,
         userId,
@@ -656,6 +661,8 @@ const executeStockServiceRequest = async ({
         serviceName: service.name,
         category: service.category,
         amount,
+        unitPrice,
+        quantity,
         currency,
         reference,
         status: "completed",
@@ -664,8 +671,9 @@ const executeStockServiceRequest = async ({
         sensitiveHashes,
         providerKey: service.providerKey,
         fulfilment: "stock",
-        result: buildPinStockRequestResult({ item: stockItem }),
-        stockItemId: stockItem._id,
+        result: buildPinStockRequestResult({ items: stockItems }),
+        stockItemId: stockItemIds[0],
+        ...(quantity > 1 ? { stockItemIds } : {}),
         debitTransactionId: debit.transaction._id,
         balanceAfterDebit: debit.balanceAfter,
         createdAt: now,
@@ -691,7 +699,13 @@ const executeStockServiceRequest = async ({
           status: "completed",
           metadata: {
             fulfilment: "stock",
-            stockItemId: toObjectIdString(stockItem._id),
+            quantity,
+            stockItemId: toObjectIdString(stockItemIds[0]),
+            ...(quantity > 1
+              ? {
+                  stockItemIds: stockItemIds.map(toObjectIdString),
+                }
+              : {}),
             debitTransactionId: toObjectIdString(debit.transaction._id),
             reference,
             idempotencyKey,
@@ -716,7 +730,7 @@ const executeStockServiceRequest = async ({
         now,
       });
 
-      return { requestDoc, debit, stockItem };
+      return { requestDoc, debit, stockItems };
     });
   } catch (error) {
     if (isDuplicateKeyError(error) || error?.code === "OUT_OF_STOCK") {
@@ -769,6 +783,7 @@ export const executeServiceRequest = async ({
   service,
   inputs,
   idempotencyKey,
+  quantity: rawQuantity,
 }) => {
   const userId = toObjectId(user.id);
   if (!userId) {
@@ -797,7 +812,23 @@ export const executeServiceRequest = async ({
     );
   }
 
-  const amount = service.price;
+  const quantity = isStockService(service.id)
+    ? parsePinPurchaseQuantity(rawQuantity)
+    : 1;
+  if (!quantity) {
+    throw unprocessable(
+      "VALIDATION_ERROR",
+      "Please check the submitted details.",
+      {
+        fields: {
+          quantity: `Quantity must be a whole number between 1 and ${MAX_PIN_PURCHASE_QUANTITY}.`,
+        },
+      },
+    );
+  }
+
+  const unitPrice = service.price;
+  const amount = unitPrice * quantity;
   const currency = service.currency || "NGN";
   const maskedInputs = maskServiceInputs(
     service.inputs,
@@ -826,6 +857,8 @@ export const executeServiceRequest = async ({
       service,
       amount,
       currency,
+      quantity,
+      unitPrice,
       maskedInputs,
       sensitiveHashes,
       requestId,

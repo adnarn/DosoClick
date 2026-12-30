@@ -838,6 +838,289 @@ describe("Stock PIN services", () => {
     expect(revealCallsAfter).toBe(revealCallsBefore);
   });
 
+  it("buys multiple stock PINs with quantity pricing, confirmation, reveal, copy, card and history", async () => {
+    const service = getServiceById("waec-checker-pin");
+    const clipboard = { writeText: vi.fn().mockResolvedValue(undefined) };
+    const originalClipboard = Object.getOwnPropertyDescriptor(
+      navigator,
+      "clipboard",
+    );
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: clipboard,
+    });
+
+    try {
+      renderService("waec-checker-pin");
+      await screen.findByText("No service requests yet.");
+
+      fireEvent.change(screen.getByLabelText("Quantity"), {
+        target: { value: "3" },
+      });
+      expect(screen.getByRole("button", { name: "Buy PINs" })).toBeTruthy();
+      expect(
+        screen.getByText(formatNaira(service.priceMock * 3)),
+      ).toBeTruthy();
+
+      fireEvent.click(screen.getByRole("button", { name: "Buy PINs" }));
+      const dialog = await screen.findByRole("dialog");
+      expect(within(dialog).getByText("Quantity")).toBeTruthy();
+      expect(within(dialog).getByText("3 PINs")).toBeTruthy();
+      expect(within(dialog).getByText("Price per PIN")).toBeTruthy();
+      expect(
+        within(dialog).getByText(formatNaira(service.priceMock)),
+      ).toBeTruthy();
+      expect(
+        within(dialog).getByText(formatNaira(service.priceMock * 3)),
+      ).toBeTruthy();
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: "Pay & continue" }),
+      );
+
+      await waitFor(() => {
+        expect(
+          screen.getByRole("heading", { name: "Your PINs are ready" }),
+        ).toBeTruthy();
+      });
+
+      const wallet = await mockRequest("/wallet");
+      expect(wallet.balance).toBe(
+        DEMO_WALLET.balance - service.priceMock * 3,
+      );
+      const list = await mockRequest(
+        "/services/waec-checker-pin/requests?page=1&limit=10",
+      );
+      expect(list.requests).toHaveLength(1);
+      expect(list.requests[0].quantity).toBe(3);
+      const reference = list.requests[0].reference;
+
+      const revealResponse = await mockRequest(`/requests/${reference}/pin`);
+      expect(revealResponse.pins).toHaveLength(3);
+      expect(
+        revealResponse.pins.every((entry) => /^WCHK-DEMO-/.test(entry.pin)),
+      ).toBe(true);
+      const cardBlob = await mockRequest(`/requests/${reference}/pin-card`, {
+        responseType: "blob",
+      });
+      expect(cardBlob.type).toBe("application/pdf");
+      const cardText = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(reader.error);
+        reader.readAsText(cardBlob);
+      });
+      expect(cardText).toMatch(/\/Count\s+3/);
+      expect(cardText).toContain("CARD 1 OF 3");
+      expect(cardText).toContain("CARD 3 OF 3");
+
+      const resultSection = screen
+        .getByRole("heading", { name: "Your PINs are ready" })
+        .closest("section");
+      expect(within(resultSection).getByText(/keep each PIN/i)).toBeTruthy();
+      fireEvent.click(
+        within(resultSection).getByRole("button", { name: "Reveal PINs" }),
+      );
+      expect(
+        await within(resultSection).findByText("PIN 1"),
+      ).toBeTruthy();
+      expect(within(resultSection).getByText("PIN 2")).toBeTruthy();
+      expect(within(resultSection).getByText("PIN 3")).toBeTruthy();
+      for (const entry of revealResponse.pins) {
+        expect(within(resultSection).getByText(entry.pin)).toBeTruthy();
+        expect(within(resultSection).getByText(entry.serial)).toBeTruthy();
+      }
+
+      fireEvent.click(
+        within(resultSection).getByRole("button", {
+          name: "Copy PIN details",
+        }),
+      );
+      await waitFor(() => {
+        expect(clipboard.writeText).toHaveBeenCalledTimes(1);
+      });
+      const copied = clipboard.writeText.mock.calls[0][0];
+      expect(copied).toContain("PIN 1:\nSerial: ");
+      expect(copied).toContain("\nPIN 2:\nSerial: ");
+      expect(copied).toContain("\nPIN 3:\nSerial: ");
+      for (const entry of revealResponse.pins) {
+        expect(copied).toContain(entry.pin);
+        expect(copied).toContain(entry.serial);
+      }
+
+      const table = await screen.findByRole("table");
+      const requestRow = within(table)
+        .getAllByRole("row")
+        .find((row) => row.textContent.includes(reference));
+      expect(requestRow.textContent).toContain("3 PINs");
+      expect(
+        within(requestRow).getByRole("button", { name: "Reveal PINs" }),
+      ).toBeTruthy();
+      expect(
+        within(requestRow).getByRole("button", { name: "View card" }),
+      ).toBeTruthy();
+
+      const history = await mockRequest("/services/history");
+      expect(history.entries[0].quantity).toBe(3);
+      expect(JSON.stringify(history)).not.toContain(revealResponse.pins[0].pin);
+    } finally {
+      if (originalClipboard) {
+        Object.defineProperty(navigator, "clipboard", originalClipboard);
+      } else {
+        delete navigator.clipboard;
+      }
+    }
+  });
+
+  it("validates the PIN quantity before opening confirmation", async () => {
+    renderService("waec-checker-pin");
+    await screen.findByText("No service requests yet.");
+
+    const quantityInput = screen.getByLabelText("Quantity");
+    for (const value of ["0", "21", "2.5", ""]) {
+      fireEvent.change(quantityInput, { target: { value } });
+      fireEvent.click(screen.getByRole("button", { name: "Buy PIN" }));
+      expect(
+        await screen.findByText(
+          "Enter a whole number between 1 and 20.",
+        ),
+      ).toBeTruthy();
+      expect(screen.queryByRole("dialog")).toBeNull();
+    }
+
+    fireEvent.change(quantityInput, { target: { value: "2" } });
+    expect(screen.getByRole("button", { name: "Buy PINs" })).toBeTruthy();
+    expect(
+      screen.queryByText("Enter a whole number between 1 and 20."),
+    ).toBeNull();
+  });
+
+  it("shows Out of stock with no charge when fewer PINs are available than requested", async () => {
+    const service = getServiceById("waec-checker-pin");
+    setMockPinStockCount("waec-checker-pin", 2);
+    renderService("waec-checker-pin");
+    await screen.findByText("No service requests yet.");
+
+    fireEvent.change(screen.getByLabelText("Quantity"), {
+      target: { value: "3" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Buy PINs" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Pay & continue" }),
+    );
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Out of stock");
+    expect(alert.textContent).toMatch(/no charge was made/i);
+    expect(
+      screen.queryByRole("heading", { name: "Your PINs are ready" }),
+    ).toBeNull();
+    expect(screen.getByText("Service price")).toBeTruthy();
+    expect(screen.getByText(formatNaira(service.priceMock))).toBeTruthy();
+    const wallet = await mockRequest("/wallet");
+    expect(wallet.balance).toBe(DEMO_WALLET.balance);
+    const history = await mockRequest("/services/history");
+    expect(history.entries).toHaveLength(0);
+  });
+
+  it("posts quantity to the service endpoint and renders inline multi-PIN results", async () => {
+    const clipboard = { writeText: vi.fn().mockResolvedValue(undefined) };
+    const originalClipboard = Object.getOwnPropertyDescriptor(
+      navigator,
+      "clipboard",
+    );
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: clipboard,
+    });
+    const api = makeApi({
+      post: vi.fn().mockResolvedValue({
+        success: true,
+        requestId: "req-pin-multi",
+        serviceId: "neco-token",
+        serviceName: "Result Token",
+        status: "completed",
+        amount: 6000,
+        quantity: 2,
+        balance: 44000,
+        reference: "SRV-PIN-MULTI-1",
+        maskedInputs: {},
+        result: {
+          type: "pin",
+          title: "PIN ready",
+          quantity: 2,
+          pins: [
+            { pin: "NECO-TOKEN-ONE" },
+            { pin: "NECO-TOKEN-TWO" },
+          ],
+        },
+      }),
+    });
+
+    try {
+      renderService("neco-token", api);
+      await waitFor(() => {
+        expect(api.get).toHaveBeenCalled();
+      });
+      fireEvent.change(screen.getByLabelText("Quantity"), {
+        target: { value: "2" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Buy PINs" }));
+      const dialog = await screen.findByRole("dialog");
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: "Pay & continue" }),
+      );
+
+      await waitFor(() => {
+        expect(api.post).toHaveBeenCalledTimes(1);
+      });
+      expect(api.post.mock.calls[0][0]).toBe("/services/neco-token");
+      expect(api.post.mock.calls[0][1]).toEqual({
+        inputs: {},
+        quantity: 2,
+      });
+      expect(api.post.mock.calls[0][2].idempotencyKey).toBeTruthy();
+
+      expect(
+        await screen.findByRole("heading", { name: "Your PINs are ready" }),
+      ).toBeTruthy();
+      const resultSection = screen
+        .getByRole("heading", { name: "Your PINs are ready" })
+        .closest("section");
+      fireEvent.click(
+        within(resultSection).getByRole("button", { name: "Reveal PINs" }),
+      );
+      expect(
+        await within(resultSection).findByText("NECO-TOKEN-ONE"),
+      ).toBeTruthy();
+      expect(
+        within(resultSection).getByText("NECO-TOKEN-TWO"),
+      ).toBeTruthy();
+      expect(
+        api.get.mock.calls.filter(([path]) =>
+          path.startsWith("/requests/"),
+        ),
+      ).toHaveLength(0);
+
+      fireEvent.click(
+        within(resultSection).getByRole("button", {
+          name: "Copy PIN details",
+        }),
+      );
+      await waitFor(() => {
+        expect(clipboard.writeText).toHaveBeenCalledWith(
+          "PIN 1:\nPIN: NECO-TOKEN-ONE\n\nPIN 2:\nPIN: NECO-TOKEN-TWO",
+        );
+      });
+    } finally {
+      if (originalClipboard) {
+        Object.defineProperty(navigator, "clipboard", originalClipboard);
+      } else {
+        delete navigator.clipboard;
+      }
+    }
+  });
+
   it("keeps legacy delivery details visible on a replayed stock PIN result", async () => {
     const api = makeApi({
       post: vi.fn().mockResolvedValue({

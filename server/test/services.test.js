@@ -478,6 +478,7 @@ describe("services endpoint", () => {
         message: "Request completed.",
         refundReference: "REFUND-USER",
         price: 1000,
+        quantity: 1,
         createdAt: createdAt.toISOString(),
         updatedAt: updatedAt.toISOString(),
         hasResult: true,

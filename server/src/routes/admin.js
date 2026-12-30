@@ -1297,6 +1297,18 @@ export const createAdminRouter = (deps) => {
         );
       }
 
+      const alreadyRefundedAmount = Number(request.refundedAmount) || 0;
+      const refundableAmount = Math.max(
+        (Number(request.amount) || 0) - alreadyRefundedAmount,
+        0,
+      );
+      if (refundableAmount <= 0) {
+        throw conflict(
+          "INVALID_REQUEST_TRANSITION",
+          "This request has already been fully refunded.",
+        );
+      }
+
       const refund = await refundFailedRequest({
         db,
         client,
@@ -1308,7 +1320,7 @@ export const createAdminRouter = (deps) => {
           id: request.serviceId,
           name: request.serviceName,
         },
-        amount: request.amount,
+        amount: refundableAmount,
         currency: request.currency,
         allowedStatuses: ["completed"],
         reason,

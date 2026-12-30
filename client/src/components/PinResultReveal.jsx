@@ -6,10 +6,21 @@ import { useApi } from "@/contexts/ApiContext";
 
 const REVEAL_DURATION_MS = 60_000;
 
+const normalizeEntries = (entries) =>
+  (Array.isArray(entries) ? entries : [])
+    .filter((entry) => entry && typeof entry.pin === "string" && entry.pin)
+    .map((entry) => ({
+      pin: entry.pin,
+      serial:
+        typeof entry.serial === "string" && entry.serial ? entry.serial : null,
+    }));
+
 const PinResultReveal = ({
   requestId = null,
   pin: initialPin = null,
   serial: initialSerial = null,
+  pins: initialPins = null,
+  quantity: initialQuantity = 1,
 }) => {
   const { get, getBlob } = useApi();
   const [values, setValues] = useState(null);
@@ -19,6 +30,31 @@ const PinResultReveal = ({
   const [previewUrl, setPreviewUrl] = useState(null);
   const timeoutRef = useRef(null);
   const previewUrlRef = useRef(null);
+
+  const providedEntries = normalizeEntries(
+    Array.isArray(initialPins) && initialPins.length > 0
+      ? initialPins
+      : typeof initialPin === "string" && initialPin
+        ? [
+            {
+              pin: initialPin,
+              serial:
+                typeof initialSerial === "string" && initialSerial
+                  ? initialSerial
+                  : null,
+            },
+          ]
+        : [],
+  );
+  const providedSignature = providedEntries
+    .map((entry) => `${entry.pin}\u0000${entry.serial || ""}`)
+    .join("\u0001");
+  const quantityHint = Math.max(
+    Number(initialQuantity) || 1,
+    providedEntries.length,
+  );
+  const isMulti =
+    quantityHint > 1 || (Array.isArray(values) && values.length > 1);
 
   const clearHideTimeout = () => {
     if (timeoutRef.current !== null) {
@@ -63,7 +99,7 @@ const PinResultReveal = ({
         previewUrlRef.current = null;
       }
     };
-  }, [initialPin, initialSerial, requestId]);
+  }, [providedSignature, requestId]);
 
   const reveal = async () => {
     if (values) {
@@ -74,31 +110,51 @@ const PinResultReveal = ({
 
     setLoading(true);
     try {
-      let response;
-      if (typeof initialPin === "string" && initialPin) {
-        response = {
-          pin: initialPin,
-          ...(typeof initialSerial === "string" && initialSerial
-            ? { serial: initialSerial }
-            : {}),
-        };
+      let entries;
+      if (providedEntries.length > 0) {
+        entries = providedEntries;
       } else {
         if (!requestId) {
           throw new Error("The PIN result is unavailable.");
         }
-        response = await get(
+        const response = await get(
           `/requests/${encodeURIComponent(requestId)}/pin`,
         );
+        if (Array.isArray(response?.pins)) {
+          if (
+            response.pins.length === 0 ||
+            response.pins.some(
+              (entry) => typeof entry?.pin !== "string" || !entry.pin,
+            )
+          ) {
+            throw new Error("The PIN result is unavailable.");
+          }
+          entries = response.pins.map((entry) => ({
+            pin: entry.pin,
+            serial:
+              typeof entry.serial === "string" && entry.serial
+                ? entry.serial
+                : null,
+          }));
+        } else if (typeof response?.pin === "string" && response.pin) {
+          entries = [
+            {
+              pin: response.pin,
+              serial:
+                typeof response.serial === "string" && response.serial
+                  ? response.serial
+                  : null,
+            },
+          ];
+        } else {
+          throw new Error("The PIN result is unavailable.");
+        }
       }
-      if (typeof response?.pin !== "string" || !response.pin) {
+      if (entries.length === 0) {
         throw new Error("The PIN result is unavailable.");
       }
 
-      const serialValue =
-        typeof response?.serial === "string" && response.serial
-          ? response.serial
-          : null;
-      setValues({ pin: response.pin, serial: serialValue });
+      setValues(entries);
       clearHideTimeout();
       timeoutRef.current = window.setTimeout(() => {
         timeoutRef.current = null;
@@ -116,9 +172,19 @@ const PinResultReveal = ({
       if (!navigator.clipboard?.writeText) {
         throw new Error("Clipboard access is unavailable.");
       }
-      const text = values.serial
-        ? `Serial: ${values.serial}\nPIN: ${values.pin}`
-        : `PIN: ${values.pin}`;
+      const text =
+        values.length === 1
+          ? values[0].serial
+            ? `Serial: ${values[0].serial}\nPIN: ${values[0].pin}`
+            : `PIN: ${values[0].pin}`
+          : values
+              .map((entry, index) => {
+                const lines = [`PIN ${index + 1}:`];
+                if (entry.serial) lines.push(`Serial: ${entry.serial}`);
+                lines.push(`PIN: ${entry.pin}`);
+                return lines.join("\n");
+              })
+              .join("\n\n");
       await navigator.clipboard.writeText(text);
       toast.success("PIN details copied.");
     } catch (error) {
@@ -203,10 +269,14 @@ const PinResultReveal = ({
     }
   };
 
+  const pinLabel = isMulti ? "PINs" : "PIN";
+
   return (
     <div className="space-y-2">
       <p className="text-xs text-amber-500">
-        Warning: each PIN works five times on one candidate.
+        {isMulti
+          ? "Warning: keep each PIN/token private and use it as instructed on its card."
+          : "Warning: each PIN works five times on one candidate."}
       </p>
       <div className="flex flex-wrap gap-2">
         <button
@@ -215,7 +285,7 @@ const PinResultReveal = ({
           disabled={loading}
           className="rounded-lg border border-line px-3 py-1.5 text-xs font-medium text-ink disabled:opacity-50"
         >
-          {loading ? "Loading PIN..." : values ? "Hide PIN" : "Reveal PIN"}
+          {loading ? `Loading ${pinLabel}...` : values ? `Hide ${pinLabel}` : `Reveal ${pinLabel}`}
         </button>
         <button
           type="button"
@@ -250,16 +320,30 @@ const PinResultReveal = ({
       )}
       {values && (
         <dl className="grid gap-1 text-xs text-ink">
-          {values.serial && (
-            <div>
-              <dt className="inline text-muted">Serial: </dt>
-              <dd className="inline break-all">{values.serial}</dd>
+          {values.map((entry, index) => (
+            <div
+              key={`${entry.pin}-${index}`}
+              className={
+                values.length > 1
+                  ? "space-y-0.5 rounded-lg border border-line bg-surface p-2"
+                  : undefined
+              }
+            >
+              {values.length > 1 && (
+                <p className="font-semibold text-ink">PIN {index + 1}</p>
+              )}
+              {entry.serial && (
+                <div>
+                  <dt className="inline text-muted">Serial: </dt>
+                  <dd className="inline break-all">{entry.serial}</dd>
+                </div>
+              )}
+              <div>
+                <dt className="inline text-muted">PIN: </dt>
+                <dd className="inline break-all">{entry.pin}</dd>
+              </div>
             </div>
-          )}
-          <div>
-            <dt className="inline text-muted">PIN: </dt>
-            <dd className="inline break-all">{values.pin}</dd>
-          </div>
+          ))}
         </dl>
       )}
       {previewUrl && (
@@ -298,6 +382,13 @@ PinResultReveal.propTypes = {
   requestId: PropTypes.string,
   pin: PropTypes.string,
   serial: PropTypes.string,
+  pins: PropTypes.arrayOf(
+    PropTypes.shape({
+      pin: PropTypes.string,
+      serial: PropTypes.string,
+    }),
+  ),
+  quantity: PropTypes.number,
 };
 
 export default PinResultReveal;

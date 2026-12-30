@@ -20,12 +20,14 @@ import ConfirmModal from "@/components/ConfirmModal";
 import PinResultReveal from "@/components/PinResultReveal";
 import { WALLET_UPDATED_EVENT } from "@/components/WalletBalance";
 import {
+  MAX_PIN_PURCHASE_QUANTITY,
   canAccessService,
   getCategoryById,
   getDisabledReason,
   isNimcService,
   isServiceAvailable,
   isStockService,
+  parsePinPurchaseQuantity,
 } from "@/config/services";
 import { useServiceAvailability } from "@/config/serviceAvailability";
 import {
@@ -212,6 +214,7 @@ const ServicePage = ({ service }) => {
   const stockService = isStockService(service?.id);
 
   const [values, setValues] = useState(() => getInitialValues(inputs));
+  const [quantity, setQuantity] = useState("1");
   const [errors, setErrors] = useState({});
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -226,6 +229,7 @@ const ServicePage = ({ service }) => {
 
   useEffect(() => {
     setValues(getInitialValues(inputs));
+    setQuantity("1");
     setErrors({});
     setConfirmOpen(false);
     setSubmitError(null);
@@ -294,6 +298,11 @@ const ServicePage = ({ service }) => {
 
   const displayPrice =
     serverPrice !== null ? serverPrice : Number(service.priceMock) || 0;
+  const parsedQuantity = stockService
+    ? parsePinPurchaseQuantity(quantity)
+    : 1;
+  const quantityNumber = parsedQuantity || 1;
+  const totalPrice = displayPrice * quantityNumber;
 
   if (isNimcService(service) && !availability.loaded) {
     return (
@@ -409,6 +418,19 @@ const ServicePage = ({ service }) => {
   const category = getCategoryById(service.category);
   const Icon = service.icon || category?.icon;
 
+  const handleQuantityChange = (value) => {
+    if (quantity !== value) {
+      idempotencyKeyRef.current = null;
+    }
+    setQuantity(value);
+    setErrors((previous) => {
+      if (!previous.quantity) return previous;
+      const next = { ...previous };
+      delete next.quantity;
+      return next;
+    });
+  };
+
   const handleChange = (field, value) => {
     if (values[field.name] !== value) {
       // Editing inputs starts a new logical request, so discard any prior key.
@@ -428,6 +450,9 @@ const ServicePage = ({ service }) => {
     if (submitting || inFlightRef.current) return;
     setSubmitError(null);
     const nextErrors = validateServiceInputs(inputs, values);
+    if (stockService && !parsedQuantity) {
+      nextErrors.quantity = `Enter a whole number between 1 and ${MAX_PIN_PURCHASE_QUANTITY}.`;
+    }
     setErrors(nextErrors);
     if (hasValidationErrors(nextErrors)) return;
     setConfirmOpen(true);
@@ -449,7 +474,9 @@ const ServicePage = ({ service }) => {
     try {
       const response = await post(
         `/services/${encodeURIComponent(service.id)}`,
-        { inputs: values },
+        stockService
+          ? { inputs: values, quantity: parsedQuantity }
+          : { inputs: values },
         { idempotencyKey },
       );
 
@@ -471,7 +498,7 @@ const ServicePage = ({ service }) => {
           requestedAmount:
             response?.requestedAmount !== undefined
               ? Number(response.requestedAmount)
-              : displayPrice,
+              : totalPrice,
           currency: response?.currency || "NGN",
           balance:
             response?.balance !== undefined ? Number(response.balance) : null,
@@ -499,16 +526,23 @@ const ServicePage = ({ service }) => {
 
       const payload = response?.result || {};
       const resultStatus = response?.status || payload?.status || "";
+      const resultQuantity =
+        Number(response?.quantity || payload?.quantity) ||
+        (Array.isArray(payload?.pins) ? payload.pins.length : 1);
       const stockPinReady =
         stockService &&
         (payload?.type === "pin" ||
-          typeof payload?.pin === "string");
+          typeof payload?.pin === "string" ||
+          (Array.isArray(payload?.pins) && payload.pins.length > 0));
       setResult({
         ...payload,
         requestId: response?.requestId || payload?.requestId || null,
         serviceName: response?.serviceName || service.name,
         amount:
-          response?.amount !== undefined ? Number(response.amount) : displayPrice,
+          response?.amount !== undefined
+            ? Number(response.amount)
+            : totalPrice,
+        quantity: stockPinReady ? resultQuantity : payload?.quantity,
         status: stockPinReady
           ? "completed"
           : resultStatus ||
@@ -518,17 +552,26 @@ const ServicePage = ({ service }) => {
         reference: response?.reference || payload?.reference || null,
         maskedInputs: response?.maskedInputs || {},
         message: stockPinReady
-          ? "Your PIN has been delivered. Reveal it below and keep it safe."
+          ? resultQuantity > 1
+            ? `Your ${resultQuantity} PINs have been delivered. Reveal them below and keep them safe.`
+            : "Your PIN has been delivered. Reveal it below and keep it safe."
           : response?.message || payload?.message || null,
         mock: Boolean(payload?.mock),
         idempotentReplay: Boolean(response?.idempotentReplay),
-        ...(stockPinReady ? { title: "Your PIN is ready" } : {}),
+        ...(stockPinReady
+          ? {
+              title:
+                resultQuantity > 1
+                  ? "Your PINs are ready"
+                  : "Your PIN is ready",
+            }
+          : {}),
       });
 
       setValues(getInitialValues(inputs));
       setConfirmOpen(false);
     } catch (error) {
-      const parsed = extractServerError(error, displayPrice);
+      const parsed = extractServerError(error, totalPrice);
       if (isDefinitiveOutcome(parsed)) {
         idempotencyKeyRef.current = null;
       }
@@ -719,7 +762,11 @@ const ServicePage = ({ service }) => {
   const isStockPinResult =
     result !== null &&
     stockService &&
-    (result.type === "pin" || typeof result.pin === "string");
+    (result.type === "pin" ||
+      typeof result.pin === "string" ||
+      (Array.isArray(result.pins) && result.pins.length > 0));
+  const stockResultQuantity =
+    Number(result?.quantity || result?.pins?.length) || 1;
   const resultStatusLabel = isPendingResult
     ? "Pending - awaiting staff/admin fulfilment"
     : String(result?.status || "completed")
@@ -813,6 +860,14 @@ const ServicePage = ({ service }) => {
                     {formatNaira(result.amount)}
                   </dd>
                 </div>
+                {isStockPinResult && stockResultQuantity > 1 && (
+                  <div className="rounded-xl border border-line bg-app p-3">
+                    <dt className="text-xs text-muted">Quantity</dt>
+                    <dd className="mt-0.5 font-medium text-ink">
+                      {stockResultQuantity} PINs
+                    </dd>
+                  </div>
+                )}
                 {result.maskedInputs &&
                   Object.keys(result.maskedInputs).length > 0 && (
                     <div className="rounded-xl border border-line bg-app p-3">
@@ -867,7 +922,7 @@ const ServicePage = ({ service }) => {
               {isStockPinResult && (
                 <div className="mt-4 rounded-xl border border-line bg-app p-4">
                   <p className="mb-2 text-[11px] font-semibold uppercase tracking-[0.16em] text-muted">
-                    Your PIN
+                    {stockResultQuantity > 1 ? "Your PINs" : "Your PIN"}
                   </p>
                   <PinResultReveal
                     requestId={result.requestId || result.reference || null}
@@ -875,6 +930,8 @@ const ServicePage = ({ service }) => {
                     serial={
                       typeof result.serial === "string" ? result.serial : null
                     }
+                    pins={Array.isArray(result.pins) ? result.pins : null}
+                    quantity={stockResultQuantity}
                   />
                 </div>
               )}
@@ -908,6 +965,54 @@ const ServicePage = ({ service }) => {
                 {inputs.map(renderField)}
 
                 {stockService && (
+                  <div>
+                    <label
+                      htmlFor={`service-${service.id}-quantity`}
+                      className="text-sm font-medium text-ink"
+                    >
+                      Quantity
+                    </label>
+                    <input
+                      id={`service-${service.id}-quantity`}
+                      name="quantity"
+                      type="number"
+                      min="1"
+                      max={MAX_PIN_PURCHASE_QUANTITY}
+                      step="1"
+                      value={quantity}
+                      onChange={(event) =>
+                        handleQuantityChange(event.target.value)
+                      }
+                      disabled={submitting}
+                      aria-invalid={Boolean(errors.quantity) || undefined}
+                      aria-describedby={
+                        errors.quantity
+                          ? `service-${service.id}-quantity-error`
+                          : `service-${service.id}-quantity-help`
+                      }
+                      className={`mt-1.5 h-11 w-full rounded-xl border bg-app px-3 text-sm text-ink placeholder:text-muted/70 transition-colors focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/40 disabled:cursor-not-allowed disabled:opacity-60 ${
+                        errors.quantity ? "border-rose-500" : "border-line"
+                      }`}
+                    />
+                    <p
+                      id={`service-${service.id}-quantity-help`}
+                      className="mt-1 text-xs text-muted"
+                    >
+                      Buy up to {MAX_PIN_PURCHASE_QUANTITY} PINs in one payment.
+                    </p>
+                    {errors.quantity && (
+                      <p
+                        id={`service-${service.id}-quantity-error`}
+                        role="alert"
+                        className="mt-1 text-xs font-medium text-rose-400"
+                      >
+                        {errors.quantity}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {stockService && (
                   <p className="text-sm text-muted">
                     Your PIN appears below after payment
                   </p>
@@ -919,7 +1024,11 @@ const ServicePage = ({ service }) => {
                   className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-accent px-5 text-sm font-semibold text-white transition-colors hover:bg-accent/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   {submitting && <Loader2 className="size-4 animate-spin" />}
-                  {stockService ? "Buy PIN" : "Continue to payment"}
+                  {stockService
+                    ? quantityNumber > 1
+                      ? "Buy PINs"
+                      : "Buy PIN"
+                    : "Continue to payment"}
                 </button>
               </form>
             </section>
@@ -938,6 +1047,14 @@ const ServicePage = ({ service }) => {
             <p className="text-2xl font-bold text-ink">
               {formatNaira(displayPrice)}
             </p>
+            {stockService && quantityNumber > 1 && (
+              <p className="mt-1 text-xs text-muted">
+                Total for {quantityNumber} PINs:{" "}
+                <span className="font-semibold text-ink">
+                  {formatNaira(totalPrice)}
+                </span>
+              </p>
+            )}
             <div className="mt-4 border-t border-line pt-3">
               <p className="text-xs text-muted">Wallet balance</p>
               <p className="text-sm font-semibold text-ink">
@@ -991,10 +1108,26 @@ const ServicePage = ({ service }) => {
                   {service.name}
                 </span>
               </div>
+              {stockService && (
+                <>
+                  <div className="flex justify-between gap-4">
+                    <span>Quantity</span>
+                    <span className="font-medium text-ink">
+                      {quantityNumber} {quantityNumber === 1 ? "PIN" : "PINs"}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-4">
+                    <span>Price per PIN</span>
+                    <span className="text-ink">
+                      {formatNaira(displayPrice)}
+                    </span>
+                  </div>
+                </>
+              )}
               <div className="flex justify-between gap-4">
-                <span>Price</span>
+                <span>{stockService ? "Total" : "Price"}</span>
                 <span className="font-semibold text-ink">
-                  {formatNaira(displayPrice)}
+                  {formatNaira(stockService ? totalPrice : displayPrice)}
                 </span>
               </div>
               {walletBalance !== null && (

@@ -102,6 +102,64 @@ const insertRequest = async (
   return doc;
 };
 
+const insertMultiPinRequest = async (
+  ctx,
+  {
+    userId,
+    serviceId,
+    pins,
+    status = "completed",
+    reference = `SRV-MULTI-CARD-${new ObjectId().toHexString().toUpperCase()}`,
+    createdAt = new Date("2026-03-02T10:00:00.000Z"),
+  },
+) => {
+  const _id = new ObjectId();
+  const doc = {
+    _id,
+    userId,
+    serviceId,
+    serviceName: serviceId,
+    resultType: "pin",
+    reference,
+    idempotencyKey: `multi-card-${_id.toHexString()}`,
+    status,
+    amount: 7000,
+    currency: "NGN",
+    createdAt,
+    updatedAt: createdAt,
+    completedAt: createdAt,
+    result: {
+      type: "pin",
+      title: "PIN ready",
+      quantity: pins.length,
+      pins: pins.map((entry) => ({
+        ...(entry.stockItemId ? { stockItemId: entry.stockItemId } : {}),
+        pin: entry.redacted
+          ? {
+              encrypted: true,
+              redacted: true,
+              masked: "[REDACTED]",
+            }
+          : encryptField(entry.pin, ctx.config),
+        ...(entry.serial
+          ? {
+              serial: entry.redacted
+                ? {
+                    encrypted: true,
+                    redacted: true,
+                    masked: "[REDACTED]",
+                  }
+                : encryptField(entry.serial, ctx.config),
+            }
+          : {}),
+        ...(entry.refunded ? { refunded: true } : {}),
+      })),
+    },
+  };
+  await ctx.db.collection("service_requests").insertOne(doc);
+  return doc;
+};
+
 describe("PIN card endpoint", () => {
   let ctx;
 
@@ -202,6 +260,148 @@ describe("PIN card endpoint", () => {
         expect(text, item.serviceId).not.toContain("SERIAL");
       }
     }
+  });
+
+  it("generates one card page per PIN for multi-PIN requests and skips refunded PINs", async () => {
+    const owner = await createAndLogin(ctx, ctx.request, {
+      emailVerified: true,
+    });
+    const cases = [
+      {
+        serviceId: "waec-checker-pin",
+        productName: "WAEC Result Checker PIN",
+        pins: [
+          {
+            pin: "MULTI-WCHK-PIN-001",
+            serial: "MULTI-WSER-SERIAL-001",
+          },
+          {
+            pin: "MULTI-WCHK-PIN-002",
+            serial: "MULTI-WSER-SERIAL-002",
+          },
+        ],
+      },
+      {
+        serviceId: "waec-verification-pin",
+        productName: "WAEC Verification PIN",
+        pins: [
+          {
+            pin: "MULTI-WVFY-PIN-001",
+            serial: "MULTI-WVFY-SERIAL-001",
+          },
+          {
+            pin: "MULTI-WVFY-PIN-002",
+            serial: "MULTI-WVFY-SERIAL-002",
+          },
+        ],
+      },
+      {
+        serviceId: "neco-token",
+        productName: "NECO Result Token",
+        pins: [{ pin: "MULTI-NECO-TOKEN-001" }, { pin: "MULTI-NECO-TOKEN-002" }],
+      },
+      {
+        serviceId: "neco-everify-pin",
+        productName: "NECO e-Verify PIN",
+        pins: [
+          { pin: "MULTI-NECO-EVERIFY-001" },
+          { pin: "MULTI-NECO-EVERIFY-002" },
+        ],
+      },
+    ];
+
+    for (const item of cases) {
+      const request = await insertMultiPinRequest(ctx, {
+        userId: owner.user._id,
+        serviceId: item.serviceId,
+        pins: item.pins,
+        reference: `SRV-MULTI-${item.serviceId.toUpperCase()}-CARD`,
+      });
+      const response = await ctx.request
+        .get(`/api/requests/${request._id.toHexString()}/pin-card`)
+        .set(owner.authHeader)
+        .buffer(true)
+        .parse(parsePdf);
+      expect(response.status, item.serviceId).toBe(200);
+      const raw = response.body.toString("latin1");
+      expect(raw).toMatch(/\/Count\s+2/);
+      const text = normalizeWhitespace(extractPdfText(response.body));
+      expect(text, item.serviceId).toContain("Card 1 of 2");
+      expect(text, item.serviceId).toContain("Card 2 of 2");
+      expect(text, item.serviceId).toContain(item.productName);
+      expect(text, item.serviceId).toContain(item.pins[0].pin);
+      expect(text, item.serviceId).toContain(item.pins[1].pin);
+      if (item.pins[0].serial) {
+        expect(text, item.serviceId).toContain(item.pins[0].serial);
+        expect(text, item.serviceId).toContain(item.pins[1].serial);
+      }
+      expect(text, item.serviceId).toContain(
+        `Reference: ${request.reference}`,
+      );
+      expect(text, item.serviceId).toContain(
+        buildPinCardDisclaimer("DosaClick"),
+      );
+      const audit = await ctx.db
+        .collection("audit_logs")
+        .findOne({
+          action: "service.pin_card_generated",
+          resourceId: request._id,
+        });
+      expect(audit.metadata.quantity).toBe(2);
+    }
+
+    const partial = await insertMultiPinRequest(ctx, {
+      userId: owner.user._id,
+      serviceId: "waec-checker-pin",
+      pins: [
+        {
+          pin: "PARTIAL-REFUNDED-PIN",
+          serial: "PARTIAL-REFUNDED-SERIAL",
+          refunded: true,
+        },
+        {
+          pin: "PARTIAL-ACTIVE-PIN",
+          serial: "PARTIAL-ACTIVE-SERIAL",
+        },
+      ],
+      reference: "SRV-MULTI-PARTIAL-CARD",
+    });
+    const partialResponse = await ctx.request
+      .get(`/api/requests/${partial._id.toHexString()}/pin-card`)
+      .set(owner.authHeader)
+      .buffer(true)
+      .parse(parsePdf);
+    expect(partialResponse.status).toBe(200);
+    expect(partialResponse.body.toString("latin1")).toMatch(/\/Count\s+1/);
+    const partialText = normalizeWhitespace(
+      extractPdfText(partialResponse.body),
+    );
+    expect(partialText).toContain("PARTIAL-ACTIVE-PIN");
+    expect(partialText).toContain("PARTIAL-ACTIVE-SERIAL");
+    expect(partialText).not.toContain("PARTIAL-REFUNDED-PIN");
+    expect(partialText).not.toContain("PARTIAL-REFUNDED-SERIAL");
+
+    const redacted = await insertMultiPinRequest(ctx, {
+      userId: owner.user._id,
+      serviceId: "waec-checker-pin",
+      pins: [
+        {
+          pin: "MULTI-REDACTED-PIN-ONE",
+          serial: "MULTI-REDACTED-SERIAL-ONE",
+          redacted: true,
+        },
+        {
+          pin: "MULTI-REDACTED-PIN-TWO",
+          serial: "MULTI-REDACTED-SERIAL-TWO",
+        },
+      ],
+      reference: "SRV-MULTI-REDACTED-CARD",
+    });
+    const redactedResponse = await ctx.request
+      .get(`/api/requests/${redacted._id.toHexString()}/pin-card`)
+      .set(owner.authHeader);
+    expect(redactedResponse.status).toBe(410);
+    expect(redactedResponse.body.error.code).toBe("PIN_CARD_REDACTED");
   });
 
   it("allows owners and admins, refuses other users, pending, refunded and redacted requests, and audits without values", async () => {

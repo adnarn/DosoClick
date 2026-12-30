@@ -167,12 +167,102 @@ export const serializePinStockItem = (item) => {
   };
 };
 
-export const buildPinStockRequestResult = ({ item }) => ({
-  type: "pin",
-  title: "PIN ready",
+const buildPinResultEntry = (item) => ({
   pin: item.pin,
   ...(item.serial ? { serial: item.serial } : {}),
+  ...(item._id ? { stockItemId: toObjectIdString(item._id) } : {}),
 });
+
+export const getPinResultEntries = (result) => {
+  if (!result || typeof result !== "object") return [];
+  if (Array.isArray(result.pins)) return result.pins;
+  if (result.pin) {
+    return [
+      {
+        pin: result.pin,
+        ...(result.serial ? { serial: result.serial } : {}),
+      },
+    ];
+  }
+  return [];
+};
+
+export const hasRedactedPinResult = (result) => {
+  if (!result || typeof result !== "object") return false;
+  if (result.pin?.redacted || result.serial?.redacted) return true;
+  return getPinResultEntries(result).some(
+    (entry) =>
+      !entry?.refunded &&
+      (entry?.pin?.redacted || entry?.serial?.redacted),
+  );
+};
+
+export const buildPinStockRequestResult = ({ item, items }) => {
+  const stockItems = Array.isArray(items) ? items : item ? [item] : [];
+  if (stockItems.length === 1) {
+    return {
+      type: "pin",
+      title: "PIN ready",
+      ...buildPinResultEntry(stockItems[0]),
+    };
+  }
+  return {
+    type: "pin",
+    title: "PIN ready",
+    quantity: stockItems.length,
+    pins: stockItems.map(buildPinResultEntry),
+  };
+};
+
+/**
+ * Redact encrypted PIN values from a stored result while preserving the
+ * result shape for single and multi-PIN purchases.
+ */
+export const redactPinResultFields = (result) => {
+  if (!result || typeof result !== "object") {
+    return { result, changed: false };
+  }
+  const nextResult = { ...result };
+  let changed = false;
+  const redactField = (field) => {
+    if (
+      field &&
+      typeof field === "object" &&
+      field.encrypted &&
+      !field.redacted &&
+      (field.iv || field.data || field.authTag)
+    ) {
+      changed = true;
+      return {
+        encrypted: true,
+        redacted: true,
+        masked: "[REDACTED]",
+      };
+    }
+    return field;
+  };
+
+  if (Array.isArray(nextResult.pins)) {
+    nextResult.pins = nextResult.pins.map((entry) => {
+      if (!entry || typeof entry !== "object") return entry;
+      const pin = redactField(entry.pin);
+      const serial = entry.serial ? redactField(entry.serial) : entry.serial;
+      if (pin === entry.pin && serial === entry.serial) return entry;
+      return {
+        ...entry,
+        pin,
+        ...(entry.serial !== undefined ? { serial } : {}),
+      };
+    });
+  }
+  if (Object.prototype.hasOwnProperty.call(nextResult, "pin")) {
+    nextResult.pin = redactField(nextResult.pin);
+  }
+  if (Object.prototype.hasOwnProperty.call(nextResult, "serial")) {
+    nextResult.serial = redactField(nextResult.serial);
+  }
+  return { result: changed ? nextResult : result, changed };
+};
 
 export const isRevealablePinField = (field) =>
   Boolean(
@@ -185,31 +275,76 @@ export const isRevealablePinField = (field) =>
   );
 
 /**
- * Decrypt an encrypted PIN result for the request owner/admin response.
- * Returns null when the PIN (or a present serial) is missing or redacted.
+ * Decrypt encrypted PIN result value(s) for the request owner/admin response.
+ * Returns null when every entry is missing, refunded or redacted. A multi-PIN
+ * request returns { pins: [...] }; a legacy/single request returns { pin }.
  * Callers must never log or persist the returned plaintext.
  */
 export const revealStockPinResult = (request, config) => {
-  const pinField = request?.result?.pin;
-  const serialField = request?.result?.serial;
-  if (!isRevealablePinField(pinField)) return null;
-  if (serialField && !isRevealablePinField(serialField)) return null;
-  try {
-    return {
-      pin: decryptValue(pinField, config.fieldEncryptionKey),
-      ...(serialField
-        ? { serial: decryptValue(serialField, config.fieldEncryptionKey) }
-        : {}),
-    };
-  } catch {
-    return null;
+  const result = request?.result;
+  if (!result || typeof result !== "object") return null;
+  const isMulti = Array.isArray(result.pins);
+  const activeEntries = getPinResultEntries(result).filter(
+    (entry) => entry && !entry.refunded,
+  );
+  if (activeEntries.length === 0) return null;
+
+  const revealed = [];
+  for (const entry of activeEntries) {
+    const pinField = entry.pin;
+    const serialField = entry.serial;
+    if (!isRevealablePinField(pinField)) return null;
+    if (serialField && !isRevealablePinField(serialField)) return null;
+    try {
+      revealed.push({
+        pin: decryptValue(pinField, config.fieldEncryptionKey),
+        ...(serialField
+          ? { serial: decryptValue(serialField, config.fieldEncryptionKey) }
+          : {}),
+      });
+    } catch {
+      return null;
+    }
   }
+
+  if (isMulti) return { pins: revealed };
+  return revealed[0];
 };
 
 /**
  * Atomically take one available item for a service. Must be called inside a
  * transaction. Returns null if no available item exists.
  */
+/**
+ * Replace one PIN entry inside a stored request result. Single-PIN requests
+ * keep their legacy result shape; multi-PIN requests keep all other entries.
+ */
+export const replacePinResultEntry = ({ result, targetItemId, replacement }) => {
+  const replacementEntry = buildPinResultEntry(replacement);
+  const targetId = toObjectIdString(targetItemId);
+  if (Array.isArray(result?.pins)) {
+    let replaced = false;
+    const pins = result.pins.map((entry) => {
+      if (
+        !replaced &&
+        entry &&
+        toObjectIdString(entry.stockItemId) === targetId
+      ) {
+        replaced = true;
+        return replacementEntry;
+      }
+      return entry;
+    });
+    if (replaced) {
+      return {
+        ...result,
+        pins,
+      };
+    }
+  }
+  return buildPinStockRequestResult({ item: replacement });
+};
+
 export const reserveStockItem = async ({
   db,
   session,
@@ -237,6 +372,33 @@ export const reserveStockItem = async ({
       returnDocument: "after",
     },
   );
+
+/**
+ * Atomically reserve `quantity` available items for a service inside an
+ * existing transaction. Callers must throw/abort if fewer items are returned.
+ */
+export const reserveStockItems = async ({
+  db,
+  session,
+  serviceId,
+  requestId,
+  quantity = 1,
+  now = new Date(),
+}) => {
+  const items = [];
+  for (let index = 0; index < quantity; index += 1) {
+    const item = await reserveStockItem({
+      db,
+      session,
+      serviceId,
+      requestId,
+      now,
+    });
+    if (!item) break;
+    items.push(item);
+  }
+  return items;
+};
 
 const thresholdForConfig = (config) => {
   const parsed = Number(config?.pinStockLowThreshold);
@@ -984,13 +1146,30 @@ export const replaceFaultyPinStockItem = async ({
       );
     }
 
+    const updatedResult = replacePinResultEntry({
+      result: request.result,
+      targetItemId: item._id,
+      replacement,
+    });
+    const stockItemIds = Array.isArray(request.stockItemIds)
+      ? request.stockItemIds.map((id) =>
+          toObjectIdString(id) === toObjectIdString(item._id)
+            ? replacement._id
+            : id,
+        )
+      : null;
     const updatedRequest = await db
       .collection("service_requests")
       .findOneAndUpdate(
         { _id: request._id, status: "completed" },
         {
           $set: {
-            result: buildPinStockRequestResult({ item: replacement }),
+            result: updatedResult,
+            ...(toObjectIdString(request.stockItemId) ===
+            toObjectIdString(item._id)
+              ? { stockItemId: replacement._id }
+              : {}),
+            ...(stockItemIds ? { stockItemIds } : {}),
             replacementStockItemId: replacement._id,
             pinReplacedAt: now,
             updatedAt: now,
@@ -1079,11 +1258,17 @@ export const refundFaultyPinStockItem = async ({
         "A replaced PIN cannot be refunded.",
       );
     }
+    const resultPins = Array.isArray(request.result?.pins)
+      ? request.result.pins
+      : null;
+    const isMultiPin = Boolean(resultPins && resultPins.length > 1);
     if (item.refundedAt || request.status === "refunded") {
       const existingRefundReference =
         item.refundReference ||
         request.refundReference ||
-        `REFUND-${request._id.toHexString()}`;
+        `REFUND-${request._id.toHexString()}${
+          isMultiPin ? `-${item._id.toHexString()}` : ""
+        }`;
       if (!item.refundedAt) {
         await db.collection("pin_stock").updateOne(
           { _id: item._id },
@@ -1101,16 +1286,18 @@ export const refundFaultyPinStockItem = async ({
       const currentItem = await db
         .collection("pin_stock")
         .findOne({ _id: item._id }, { session });
+      const replayBalance = Number.isFinite(item.refundBalanceAfter)
+        ? item.refundBalanceAfter
+        : request.balanceAfterRefund !== undefined
+          ? request.balanceAfterRefund
+          : null;
       return {
         replay: true,
         item: serializePinStockItem(currentItem),
         requestId: toObjectIdString(request._id),
         refundReference:
           existingRefundReference || request.refundReference || null,
-        balanceAfter:
-          request.balanceAfterRefund !== undefined
-            ? request.balanceAfterRefund
-            : null,
+        balanceAfter: replayBalance,
       };
     }
     if (request.status !== "completed") {
@@ -1121,16 +1308,59 @@ export const refundFaultyPinStockItem = async ({
     }
 
     const now = new Date();
-    const refundReference = `REFUND-${request._id.toHexString()}`;
+    const refundReference = `REFUND-${request._id.toHexString()}${
+      isMultiPin ? `-${item._id.toHexString()}` : ""
+    }`;
+    const targetItemId = toObjectIdString(item._id);
+    const updatedPins = isMultiPin
+      ? resultPins.map((entry) =>
+          entry && toObjectIdString(entry.stockItemId) === targetItemId
+            ? {
+                ...entry,
+                refunded: true,
+                refundedAt: now,
+                refundReference,
+              }
+            : entry,
+        )
+      : null;
+    const allItemsRefunded = Boolean(
+      updatedPins && updatedPins.every((entry) => entry?.refunded),
+    );
+    const parsedUnitPrice = Number(request.unitPrice);
+    const refundAmount =
+      Number.isFinite(parsedUnitPrice) && parsedUnitPrice > 0
+        ? parsedUnitPrice
+        : request.amount / (isMultiPin ? resultPins.length : 1);
+    const refundIdempotencyKey = isMultiPin
+      ? `refund:${request._id.toHexString()}:${item._id.toHexString()}`
+      : `refund:${request._id.toHexString()}`;
+
     const updatedRequest = await db
       .collection("service_requests")
       .findOneAndUpdate(
         { _id: request._id, status: "completed" },
         {
           $set: {
-            status: "refunded",
-            error: { code: "ADMIN_REFUND", message: cleanReason },
-            refundedAt: now,
+            ...(isMultiPin
+              ? {
+                  result: { ...request.result, pins: updatedPins },
+                  refundReference,
+                  refundedAmount:
+                    (Number(request.refundedAmount) || 0) + refundAmount,
+                  ...(allItemsRefunded
+                    ? {
+                        status: "refunded",
+                        error: { code: "ADMIN_REFUND", message: cleanReason },
+                        refundedAt: now,
+                      }
+                    : {}),
+                }
+              : {
+                  status: "refunded",
+                  error: { code: "ADMIN_REFUND", message: cleanReason },
+                  refundedAt: now,
+                }),
             updatedAt: now,
           },
         },
@@ -1147,15 +1377,16 @@ export const refundFaultyPinStockItem = async ({
       db,
       session,
       userId: request.userId,
-      amount: request.amount,
+      amount: refundAmount,
       currency: request.currency || "NGN",
-      idempotencyKey: `refund:${request._id.toHexString()}`,
+      idempotencyKey: refundIdempotencyKey,
       reference: refundReference,
       reason: "refund",
       serviceRequestId: request._id,
       metadata: {
         serviceId: request.serviceId,
-        stockItemId: toObjectIdString(item._id),
+        stockItemId: targetItemId,
+        ...(isMultiPin ? { partial: !allItemsRefunded } : {}),
       },
       now,
     });
@@ -1166,9 +1397,13 @@ export const refundFaultyPinStockItem = async ({
         { _id: request._id },
         {
           $set: {
-            refundTransactionId: credit.transaction._id,
-            refundReference,
-            balanceAfterRefund: credit.balanceAfter,
+            ...(allItemsRefunded || !isMultiPin
+              ? {
+                  refundTransactionId: credit.transaction._id,
+                  refundReference,
+                  balanceAfterRefund: credit.balanceAfter,
+                }
+              : { balanceAfterRefund: credit.balanceAfter }),
             updatedAt: new Date(),
           },
         },
@@ -1181,6 +1416,7 @@ export const refundFaultyPinStockItem = async ({
         $set: {
           refundedAt: now,
           refundReference,
+          refundBalanceAfter: credit.balanceAfter,
           faultyReason: cleanReason,
           updatedAt: now,
         },
@@ -1205,14 +1441,20 @@ export const refundFaultyPinStockItem = async ({
         resourceType: "service_request",
         resourceId: request._id,
         serviceId: request.serviceId,
-        amount: request.amount,
+        amount: refundAmount,
         currency: request.currency || "NGN",
-        status: "refunded",
+        status: allItemsRefunded || !isMultiPin ? "refunded" : "completed",
         metadata: {
-          stockItemId: toObjectIdString(item._id),
+          stockItemId: targetItemId,
           reason: cleanReason,
           refundReference,
           refundTransactionId: toObjectIdString(credit.transaction._id),
+          ...(isMultiPin
+            ? {
+                partial: !allItemsRefunded,
+                originalAmount: request.amount,
+              }
+            : {}),
         },
       },
       session,

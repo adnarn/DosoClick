@@ -27,20 +27,24 @@ import {
 
 import {
   AUTO_SERVICE_IDS,
+  MAX_PIN_PURCHASE_QUANTITY,
   STOCK_SERVICE_IDS,
   getServiceFulfilment,
   isAutoService,
   isStockService,
+  parsePinPurchaseQuantity,
 } from "../../../shared/serviceFulfilment.mjs";
 import { getBulkServiceDefinition } from "../../../shared/bulkServices.mjs";
 
 export {
   AUTO_SERVICE_IDS,
+  MAX_PIN_PURCHASE_QUANTITY,
   STOCK_SERVICE_IDS,
   getBulkServiceDefinition,
   getServiceFulfilment,
   isAutoService,
   isStockService,
+  parsePinPurchaseQuantity,
 };
 
 /**

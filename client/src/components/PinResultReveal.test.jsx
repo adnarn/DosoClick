@@ -181,6 +181,76 @@ describe("PinResultReveal", () => {
     );
   });
 
+  it("reveals multiple PINs from the server and copies numbered entries", async () => {
+    state.get.mockResolvedValueOnce({
+      success: true,
+      pins: [
+        { pin: "MULTI-PIN-1", serial: "MULTI-SERIAL-1" },
+        { pin: "MULTI-PIN-2", serial: "MULTI-SERIAL-2" },
+        { pin: "MULTI-PIN-3" },
+      ],
+    });
+    render(<PinResultReveal requestId="request-multi" quantity={3} />);
+
+    expect(screen.getByText(/keep each PIN/i)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Reveal PINs" }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(state.get).toHaveBeenCalledWith("/requests/request-multi/pin");
+    expect(screen.getByText("PIN 1")).toBeTruthy();
+    expect(screen.getByText("PIN 2")).toBeTruthy();
+    expect(screen.getByText("PIN 3")).toBeTruthy();
+    expect(screen.getByText("MULTI-PIN-1")).toBeTruthy();
+    expect(screen.getByText("MULTI-PIN-2")).toBeTruthy();
+    expect(screen.getByText("MULTI-PIN-3")).toBeTruthy();
+    expect(screen.getByText("MULTI-SERIAL-1")).toBeTruthy();
+    expect(screen.getByText("MULTI-SERIAL-2")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy PIN details" }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(clipboard.writeText).toHaveBeenCalledWith(
+      "PIN 1:\nSerial: MULTI-SERIAL-1\nPIN: MULTI-PIN-1\n\nPIN 2:\nSerial: MULTI-SERIAL-2\nPIN: MULTI-PIN-2\n\nPIN 3:\nPIN: MULTI-PIN-3",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Hide PINs" }));
+    expect(screen.queryByText("MULTI-PIN-1")).toBeNull();
+  });
+
+  it("uses already delivered multi-PIN results immediately without another API call", async () => {
+    render(
+      <PinResultReveal
+        requestId="request-multi-inline"
+        quantity={2}
+        pins={[
+          { pin: "INLINE-PIN-1", serial: "INLINE-SERIAL-1" },
+          { pin: "INLINE-PIN-2" },
+        ]}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Reveal PINs" }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(state.get).not.toHaveBeenCalled();
+    expect(screen.getByText("INLINE-PIN-1")).toBeTruthy();
+    expect(screen.getByText("INLINE-PIN-2")).toBeTruthy();
+    expect(screen.getByText("INLINE-SERIAL-1")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy PIN details" }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(clipboard.writeText).toHaveBeenCalledWith(
+      "PIN 1:\nSerial: INLINE-SERIAL-1\nPIN: INLINE-PIN-1\n\nPIN 2:\nPIN: INLINE-PIN-2",
+    );
+  });
+
   it("uses an already delivered PIN immediately without another API call", async () => {
     render(
       <PinResultReveal
